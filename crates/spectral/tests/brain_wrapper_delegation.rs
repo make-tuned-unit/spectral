@@ -324,3 +324,29 @@ fn annotate_and_list_roundtrip() {
     assert_eq!(annotations.len(), 1);
     assert_eq!(annotations[0].description, "test annotation");
 }
+
+#[test]
+fn vocabulary_surface_delegates_and_answers_from_the_real_index() {
+    let tmp = TempDir::new().unwrap();
+    let brain = open_brain(&tmp);
+    seed(&brain);
+
+    // The index holds `Neovim`; it has never seen `emacs`.
+    let filtered = brain
+        .filter_to_vocabulary(&["Neovim".to_string(), "emacs".to_string()])
+        .unwrap()
+        .expect("the SQLite store exposes a vocabulary view");
+    assert_eq!(filtered, vec!["Neovim".to_string()]);
+
+    let vocab = brain.index_vocabulary(500).unwrap();
+    assert!(
+        vocab.iter().any(|v| v.term == "neovim"),
+        "the dump reports terms as the index holds them (lowercased, stemmed)"
+    );
+
+    // With no alias table configured there is nothing to expand, and the
+    // audit says exactly that rather than inventing an outcome.
+    let expansion = brain.expand_query_audited("favourite editor");
+    assert_eq!(expansion.outcome, spectral::ExpansionOutcome::NotAttempted);
+    assert_eq!(expansion.terms, expansion.base_terms);
+}

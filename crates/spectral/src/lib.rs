@@ -134,9 +134,10 @@ pub use spectral_graph::activity::{
 };
 pub use spectral_graph::brain::{
     AaakOpts, AaakResult, AssertResult, DerivationHealthReport, DerivationRepairReport,
-    EntityPolicy, HybridRecallResult, IngestResult, IngestTextOpts, IngestTextResult, RecallResult,
-    RecallTopKConfig, ReinforceOpts, ReinforceResult, RejectedTriple, RejectionReason,
-    RememberOpts, RememberResult, VerificationStatus, WingReclassifyReport,
+    EntityPolicy, ExpansionOutcome, HybridRecallResult, IngestResult, IngestTextOpts,
+    IngestTextResult, QueryExpansion, RecallResult, RecallTopKConfig, ReinforceOpts,
+    ReinforceResult, RejectedTriple, RejectionReason, RememberOpts, RememberResult,
+    VerificationStatus, WingReclassifyReport,
 };
 // Spectrogram-as-recall is retired: 0/500 contexts changed in the Tier-0
 // retrieval oracle (docs/internal/ORACLE_TIER0.md). The facade re-exports of
@@ -612,6 +613,39 @@ impl Brain {
         opts: ProbeOpts,
     ) -> Result<Vec<RecognizedMemory>, Error> {
         self.inner.probe_recent(window, opts)
+    }
+
+    /// Expand a query into FTS terms **and** report what expansion did:
+    /// which candidate terms the index could match, which were dropped for
+    /// being absent from it, and whether the brain holds no vocabulary for
+    /// the expansion at all ([`ExpansionOutcome::NoVocabulary`]).
+    ///
+    /// The audit exists because expansion fails silently: a curated alias the
+    /// corpus has never contained produces no error and no empty result, it
+    /// just widens the search with a term that can match nothing.
+    pub fn expand_query_audited(&self, query: &str) -> QueryExpansion {
+        self.inner.expand_query_audited(query)
+    }
+
+    /// Keep only the terms this brain's index can actually match — the
+    /// constraint above, for expansion produced outside the brain (an
+    /// LLM-proposed term list, say). `Ok(None)` means the store has no
+    /// vocabulary view and the terms must be left alone.
+    pub fn filter_to_vocabulary(&self, terms: &[String]) -> Result<Option<Vec<String>>, Error> {
+        self.inner.filter_to_vocabulary(terms)
+    }
+
+    /// Dump up to `max_terms` of this brain's real index vocabulary,
+    /// most-carried first — what a query expansion is allowed to use. Terms
+    /// are as the index holds them (porter stems by default), so this is for
+    /// curating an expansion table, not for deciding membership; membership is
+    /// [`filter_to_vocabulary`](Self::filter_to_vocabulary). Needs a writable
+    /// handle.
+    pub fn index_vocabulary(
+        &self,
+        max_terms: usize,
+    ) -> Result<Vec<spectral_ingest::VocabularyTerm>, Error> {
+        self.inner.index_vocabulary(max_terms)
     }
 
     /// Top-K FTS retrieval with additive re-ranking. Zero LLM cost.

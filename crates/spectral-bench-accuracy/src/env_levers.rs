@@ -25,6 +25,7 @@ use spectral_graph::brain::BrainConfig;
 /// | `SPECTRAL_ANTICIPATORY_RECALL`   | `anticipatory_recall`   |
 /// | `SPECTRAL_NUMBER_NORMALIZE`      | `number_normalize`      |
 /// | `SPECTRAL_QUERY_ALIASES`         | `query_aliases_path`    |
+/// | `SPECTRAL_CONSTRAIN_EXPANSION`   | `constrain_expansion_to_vocabulary` |
 /// | `SPECTRAL_MAX_FINGERPRINT_PEERS` | `max_fingerprint_peers` (`0` ⇒ unbounded) |
 pub fn apply_env_levers(config: &mut BrainConfig) {
     apply_levers_from(config, |k| std::env::var(k).ok())
@@ -63,6 +64,11 @@ fn apply_levers_from(config: &mut BrainConfig, get: impl Fn(&str) -> Option<Stri
     if let Some(p) = get("SPECTRAL_QUERY_ALIASES") {
         config.query_aliases_path = Some(std::path::PathBuf::from(p));
     }
+    // Constrained vocabulary expansion. Default ON in the library; set to `0`
+    // to reproduce a run measured under the unconstrained expansion.
+    if let Some(v) = get("SPECTRAL_CONSTRAIN_EXPANSION") {
+        config.constrain_expansion_to_vocabulary = flag(v);
+    }
     // Fingerprint peer cap: `0` restores unbounded; unparseable restores the
     // default cap — the historical mapping exactly.
     if let Some(v) = get("SPECTRAL_MAX_FINGERPRINT_PEERS") {
@@ -100,6 +106,7 @@ mod tests {
                 ("SPECTRAL_ANTICIPATORY_RECALL", "TRUE"),
                 ("SPECTRAL_NUMBER_NORMALIZE", "1"),
                 ("SPECTRAL_QUERY_ALIASES", "/tmp/aliases.json"),
+                ("SPECTRAL_CONSTRAIN_EXPANSION", "0"),
                 ("SPECTRAL_MAX_FINGERPRINT_PEERS", "128"),
             ]),
         );
@@ -115,6 +122,7 @@ mod tests {
             Some(std::path::Path::new("/tmp/aliases.json"))
         );
         assert_eq!(config.max_fingerprint_peers, Some(128));
+        assert!(!config.constrain_expansion_to_vocabulary);
     }
 
     #[test]
@@ -127,6 +135,10 @@ mod tests {
         // Explicit config beat the env fallback, historically and now.
         assert_eq!(config.fts_tokenizer.as_deref(), Some("porter unicode61"));
         assert!(!config.fts_fusion);
+        assert!(
+            config.constrain_expansion_to_vocabulary,
+            "unset leaves the library default (constrained) in place"
+        );
         assert_eq!(config.read_pool_size, None);
         assert_eq!(
             config.max_fingerprint_peers,
