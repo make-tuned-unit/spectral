@@ -183,6 +183,23 @@ pub struct BrainConfig {
     /// Formerly the `SPECTRAL_QUERY_ALIASES` env var; env overrides now live
     /// only in the bench harness.
     pub query_aliases_path: Option<PathBuf>,
+    /// Admit a query-expansion term only if the index's real vocabulary can
+    /// match it (`true`, the default).
+    ///
+    /// Expansion — the alias table and number bridging above — appends terms to
+    /// the FTS MATCH whether or not the index has ever seen them. A term with
+    /// zero postings admits no row and contributes nothing to bm25, so dropping
+    /// it cannot change what an OR-of-terms query returns; what it changes is
+    /// that the dead term stops consuming the 64-term MATCH budget, and that
+    /// the caller can *see* which of its curated terms are dead against this
+    /// brain ([`Brain::expand_query_audited`]).
+    ///
+    /// Setting this `false` restores the unconstrained legacy behaviour, which
+    /// is what every pre-2026-08-31 measurement in `docs/internal` ran under.
+    /// It is a no-op unless an expansion lever is on: with no alias table and
+    /// `number_normalize` off there are no candidates to constrain, and no
+    /// vocabulary probe is issued.
+    pub constrain_expansion_to_vocabulary: bool,
     /// Cap on constellation fingerprint fan-out per write. See
     /// [`spectral_ingest::ingest::IngestConfig::max_fingerprint_peers`].
     /// Default `Some(64)` ([`spectral_ingest::ingest::DEFAULT_MAX_FINGERPRINT_PEERS`]);
@@ -228,9 +245,97 @@ impl Default for BrainConfig {
             anticipatory_recall: false,
             number_normalize: false,
             query_aliases_path: None,
+            constrain_expansion_to_vocabulary: true,
             max_fingerprint_peers: Some(spectral_ingest::ingest::DEFAULT_MAX_FINGERPRINT_PEERS),
         }
     }
+}
+
+/// What query expansion did to a query, and why.
+///
+/// Expansion is the one retrieval step whose failure mode is invisible: a
+/// curated alias the corpus has never contained produces no error and no empty
+/// result, it just widens the MATCH with a term that can match nothing. This is
+/// the record that makes it visible.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ExpansionOutcome {
+    /// No expansion lever produced a candidate (no alias table, or no key hit).
+    NotAttempted,
+    /// The vocabulary constraint is off
+    /// ([`BrainConfig::constrain_expansion_to_vocabulary`]): every candidate
+    /// was admitted unchecked. The legacy behaviour.
+    Unconstrained,
+    /// At least one candidate exists in the index's vocabulary; only those
+    /// were admitted.
+    Expanded,
+    /// Candidates were proposed and **none** of them exist in this index's
+    /// vocabulary. The query was left exactly as tokenized. This is the signal
+    /// that used to be indistinguishable from a working expansion: the brain
+    /// has no vocabulary for what was asked, and the caller should say so
+    /// rather than present dead terms as a widened search.
+    NoVocabulary,
+    /// The store exposes no vocabulary view, so the constraint could not be
+    /// applied and candidates were admitted unchecked. "Don't know" is not
+    /// "not in the vocabulary".
+    VocabularyUnavailable,
+}
+
+/// The result of [`Brain::expand_query_audited`]: the FTS terms to search
+/// with, plus the full disposition of every candidate the expansion levers
+/// proposed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QueryExpansion {
+    /// The terms to search with: `base_terms` followed by `admitted`.
+    pub terms: Vec<String>,
+    /// The query as tokenized, before any expansion. Never filtered by the
+    /// vocabulary constraint — a user's own words are not the expansion's to
+    /// drop, and dropping them would change what an empty result means.
+    pub base_terms: Vec<String>,
+    /// Every term the expansion levers proposed, in the order they proposed
+    /// them (number bridges first, then aliases).
+    pub candidates: Vec<String>,
+    /// The candidates that survived (all of them when unconstrained).
+    pub admitted: Vec<String>,
+    /// The candidates dropped for being absent from the index's vocabulary.
+    pub rejected: Vec<String>,
+    /// Which of the cases above this run was.
+    pub outcome: ExpansionOutcome,
+}
+
+impl QueryExpansion {
+    /// Whether the index holds no vocabulary at all for what expansion
+    /// proposed — the explicit "nothing to bridge with here" signal.
+    pub fn is_no_vocabulary(&self) -> bool {
+        self.outcome == ExpansionOutcome::NoVocabulary
+    }
+
+    /// Emit the audit trail. Always to `tracing` at debug; additionally to
+    /// stderr when `SPECTRAL_EXPANSION_AUDIT` is set, so a bench or a consumer
+    /// curating an alias table can watch the picks without a subscriber.
+    fn log(&self) {
+        tracing::debug!(
+            outcome = ?self.outcome,
+            admitted = ?self.admitted,
+            rejected = ?self.rejected,
+            "query expansion"
+        );
+        if expansion_audit_to_stderr() {
+            eprintln!(
+                "  [expansion] {:?}: +{} admitted [{}], -{} absent from index [{}]",
+                self.outcome,
+                self.admitted.len(),
+                self.admitted.join(", "),
+                self.rejected.len(),
+                self.rejected.join(", "),
+            );
+        }
+    }
+}
+
+/// `SPECTRAL_EXPANSION_AUDIT` — read once, like the ingest profiler's gate.
+fn expansion_audit_to_stderr() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("SPECTRAL_EXPANSION_AUDIT").is_ok())
 }
 
 /// Outcome of [`Brain::forget`]: the per-substrate SQLite deletion receipt,
@@ -992,6 +1097,9 @@ pub struct Brain {
     /// Consumer-curated query alias table, loaded once at open from
     /// [`BrainConfig::query_aliases_path`]. Empty = no-op.
     query_aliases: std::collections::HashMap<String, Vec<String>>,
+    /// Admit an expansion term only if the index can match it.
+    /// [`BrainConfig::constrain_expansion_to_vocabulary`].
+    constrain_expansion_to_vocabulary: bool,
     rt: SafeRuntime,
 }
 
@@ -1254,6 +1362,7 @@ impl Brain {
                 .and_then(|p| std::fs::read_to_string(p).ok())
                 .and_then(|s| serde_json::from_str(&s).ok())
                 .unwrap_or_default(),
+            constrain_expansion_to_vocabulary: config.constrain_expansion_to_vocabulary,
             rt,
         })
     }
@@ -2607,12 +2716,127 @@ impl Brain {
     /// table ([`BrainConfig::query_aliases_path`]). See
     /// [`fts_query_words_opts`] for the base tokenization.
     pub(crate) fn fts_query_words(&self, query: &str) -> Vec<String> {
-        let mut words = fts_query_words_opts(query, self.fts_stopwords);
+        self.expand_query_audited(query).terms
+    }
+
+    /// Expand a query into FTS terms **and** report what expansion did.
+    ///
+    /// The base tokenization is never touched: only the *added* terms — alias
+    /// expansions and number bridges — are candidates, and by default
+    /// ([`BrainConfig::constrain_expansion_to_vocabulary`]) a candidate is
+    /// admitted only if this brain's index can actually match it.
+    ///
+    /// The audit exists because the failure this prevents is silent. An alias
+    /// table is curated against a *guess* at the corpus; the terms that miss
+    /// produce no error, no empty result and no log line — they simply widen
+    /// the MATCH with dead weight. [`QueryExpansion::outcome`] names the case,
+    /// including the one that used to be indistinguishable from a working
+    /// expansion: [`ExpansionOutcome::NoVocabulary`], where the brain holds no
+    /// vocabulary for anything the expansion proposed.
+    pub fn expand_query_audited(&self, query: &str) -> QueryExpansion {
+        let base_terms = fts_query_words_opts(query, self.fts_stopwords);
+
+        // Candidate order is the legacy append order — number bridges first,
+        // then aliases over the number-extended list — so an admitted-all run
+        // reproduces the unconstrained term list exactly.
+        let mut candidates = Vec::new();
         if self.number_normalize {
-            expand_number_words(query, &mut words);
+            candidates.extend(number_word_candidates(query, &base_terms));
         }
-        expand_aliases(&mut words, &self.query_aliases);
-        words
+        let mut with_numbers = base_terms.clone();
+        with_numbers.extend(candidates.iter().cloned());
+        candidates.extend(alias_candidates(&with_numbers, &self.query_aliases));
+
+        let mut expansion = QueryExpansion {
+            terms: base_terms.clone(),
+            base_terms,
+            candidates,
+            admitted: Vec::new(),
+            rejected: Vec::new(),
+            outcome: ExpansionOutcome::NotAttempted,
+        };
+
+        if expansion.candidates.is_empty() {
+            return expansion;
+        }
+
+        if !self.constrain_expansion_to_vocabulary {
+            expansion.admitted = expansion.candidates.clone();
+            expansion.terms.extend(expansion.admitted.iter().cloned());
+            expansion.outcome = ExpansionOutcome::Unconstrained;
+            expansion.log();
+            return expansion;
+        }
+
+        // A store that cannot answer leaves expansion unconstrained rather
+        // than dropping every candidate: "I don't know" must not be read as
+        // "nothing is in the vocabulary".
+        let admitted = self
+            .rt
+            .block_on(self.memory_store.vocabulary_filter(&expansion.candidates))
+            .unwrap_or_else(|e| {
+                tracing::warn!("vocabulary probe failed, leaving expansion unconstrained: {e}");
+                None
+            });
+
+        match admitted {
+            None => {
+                expansion.admitted = expansion.candidates.clone();
+                expansion.terms.extend(expansion.admitted.iter().cloned());
+                expansion.outcome = ExpansionOutcome::VocabularyUnavailable;
+            }
+            Some(admitted) => {
+                expansion.rejected = expansion
+                    .candidates
+                    .iter()
+                    .filter(|c| !admitted.contains(c))
+                    .cloned()
+                    .collect();
+                expansion.outcome = if admitted.is_empty() {
+                    ExpansionOutcome::NoVocabulary
+                } else {
+                    ExpansionOutcome::Expanded
+                };
+                expansion.terms.extend(admitted.iter().cloned());
+                expansion.admitted = admitted;
+            }
+        }
+        expansion.log();
+        expansion
+    }
+
+    /// Dump up to `max_terms` of this brain's real index vocabulary,
+    /// most-carried term first — the terms a query expansion is allowed to
+    /// use. Terms are as the index holds them (porter stems by default), so
+    /// this is a diagnostic for *curating* an alias table, not a membership
+    /// oracle; membership is decided by
+    /// [`expand_query_audited`](Self::expand_query_audited), which probes the
+    /// index with the query path's own matching.
+    ///
+    /// Requires a writable handle (see the store implementation).
+    pub fn index_vocabulary(
+        &self,
+        max_terms: usize,
+    ) -> Result<Vec<spectral_ingest::VocabularyTerm>, Error> {
+        self.rt
+            .block_on(self.memory_store.index_vocabulary(max_terms))
+            .map_err(|e| Error::Schema(e.to_string()))
+    }
+
+    /// Keep only the terms this brain's index can actually match.
+    ///
+    /// The general form of the constraint applied inside
+    /// [`expand_query_audited`](Self::expand_query_audited), exposed for
+    /// expansion that happens **outside** the brain — an LLM-proposed term
+    /// list, say, which has no grounding in this corpus at all and must be
+    /// filtered post hoc.
+    ///
+    /// `Ok(None)` means the store has no vocabulary view: callers must leave
+    /// the terms alone rather than read "don't know" as "not present".
+    pub fn filter_to_vocabulary(&self, terms: &[String]) -> Result<Option<Vec<String>>, Error> {
+        self.rt
+            .block_on(self.memory_store.vocabulary_filter(terms))
+            .map_err(|e| Error::Schema(e.to_string()))
     }
 
     /// Append lift-associated memories (anticipatory recall) to a result set,
@@ -5153,19 +5377,23 @@ fn memory_to_hit(m: spectral_ingest::Memory) -> spectral_ingest::MemoryHit {
     }
 }
 
-/// Expand query terms with consumer-curated aliases: for each term matching an
-/// alias key (case-insensitive), append the alias's expansion terms, each
-/// re-tokenized into individual FTS terms (so multi-word expansions like
-/// `"chief executive"` become `chief`, `executive`). Additive recall expansion;
-/// the re-ranker handles precision. No-op on an empty table.
-fn expand_aliases(
-    words: &mut Vec<String>,
+/// Alias expansion **candidates** for `words`: for each term matching an alias
+/// key (case-insensitive), the alias's expansion terms, each re-tokenized into
+/// individual FTS terms (so multi-word expansions like `"chief executive"`
+/// become `chief`, `executive`). Terms already in `words`, and duplicates, are
+/// skipped. Empty on an empty table.
+///
+/// Returns the additions rather than appending them, so the caller can decide
+/// which survive — see [`Brain::expand_query_audited`]. Additive recall
+/// expansion; the re-ranker handles precision.
+fn alias_candidates(
+    words: &[String],
     aliases: &std::collections::HashMap<String, Vec<String>>,
-) {
-    if aliases.is_empty() {
-        return;
-    }
+) -> Vec<String> {
     let mut additions: Vec<String> = Vec::new();
+    if aliases.is_empty() {
+        return additions;
+    }
     for w in words.iter() {
         if let Some(expansions) = aliases.get(&w.to_lowercase()) {
             for exp in expansions {
@@ -5180,7 +5408,7 @@ fn expand_aliases(
             }
         }
     }
-    words.extend(additions);
+    additions
 }
 
 /// Bidirectional digit ↔ word pairs for conservative number bridging. Deliberately
@@ -5203,15 +5431,22 @@ const NUMBER_PAIRS: &[(&str, &str)] = &[
     ("12", "twelve"),
 ];
 
-/// Ensure both surface forms of any number in the query are present as MATCH
-/// terms. Scans the **raw** query (not the length-filtered word list) because a
-/// single digit like `3` is dropped by the `len > 1` filter before it can
-/// bridge; both forms are then appended (bypassing that filter, since `3` is a
-/// valid FTS token). Additive recall expansion; the re-ranker handles precision.
-fn expand_number_words(raw_query: &str, words: &mut Vec<String>) {
-    let ensure = |words: &mut Vec<String>, term: &str| {
-        if !words.iter().any(|x| x.eq_ignore_ascii_case(term)) {
-            words.push(term.to_string());
+/// The number-bridge **candidates** for a query: both surface forms of any
+/// number it mentions that `words` does not already carry. Scans the **raw**
+/// query (not the length-filtered word list) because a single digit like `3` is
+/// dropped by the `len > 1` filter before it can bridge; both forms are
+/// candidates (bypassing that filter, since `3` is a valid FTS token).
+///
+/// Returns the additions rather than appending them, so the caller can decide
+/// which survive — see [`Brain::expand_query_audited`]. Additive recall
+/// expansion; the re-ranker handles precision.
+fn number_word_candidates(raw_query: &str, words: &[String]) -> Vec<String> {
+    let mut additions: Vec<String> = Vec::new();
+    let ensure = |additions: &mut Vec<String>, term: &str| {
+        if !words.iter().any(|x| x.eq_ignore_ascii_case(term))
+            && !additions.iter().any(|x| x.eq_ignore_ascii_case(term))
+        {
+            additions.push(term.to_string());
         }
     };
     for tok in raw_query.split(|c: char| !c.is_alphanumeric()) {
@@ -5221,11 +5456,12 @@ fn expand_number_words(raw_query: &str, words: &mut Vec<String>) {
         let lt = tok.to_lowercase();
         for (digit, word) in NUMBER_PAIRS {
             if lt == *digit || lt == *word {
-                ensure(words, digit);
-                ensure(words, word);
+                ensure(&mut additions, digit);
+                ensure(&mut additions, word);
             }
         }
     }
+    additions
 }
 
 /// Sanitize a query into FTS terms.
@@ -5575,51 +5811,38 @@ mod fts_query_words_tests {
             vec!["chief executive officer".to_string()],
         );
         aliases.insert("k8s".to_string(), vec!["kubernetes".to_string()]);
-        let mut w = vec!["ceo".to_string(), "budget".to_string()];
-        expand_aliases(&mut w, &aliases);
+        let w = alias_candidates(&["ceo".to_string(), "budget".to_string()], &aliases);
         // Multi-word expansion is tokenized into individual FTS terms.
-        for t in ["chief", "executive", "officer"] {
-            assert!(w.iter().any(|x| x == t), "{t} should be added: {w:?}");
-        }
+        assert_eq!(w, vec!["chief", "executive", "officer"]);
         // Case-insensitive key match.
-        let mut w2 = vec!["K8s".to_string()];
-        expand_aliases(&mut w2, &aliases);
-        assert!(
-            w2.iter().any(|x| x == "kubernetes"),
-            "K8s should bridge: {w2:?}"
-        );
+        let w2 = alias_candidates(&["K8s".to_string()], &aliases);
+        assert_eq!(w2, vec!["kubernetes".to_string()]);
         // Empty table is a no-op.
-        let mut w3 = vec!["ceo".to_string()];
-        expand_aliases(&mut w3, &std::collections::HashMap::new());
-        assert_eq!(w3, vec!["ceo".to_string()]);
+        assert!(
+            alias_candidates(&["ceo".to_string()], &std::collections::HashMap::new()).is_empty()
+        );
     }
 
     #[test]
     fn number_words_bridge_both_directions_conservatively() {
         // digit -> word (single digit survives via the raw scan)
-        let mut w = vec!["puppies".to_string()];
-        expand_number_words("3 puppies", &mut w);
-        assert!(
-            w.iter().any(|x| x == "three"),
-            "3 should bridge to three: {w:?}"
-        );
+        let w = number_word_candidates("3 puppies", &["puppies".to_string()]);
+        assert!(w.iter().any(|x| x == "three"), "3 -> three: {w:?}");
         // word -> digit
-        let mut w2 = vec!["kids".to_string()];
-        expand_number_words("five kids", &mut w2);
-        assert!(
-            w2.iter().any(|x| x == "5"),
-            "five should bridge to 5: {w2:?}"
-        );
+        let w2 = number_word_candidates("five kids", &["kids".to_string()]);
+        assert!(w2.iter().any(|x| x == "5"), "five -> 5: {w2:?}");
+        // A form already present is not proposed twice.
+        let w3 = number_word_candidates("three dogs", &["three".to_string()]);
+        assert_eq!(w3, vec!["3".to_string()]);
         // Excluded homographs must NOT bridge (ambiguous content words).
-        let mut w3 = vec!["thing".to_string()];
-        expand_number_words("one second", &mut w3);
+        let w4 = number_word_candidates("one second", &["thing".to_string()]);
         assert!(
-            !w3.iter().any(|x| x == "1"),
-            "'one' must not bridge (article): {w3:?}"
+            !w4.iter().any(|x| x == "1"),
+            "'one' must not bridge (article): {w4:?}"
         );
         assert!(
-            !w3.iter().any(|x| x == "2"),
-            "'second' must not bridge (time unit): {w3:?}"
+            !w4.iter().any(|x| x == "2"),
+            "'second' must not bridge (time unit): {w4:?}"
         );
     }
 

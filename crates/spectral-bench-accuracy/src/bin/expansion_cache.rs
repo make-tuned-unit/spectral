@@ -30,6 +30,10 @@ fn main() -> Result<()> {
         base_url: "https://api.anthropic.com".into(),
         api_key,
         max_terms: 10,
+        // The cache is generated with no brain in hand; the constraint is
+        // applied at replay time in `eval_single`, against the brain the
+        // question is actually retrieved from.
+        constrain_to_vocabulary: false,
     };
 
     let ds = spectral_bench_accuracy::dataset::load_dataset(std::path::Path::new(dataset))?;

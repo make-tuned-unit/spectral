@@ -392,6 +392,27 @@ pub struct EntityField {
     pub updated_at: String,
 }
 
+/// The future returned by [`MemoryStore::vocabulary_filter`]: the admitted
+/// subset, or `None` when the store has no vocabulary view to answer with.
+pub type VocabularyFilterFuture<'a> =
+    Pin<Box<dyn Future<Output = anyhow::Result<Option<Vec<String>>>> + Send + 'a>>;
+
+/// One term of a search index's **real** vocabulary, as the index itself
+/// holds it — i.e. after the index tokenizer has run, so a porter-stemmed
+/// index reports `engin`, not `engineers`.
+///
+/// Dumped by [`MemoryStore::index_vocabulary`] so a consumer curating a query
+/// expansion table can see what their brain can actually match, instead of
+/// guessing. `documents` is the number of rows carrying the term and
+/// `occurrences` the total number of positions, matching fts5vocab's
+/// `doc`/`cnt`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VocabularyTerm {
+    pub term: String,
+    pub documents: u64,
+    pub occurrences: u64,
+}
+
 // ── MemoryStore trait ───────────────────────────────────────────────
 
 /// Unified trait abstracting the memory storage backend.
@@ -542,6 +563,42 @@ pub trait MemoryStore: Send + Sync {
         max_results: usize,
         visibility: spectral_core::visibility::Visibility,
     ) -> Pin<Box<dyn Future<Output = anyhow::Result<Vec<MemoryHit>>> + Send + '_>>;
+
+    // ── Index vocabulary ──
+
+    /// Which of `terms` the search index can actually match — the store's real
+    /// vocabulary, restricted to the terms asked about.
+    ///
+    /// Membership is decided **by the index**, not by string comparison
+    /// against a term list, because the index stores tokenizer output: a
+    /// porter index holds `sister`, so the candidate `sisters` is in its
+    /// vocabulary even though that exact string is not. Implementations must
+    /// answer with the same matching the query path uses, or the constraint
+    /// would drop terms that would have retrieved rows.
+    ///
+    /// The answer is deliberately **wider** than "would retrieve a row for
+    /// this caller": no visibility, consolidation or recency predicate is
+    /// applied. Only terms the index cannot match *at all* are excluded, so
+    /// filtering by this can never remove a term that would have contributed
+    /// a candidate.
+    ///
+    /// Returns `None` when the store exposes no vocabulary view. Callers must
+    /// then leave expansion unconstrained rather than silently dropping terms.
+    /// The default implementation is that `None`.
+    fn vocabulary_filter<'a>(&'a self, terms: &'a [String]) -> VocabularyFilterFuture<'a> {
+        let _ = terms;
+        Box::pin(async { Ok(None) })
+    }
+
+    /// Dump up to `max_terms` of the index's real vocabulary, most-carried
+    /// term first. Empty by default (a store with no vocabulary view).
+    fn index_vocabulary(
+        &self,
+        max_terms: usize,
+    ) -> Pin<Box<dyn Future<Output = anyhow::Result<Vec<VocabularyTerm>>> + Send + '_>> {
+        let _ = max_terms;
+        Box::pin(async { Ok(Vec::new()) })
+    }
 
     /// Fetch full memory records by ID.
     fn fetch_by_ids(

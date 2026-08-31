@@ -531,6 +531,31 @@ impl AccuracyEval {
                 _ => (question.question.clone(), None, 0),
             };
 
+        // Constrain the generated terms to what this question's brain can
+        // actually match. The model proposes from general English and has
+        // never seen this corpus, so an unconstrained expansion routinely
+        // appends terms with zero postings: invisible, since they admit no row
+        // and contribute nothing to bm25, but they consume the 64-term MATCH
+        // budget and they hide the case where the WHOLE expansion missed.
+        // Applied after the match above, so the frozen-cache replay is
+        // constrained on the same terms as the live path.
+        let retrieval_query = match &self.expansion {
+            Some(cfg) if expansion_applies && cfg.constrain_to_vocabulary => {
+                match crate::expansion::constrain_to_vocabulary(
+                    &question.question,
+                    &retrieval_query,
+                    &brain,
+                ) {
+                    Ok(c) => c.query,
+                    Err(e) => {
+                        eprintln!("  [expansion] vocabulary probe failed, keeping terms: {e}");
+                        retrieval_query
+                    }
+                }
+            }
+            _ => retrieval_query,
+        };
+
         // Determine effective retrieval path for this question.
         //
         // Precedence:

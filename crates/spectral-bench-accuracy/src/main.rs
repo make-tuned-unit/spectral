@@ -112,6 +112,12 @@ enum Command {
         /// Model for query expansion (default: haiku).
         #[arg(long, default_value = "claude-haiku-4-5-20251001")]
         expansion_model: String,
+
+        /// Let generated expansion terms into the query even when the brain's
+        /// index cannot match them (the pre-2026-08-31 behaviour). Only for
+        /// reproducing archived runs.
+        #[arg(long)]
+        unconstrained_expansion: bool,
     },
 
     /// Pretty-print a previously saved JSON report
@@ -408,6 +414,7 @@ fn main() -> Result<()> {
             expansion_model,
             render,
             expansion_cache,
+            unconstrained_expansion,
         } => {
             if expansion_cache.is_some() && no_expand_queries {
                 anyhow::bail!(
@@ -560,6 +567,7 @@ fn main() -> Result<()> {
                     base_url,
                     api_key,
                     max_terms: 10,
+                    constrain_to_vocabulary: !unconstrained_expansion,
                 });
             }
             let report = eval.run()?;

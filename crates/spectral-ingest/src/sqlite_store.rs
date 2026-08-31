@@ -32,7 +32,7 @@ use crate::{
     CompactionTier, ConsolidateOpts, ConsolidationEdge, ConsolidationResult, EntityField, Episode,
     FieldSource, Fingerprint, FingerprintNeighbor, ForgetReceipt, InvalidSourcePolicy, Memory,
     MemoryAnnotation, MemoryHit, MemoryStore, RelatedMemory, RetrievalEvent, SkipReason,
-    SpectrogramRow, WriteOutcome,
+    SpectrogramRow, VocabularyFilterFuture, VocabularyTerm, WriteOutcome,
 };
 use lru::LruCache;
 use rusqlite::{params, Connection, OptionalExtension};
@@ -62,6 +62,43 @@ pub const DEFAULT_READ_POOL_SIZE: usize = 4;
 /// `SqliteStoreConfig::fts_tokenizer` (set to `"unicode61"` or an empty
 /// string to disable stemming).
 pub const DEFAULT_FTS_TOKENIZER: &str = "porter unicode61";
+
+/// FTS5 MATCH is superlinear in term count and runs under the connection lock,
+/// so an unbounded term list stalls the whole store. Every recall path funnels
+/// through `fts_search_scoped`, which caps there — so the cap holds even for
+/// callers (e.g. the TACT extractor) that don't pre-cap their own words.
+const MAX_FTS_TERMS: usize = 64;
+
+/// One query word as a MATCH expression against the **stemmed** index
+/// (`memories_fts`). Phrase-quoted so FTS5 operators inside a user query are
+/// data, not syntax.
+fn stemmed_match_term(word: &str) -> String {
+    format!("\"{}\"", word.replace('"', ""))
+}
+
+/// One query word as a MATCH expression against the **unstemmed** fusion index
+/// (`memories_fts_raw`), with a CONSERVATIVE regular-plural singular added
+/// (`engineers` → `"engineers" OR "engineer"`). This makes the exact channel
+/// S-stemmer-like: it bridges regular plural↔singular (which pure-unstemmed
+/// misses) WITHOUT porter's aggressive over-stemming that floods on shared
+/// stems (`engineers`/`engineering` → `engin`). Only a single trailing `s` is
+/// stripped, and only for len>3 words not ending in `ss`/`us`/`is` — so
+/// `university`, `policy`, `class`, `status` are untouched and the collision
+/// fixes are preserved.
+fn raw_match_term(word: &str) -> String {
+    let cleaned = word.replace('"', "");
+    let lower = cleaned.to_lowercase();
+    if lower.len() > 3
+        && lower.ends_with('s')
+        && !lower.ends_with("ss")
+        && !lower.ends_with("us")
+        && !lower.ends_with("is")
+    {
+        format!("\"{cleaned}\" OR \"{}\"", &cleaned[..cleaned.len() - 1])
+    } else {
+        format!("\"{cleaned}\"")
+    }
+}
 
 /// Parse a timestamp string (SQLite datetime or RFC3339) to epoch seconds.
 fn parse_ts(s: &str) -> Option<f64> {
@@ -2186,43 +2223,18 @@ impl MemoryStore for SqliteStore {
         max_results: usize,
         visibility: spectral_core::visibility::Visibility,
     ) -> Pin<Box<dyn Future<Output = anyhow::Result<Vec<MemoryHit>>> + Send + '_>> {
-        // FTS5 MATCH is superlinear in term count and runs under the connection
-        // lock, so an unbounded term list stalls the whole store. Cap here — the
-        // single chokepoint every recall path funnels through — so it holds even
-        // for callers (e.g. the TACT extractor) that don't pre-cap their words.
-        const MAX_FTS_TERMS: usize = 64;
+        // See [`MAX_FTS_TERMS`]: this is the single chokepoint that caps them.
         let query_words = &query_words[..query_words.len().min(MAX_FTS_TERMS)];
         let query = query_words
             .iter()
             .filter(|w| !w.is_empty())
-            .map(|w| format!("\"{}\"", w.replace('"', "")))
+            .map(|w| stemmed_match_term(w))
             .collect::<Vec<_>>()
             .join(" OR ");
-        // Unstemmed-channel query with a CONSERVATIVE regular-plural singular
-        // added per term (`engineers` → `"engineers" OR "engineer"`). This makes
-        // the exact channel S-stemmer-like: it bridges regular plural↔singular
-        // (which pure-unstemmed misses) WITHOUT porter's aggressive over-stemming
-        // that floods on shared stems (`engineers`/`engineering` → `engin`). Only
-        // a single trailing `s` is stripped, and only for len>3 words not ending
-        // in `ss`/`us`/`is` — so `university`, `policy`, `class`, `status` are
-        // untouched and the collision fixes are preserved.
         let raw_query = query_words
             .iter()
             .filter(|w| !w.is_empty())
-            .flat_map(|w| {
-                let cleaned = w.replace('"', "");
-                let mut forms = vec![format!("\"{cleaned}\"")];
-                let lower = cleaned.to_lowercase();
-                if lower.len() > 3
-                    && lower.ends_with('s')
-                    && !lower.ends_with("ss")
-                    && !lower.ends_with("us")
-                    && !lower.ends_with("is")
-                {
-                    forms.push(format!("\"{}\"", &cleaned[..cleaned.len() - 1]));
-                }
-                forms
-            })
+            .map(|w| raw_match_term(w))
             .collect::<Vec<_>>()
             .join(" OR ");
         let conn = self.read_conn();
@@ -2349,6 +2361,98 @@ impl MemoryStore for SqliteStore {
                 .filter_map(|(id, _)| by_id.remove(&id))
                 .collect();
             Ok(results)
+        })
+    }
+
+    /// Keep only the terms the FTS index can actually match.
+    ///
+    /// Membership is answered by **probing the index with the query path's own
+    /// MATCH expression** rather than by comparing strings against a dumped
+    /// term list. That is not a shortcut, it is the only correct test: the
+    /// porter index stores `sister`, so a list-membership check would reject
+    /// the candidate `sisters` even though the real query matches it. Probing
+    /// makes the filter's semantics identical to the query's by construction,
+    /// so it can only ever drop a term with **zero** postings — a term that
+    /// admits no row and contributes nothing to bm25.
+    ///
+    /// Both channels are consulted exactly as [`Self::fts_search_scoped`]
+    /// issues them, so fusion-only matches survive the filter.
+    fn vocabulary_filter<'a>(&'a self, terms: &'a [String]) -> VocabularyFilterFuture<'a> {
+        let terms = terms.to_vec();
+        let conn = self.read_conn();
+        let fusion = self.fusion;
+        Box::pin(async move {
+            if terms.is_empty() {
+                return Ok(Some(Vec::new()));
+            }
+            let conn = conn.lock().map_err(|e| anyhow::anyhow!("lock: {e}"))?;
+            let mut stemmed =
+                conn.prepare("SELECT 1 FROM memories_fts WHERE memories_fts MATCH ?1 LIMIT 1")?;
+            let mut raw = if fusion {
+                Some(conn.prepare(
+                    "SELECT 1 FROM memories_fts_raw WHERE memories_fts_raw MATCH ?1 LIMIT 1",
+                )?)
+            } else {
+                None
+            };
+            let mut kept = Vec::with_capacity(terms.len());
+            for term in terms {
+                if term.is_empty() {
+                    continue;
+                }
+                let mut present = stemmed.exists(params![stemmed_match_term(&term)])?;
+                if !present {
+                    if let Some(raw) = raw.as_mut() {
+                        present = raw.exists(params![raw_match_term(&term)])?;
+                    }
+                }
+                if present {
+                    kept.push(term);
+                }
+            }
+            Ok(Some(kept))
+        })
+    }
+
+    /// Dump the stemmed index's vocabulary via a TEMP `fts5vocab` view.
+    ///
+    /// The view is created on the **write** connection: the read pool runs
+    /// `PRAGMA query_only = ON`, which refuses even a TEMP table. A read-only
+    /// brain therefore cannot dump (the error says so) — the vocabulary
+    /// *constraint* above needs no such table and works on any connection.
+    fn index_vocabulary(
+        &self,
+        max_terms: usize,
+    ) -> Pin<Box<dyn Future<Output = anyhow::Result<Vec<VocabularyTerm>>> + Send + '_>> {
+        let conn = self.conn.clone();
+        Box::pin(async move {
+            let conn = conn.lock().map_err(|e| anyhow::anyhow!("lock: {e}"))?;
+            conn.execute_batch(
+                "CREATE VIRTUAL TABLE IF NOT EXISTS temp.spectral_index_vocab
+                 USING fts5vocab('main', 'memories_fts', 'row');",
+            )
+            .map_err(|e| {
+                anyhow::anyhow!(
+                    "index vocabulary needs a writable connection for its TEMP \
+                     fts5vocab view (a read-only brain cannot dump): {e}"
+                )
+            })?;
+            let mut stmt = conn.prepare(
+                "SELECT term, doc, cnt FROM temp.spectral_index_vocab
+                 ORDER BY doc DESC, term ASC LIMIT ?1",
+            )?;
+            let rows = stmt.query_map(params![max_terms as i64], |r| {
+                Ok(VocabularyTerm {
+                    term: r.get(0)?,
+                    documents: r.get::<_, i64>(1)?.max(0) as u64,
+                    occurrences: r.get::<_, i64>(2)?.max(0) as u64,
+                })
+            })?;
+            let mut out = Vec::new();
+            for r in rows {
+                out.push(r?);
+            }
+            Ok(out)
         })
     }
 
