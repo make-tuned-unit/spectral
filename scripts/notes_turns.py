@@ -7,6 +7,10 @@ Protocol: docs/internal/conversations-on-notes-prereg-2026-12-16.md
     cargo run --release -p spectral --example notes_turns -- DIR/nfcorpus.json > RUNS/nfcorpus.jsonl
     python3 scripts/notes_turns.py score --out DIR --runs RUNS
 
+At the default turn's own budget, up to 40 notes and no byte limit
+(docs/internal/notes-same-budget-prereg-2026-12-17.md), run the reader with
+`same-budget` after the collection, then score with `--same-budget`.
+
 ZIPS holds the BEIR archives that scripts/beir_replay.py verifies. The
 reader sees documents and queries only. Judgments stay in DIR/*.qrels.json.
 """
@@ -38,6 +42,8 @@ LIMIT = 40
 DRAWS = 10000
 SEED = 20261216
 METHODS = ("v1", "v2")
+SAME_SEED = 20261217
+SAME_METHODS = ("v1", "v2", "v2_40")
 
 
 def require(check, message):
@@ -143,6 +149,49 @@ def score(collection, qrels, rows):
     }
 
 
+def same_budget(collection, qrels, rows):
+    """Decision of 17 December: v2_40 minus v1 over every delivered hit."""
+    require([r["q"] for r in rows] == [q for q, _ in collection["queries"]], "rows do not match the queries")
+    require(all(len(r["v2_40"]) <= LIMIT for r in rows), "v2_40 delivered more than 40 notes")
+    costs = cost(collection)
+    found = {m: [] for m in SAME_METHODS}
+    extra = {m: {k: [] for k in ("fit", "ndcg", "hits", "bytes", "ms")} for m in SAME_METHODS}
+    for row in rows:
+        grades = qrels[row["q"]]
+        relevant = {d for d, g in grades.items() if g > 0}
+        for i, m in enumerate(SAME_METHODS):
+            found[m].append(len(relevant & set(row[m])) / len(relevant))
+            extra[m]["fit"].append(len(relevant & set(fit(row[m], costs))) / len(relevant))
+            extra[m]["ndcg"].append(ndcg(row[m], grades))
+            extra[m]["hits"].append(len(row[m]))
+            extra[m]["bytes"].append(sum(costs[k] for k in row[m]))
+            extra[m]["ms"].append(row["ms"][i])
+    differences = [b - a for a, b in zip(found["v1"], found["v2_40"])]
+    low, high = interval(differences, seed=SAME_SEED)
+    mean = lambda values: 100 * sum(values) / len(values)
+    return {
+        "queries": len(rows),
+        "v1": mean(found["v1"]),
+        "v2_40": mean(found["v2_40"]),
+        "difference": mean(differences),
+        "interval": [100 * low, 100 * high],
+        "wins": sum(d > 0 for d in differences),
+        "losses": sum(d < 0 for d in differences),
+        "ties": sum(d == 0 for d in differences),
+        "described": {
+            m: {
+                "every_hit": mean(found[m]),
+                "within_budget": mean(extra[m]["fit"]),
+                "ndcg@10": sum(extra[m]["ndcg"]) / len(rows),
+                "median_hits": statistics.median(extra[m]["hits"]),
+                "median_bytes": statistics.median(extra[m]["bytes"]),
+                "median_ms": statistics.median(extra[m]["ms"]),
+            }
+            for m in SAME_METHODS
+        },
+    }
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -153,6 +202,7 @@ def main():
     scoring = sub.add_parser("score")
     scoring.add_argument("--out", type=Path, required=True)
     scoring.add_argument("--runs", type=Path, required=True)
+    scoring.add_argument("--same-budget", action="store_true")
     args = parser.parse_args()
     for name in DATA:
         if args.command == "prepare":
@@ -164,6 +214,16 @@ def main():
             collection = json.loads((args.out / f"{name}.json").read_text())
             qrels = json.loads((args.out / f"{name}.qrels.json").read_text())
             rows = [json.loads(line) for line in open(args.runs / f"{name}.jsonl")]
+            if args.same_budget:
+                result = same_budget(collection, qrels, rows)
+                low, high = result["interval"]
+                print(
+                    f"{name}: {result['queries']} queries, every delivered hit"
+                    f" v1 {result['v1']:.2f}, v2_40 {result['v2_40']:.2f},"
+                    f" difference {result['difference']:+.2f} [{low:+.2f}, {high:+.2f}]"
+                )
+                print(json.dumps(result, indent=1))
+                continue
             result = score(collection, qrels, rows)
             low, high = result["interval"]
             print(

@@ -217,10 +217,16 @@ earn credit that later sessions see. A neighbor added by Dialogue earns none.
 
 ### Keeping the index current
 
-`refresh_conversation_index` makes an index equal to a fresh one. It visits
-every visible message but reads the text only of new and edited ones, found by
-the hash stored with each message, and indexes only that text. Words and fragments that came only from forgotten or edited
-messages are dropped in the same step. Feedback does not affect the index.
+`refresh_conversation_index` makes an index equal to a fresh one. If every
+change since the index's last refresh came through the same brain, none was a
+deletion, and there were at most 4,096, it reads only the rows that changed.
+Otherwise, as after a `forget` or a write through another handle, it visits
+every visible message. It also visits every message when the clock passes a
+time at which a message starts or stops being valid.
+Either way it reads the text only of new and edited messages, found by the
+hash stored with each message, and indexes only that text. Words and
+fragments that came only from forgotten or edited messages are dropped in the
+same step. Feedback does not affect the index.
 
 Forgetting to refresh is safe. A turn checks the index first. If anything
 changed, it brings a copy up to date for that turn and sets
@@ -230,16 +236,15 @@ old index, and an index built for a wider audience is never used for a
 narrower one. Until the next refresh, the old index still holds words of
 forgotten messages in memory.
 
-In millions of CPU instructions, on 500, 2,000 and 4,000 messages:
+In millions of CPU instructions, on brains of ConvoMem messages:
 
 | Messages | Fresh index | Refresh after one new message |
 |---:|---:|---:|
-| 500 | 127 | 7.8 |
-| 2,000 | 491 | 24.4 |
-| 4,000 | 944 | 47.0 |
+| about 5,000 | 603 | 8.6 |
+| about 57,000 | 6,434 | 89.8 |
 
-At 4,000 that refresh took about 4 ms on an Apple M4. It still visits every
-message, so it grows with the history, more slowly than a rebuild.
+Reading only the changed rows still leaves work that grows with the history,
+because the index lays out its messages and their lengths again.
 
 ### Adding a local model
 
@@ -301,6 +306,15 @@ would cap every plain turn at 6,000 bytes, so it needs a budget meant for
 notes first. These were development splits, and the
 [result](internal/conversations-on-notes-result-2026-12-16.md) lists what
 they do not cover.
+
+Given the default turn's own budget instead, up to 40 notes and no byte
+limit, this rule held 88.17% and 22.41% of the relevant documents against
+88.55% and 19.25%, and nDCG@10 was 0.6312 and 0.3006 against 0.5838 and
+0.2823. Under a rule written before that run, the 6,000-byte gap is not
+shown to come from the rule, so it stays a candidate for notes until a run
+on the unused test splits. A default would also need one budget for notes
+and conversations, and on conversations it has been confirmed only at 6,000
+bytes. See the [result](internal/notes-same-budget-result-2026-12-17.md).
 
 ### Dates in the question
 

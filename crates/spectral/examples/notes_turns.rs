@@ -7,10 +7,17 @@
 //!
 //! With `own-episodes` as a second argument, each note gets its own episode
 //! ID, so no two notes count as one conversation.
+//!
+//! With `same-budget` instead, each query is also asked a third time, as
+//! `v2_40`: conversation search through a plan, with up to 40 notes and no
+//! byte limit, the default turn's own budget. Protocol:
+//! docs/internal/notes-same-budget-prereg-2026-12-17.md
 use anyhow::{ensure, Context, Result};
 use serde::Deserialize;
 use serde_json::json;
-use spectral::{Brain, RememberOpts, TurnPolicyVersion, TurnRequest, Visibility};
+use spectral::{
+    Brain, RecognitionContext, RememberOpts, TurnPolicyVersion, TurnRequest, Visibility,
+};
 use std::io::Write;
 use std::time::Instant;
 
@@ -25,14 +32,15 @@ struct Collection {
 
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let own = match args.get(1).map(String::as_str) {
-        None => false,
-        Some("own-episodes") => true,
+    let (own, same_budget) = match args.get(1).map(String::as_str) {
+        None => (false, false),
+        Some("own-episodes") => (true, false),
+        Some("same-budget") => (false, true),
         Some(other) => anyhow::bail!("unknown option {other}"),
     };
     let path = args
         .first()
-        .context("usage: notes_turns collection.json [own-episodes]")?;
+        .context("usage: notes_turns collection.json [own-episodes | same-budget]")?;
     let data: Collection = serde_json::from_slice(&std::fs::read(path)?)?;
     let dir = tempfile::tempdir()?;
     let brain = Brain::open(dir.path())?;
@@ -47,6 +55,11 @@ fn main() -> Result<()> {
         };
         brain.remember_with(id, &note, opts)?;
     }
+    let index = if same_budget {
+        Some(brain.conversation_index(visibility, &RecognitionContext::empty())?)
+    } else {
+        None
+    };
     let mut out = std::io::stdout().lock();
     for (id, query) in &data.queries {
         let mut line = json!({ "q": id });
@@ -65,6 +78,23 @@ fn main() -> Result<()> {
             ensure!(turn.receipt.policy == policy, "policy changed");
             let keys: Vec<_> = turn.hits.iter().map(|h| h.key.as_str()).collect();
             line[name] = json!(keys);
+        }
+        if let Some(index) = &index {
+            let request = TurnRequest::query(query, visibility);
+            let start = Instant::now();
+            let found = brain
+                .prepare_turn(&request)
+                .with_conversations(index, 40, usize::MAX)
+                .deliver()?;
+            ms.push(start.elapsed().as_secs_f64() * 1e3);
+            ensure!(found.reused_conversation_index, "the index went stale");
+            ensure!(
+                found.turn.receipt.policy == TurnPolicyVersion::ConversationsV2,
+                "policy changed"
+            );
+            ensure!(found.turn.hits.len() <= 40, "more than 40 notes");
+            let keys: Vec<_> = found.turn.hits.iter().map(|h| h.key.as_str()).collect();
+            line["v2_40"] = json!(keys);
         }
         line["ms"] = json!(ms);
         writeln!(out, "{line}")?;

@@ -1,7 +1,10 @@
 //! Rank messages by their own match, who said them, their neighbors and their
 //! conversation. The rule has no model, training data or settings for a
 //! particular corpus. A caller who runs a local model can add its vectors.
-use super::{bm25, grams, idf, is_function_word, tokenizer, Gram, BM25_LIMIT};
+use super::{
+    bm25, grams, idf, is_function_word, query_terms, with_tokenizer, GramMap, BM25_LIMIT,
+    VOCABULARY,
+};
 use chrono::{DateTime, Datelike, NaiveDate, Utc};
 use spectral_core::visibility::Visibility;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -122,6 +125,8 @@ struct Message {
     speaker: Option<usize>,
     /// Both this message and the previous one have an unambiguous position.
     follows: bool,
+    /// Its observation time, if it has one.
+    at: Option<DateTime<Utc>>,
     /// The UTC day of its observation time, if it has one.
     day: Option<NaiveDate>,
 }
@@ -277,7 +282,7 @@ pub struct ConversationIndex {
     /// Where each slot's message is in `messages`.
     places: Vec<usize>,
     words: HashMap<String, Vec<Posting>>,
-    grams: HashMap<Gram, Vec<Posting>>,
+    grams: GramMap<Vec<Posting>>,
     word_lengths: Lengths,
     gram_lengths: Lengths,
 }
@@ -309,7 +314,7 @@ impl ConversationIndex {
             slots: Vec::new(),
             places: Vec::new(),
             words: HashMap::new(),
-            grams: HashMap::new(),
+            grams: GramMap::default(),
             word_lengths: Lengths::default(),
             gram_lengths: Lengths::default(),
         }
@@ -350,24 +355,169 @@ impl ConversationIndex {
         for row in &mut rows {
             row.conversation = row.conversation.filter(|id| !id.is_empty());
         }
-        rows.sort_unstable_by(|a, b| {
-            (a.conversation, a.at, a.key).cmp(&(b.conversation, b.at, b.key))
-        });
+        rows.sort_unstable_by(order);
         anyhow::ensure!(u32::try_from(rows.len()).is_ok(), "too many messages");
 
         let known: HashMap<_, _> = self.messages.iter().map(|m| (&*m.key, m.slot)).collect();
         let mut keys = HashSet::with_capacity(rows.len());
-        let mut kept = vec![false; self.slots.len()];
         let mut sources = Vec::with_capacity(rows.len());
         for row in &rows {
             anyhow::ensure!(keys.insert(row.key), "duplicate message key");
             let slot = known.get(row.key).copied();
-            let slot = slot.filter(|&slot| self.slots[slot].digest == row.digest);
-            if let Some(slot) = slot {
-                kept[slot] = true;
+            sources.push(slot.filter(|&slot| self.slots[slot].digest == row.digest));
+        }
+        self.apply_sorted(&rows, sources)
+    }
+
+    /// The slot and digest of each of these keys the index holds.
+    pub(crate) fn held(&self, keys: &HashSet<&str>) -> HashMap<String, (usize, blake3::Hash)> {
+        let slots = &self.slots;
+        self.messages
+            .iter()
+            .filter(|m| keys.contains(m.key.as_str()))
+            .map(|m| (m.key.clone(), (m.slot, slots[m.slot].digest)))
+            .collect()
+    }
+
+    /// Messages indexed.
+    pub(crate) fn len(&self) -> usize {
+        self.messages.len()
+    }
+
+    /// Everything a search reads, by key rather than slot, so two indexes of
+    /// the same rows describe themselves alike.
+    #[cfg(test)]
+    pub(crate) fn describe(&self) -> Vec<String> {
+        let key = |slot: u32| &self.messages[self.places[slot as usize]].key;
+        let mut out: Vec<String> = self
+            .messages
+            .iter()
+            .enumerate()
+            .map(|(i, m)| {
+                let slot = &self.slots[m.slot];
+                format!(
+                    "{i} {} {:?} {:?} {:?} {} {:?} {} {} {:?} {} {:x} {:x}",
+                    m.key,
+                    self.conversations[m.conversation],
+                    m.speaker.map(|s| &self.speakers[s]),
+                    m.at,
+                    m.follows,
+                    m.day,
+                    m.bytes,
+                    slot.first_person,
+                    slot.speaker,
+                    self.with_user[m.conversation],
+                    self.word_lengths.messages[i].to_bits(),
+                    self.gram_lengths.messages[i].to_bits(),
+                )
+            })
+            .collect();
+        for list in [
+            &self.word_lengths.conversations,
+            &self.gram_lengths.conversations,
+        ] {
+            out.push(format!(
+                "{:?}",
+                list.iter().map(|n| n.to_bits()).collect::<Vec<_>>()
+            ));
+        }
+        let mut postings: Vec<String> = self
+            .words
+            .iter()
+            .map(|(w, list)| (w.clone(), list))
+            .chain(self.grams.iter().map(|(g, list)| (format!("{g:?}"), list)))
+            .map(|(term, list)| {
+                let mut named: Vec<_> = list.iter().map(|p| (key(p.slot), p.count)).collect();
+                named.sort();
+                format!("{term} {named:?}")
+            })
+            .collect();
+        postings.sort();
+        out.extend(postings);
+        out
+    }
+
+    /// [Self::apply] when only some keys may differ from what the index
+    /// holds. `held` must be [Self::held] of every such key, and `rows` gives
+    /// those that are still visible and valid, as they now are. Every other
+    /// message keeps its conversation, time and text. The result is the same.
+    pub(crate) fn apply_changes(
+        &mut self,
+        held: &HashMap<String, (usize, blake3::Hash)>,
+        rows: Vec<KnownRow<'_>>,
+    ) -> anyhow::Result<ConversationChanges> {
+        let old = std::mem::take(&mut self.messages);
+        let conversations = std::mem::take(&mut self.conversations);
+        let result = self.apply_kept(&old, &conversations, held, rows);
+        if result.is_err() {
+            self.messages = old;
+            self.conversations = conversations;
+        }
+        result
+    }
+
+    fn apply_kept(
+        &mut self,
+        old: &[Message],
+        conversations: &[Option<String>],
+        held: &HashMap<String, (usize, blake3::Hash)>,
+        changed: Vec<KnownRow<'_>>,
+    ) -> anyhow::Result<ConversationChanges> {
+        let mut leaving = vec![false; self.slots.len()];
+        for &(slot, _) in held.values() {
+            leaving[slot] = true;
+        }
+        let mut changed: Vec<_> = changed
+            .into_iter()
+            .map(|mut row| {
+                row.conversation = row.conversation.filter(|id| !id.is_empty());
+                let slot = held.get(row.key).map(|&(slot, _)| slot);
+                let slot = slot.filter(|&slot| self.slots[slot].digest == row.digest);
+                (row, slot)
+            })
+            .collect();
+        changed.sort_unstable_by(|a, b| order(&a.0, &b.0));
+        // The index keeps its messages in order, so merge the changed rows in.
+        let mut changed = changed.into_iter().peekable();
+        let mut rows = Vec::with_capacity(old.len() + changed.len());
+        for m in old.iter().filter(|m| !leaving[m.slot]) {
+            let row = KnownRow {
+                key: &m.key,
+                conversation: conversations[m.conversation].as_deref(),
+                at: m.at,
+                digest: self.slots[m.slot].digest,
+                text: None,
+            };
+            while let Some(next) = changed.next_if(|next| order(&next.0, &row).is_lt()) {
+                rows.push(next);
             }
-            anyhow::ensure!(slot.is_some() || row.text.is_some(), "text needed");
-            sources.push(slot);
+            rows.push((row, Some(m.slot)));
+        }
+        rows.extend(changed);
+        anyhow::ensure!(u32::try_from(rows.len()).is_ok(), "too many messages");
+        debug_assert!(rows.windows(2).all(|w| order(&w[0].0, &w[1].0).is_lt()));
+        debug_assert_eq!(
+            rows.iter().map(|r| r.0.key).collect::<HashSet<_>>().len(),
+            rows.len(),
+            "duplicate message key"
+        );
+        let (rows, sources): (Vec<_>, Vec<_>) = rows.into_iter().unzip();
+        self.apply_sorted(&rows, sources)
+    }
+
+    /// Lay out rows sorted by [order], where `sources` gives the slot that
+    /// already holds each row's text, if any.
+    fn apply_sorted(
+        &mut self,
+        rows: &[KnownRow<'_>],
+        sources: Vec<Option<usize>>,
+    ) -> anyhow::Result<ConversationChanges> {
+        let mut kept = vec![false; self.slots.len()];
+        for (row, slot) in rows.iter().zip(&sources) {
+            match slot {
+                Some(slot) => kept[*slot] = true,
+                None => anyhow::ensure!(row.text.is_some(), "text needed"),
+            }
         }
         let fresh = rows.iter().zip(&sources).filter(|(_, slot)| slot.is_none());
         let fresh: Vec<_> = fresh
@@ -410,9 +560,7 @@ impl ConversationIndex {
                 words: 0.0,
                 grams: total,
                 speaker: label(text),
-                first_person: lowercase_words(text)
-                    .filter(|w| matches!(&**w, "i" | "me" | "my" | "mine" | "myself"))
-                    .count(),
+                first_person: first_person(text),
                 vector,
             });
         }
@@ -423,7 +571,7 @@ impl ConversationIndex {
             }
             self.words.entry(word).or_default().append(&mut list);
         }
-        self.arrange(&rows, |i| {
+        self.arrange(rows, |i| {
             sources[i].and_then(|slot| moved[slot]).unwrap_or_else(|| {
                 next += 1;
                 next - 1
@@ -467,7 +615,7 @@ impl ConversationIndex {
         self.conversations.clear();
         self.with_user.clear();
         self.speakers.clear();
-        let mut speakers = HashMap::new();
+        let mut speakers: HashMap<&[String], usize> = HashMap::new();
         self.places = vec![0; self.slots.len()];
         self.word_lengths = Lengths::default();
         self.gram_lengths = Lengths::default();
@@ -480,7 +628,7 @@ impl ConversationIndex {
             }
             let label = &self.slots[slot].speaker;
             let speaker = (!label.is_empty()).then(|| {
-                *speakers.entry(label.clone()).or_insert_with(|| {
+                *speakers.entry(label.as_slice()).or_insert_with(|| {
                     self.speakers.push(label.clone());
                     self.speakers.len() - 1
                 })
@@ -496,6 +644,7 @@ impl ConversationIndex {
                 conversation: self.conversations.len() - 1,
                 speaker,
                 follows: joined && placed(i - 1) && placed(i),
+                at: row.at,
                 day: row.at.map(|at| at.date_naive()),
             });
         }
@@ -568,24 +717,13 @@ impl ConversationIndex {
             nearby: ranked.nearby[i],
             conversation: shared(i),
         };
-        let mut order: Vec<_> = (0..self.messages.len())
+        let order: Vec<_> = (0..self.messages.len())
             .filter(|&i| ranked.local(i) > 0.0)
             .map(|i| (ranked.local(i) + shared(i), i))
             .collect();
-        order.sort_unstable_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
-        let mut room = max_bytes;
-        let mut selected = Vec::new();
-        for (_, i) in order {
-            let cost = self.messages[i].bytes + 1;
-            if cost <= room {
-                room -= cost;
-                selected.push(found(i));
-                if selected.len() == max_messages {
-                    break;
-                }
-            }
-        }
-        Ok(selected)
+        let cost = |i: usize| self.messages[i].bytes + 1;
+        let picked = pick(order, cost, max_messages, max_bytes);
+        Ok(picked.into_iter().map(found).collect())
     }
 
     /// Rank whole conversations by their combined text and best message.
@@ -628,16 +766,9 @@ impl ConversationIndex {
         let (n, c) = (self.messages.len(), self.conversations.len());
         let mut words = Scores::new(n, c);
         let mut fragments = Scores::new(n, c);
-        {
-            let db = tokenizer()?;
-            db.execute("INSERT INTO tokens(text) VALUES(?1)", [&content])?;
-            let mut stmt =
-                db.prepare("SELECT term, count(*) FROM vocab GROUP BY term ORDER BY term")?;
-            let mut rows = stmt.query([])?;
-            while let Some(row) = rows.next()? {
-                if let Some(list) = self.words.get(row.get_ref(0)?.as_str()?) {
-                    words.add(self, list, &self.word_lengths, row.get(1)?);
-                }
+        for (term, asked) in query_terms(&content)? {
+            if let Some(list) = self.words.get(term.as_str()) {
+                words.add(self, list, &self.word_lengths, asked);
             }
         }
         let mut asked = BTreeMap::new();
@@ -824,6 +955,20 @@ fn unit(vector: &mut [f32], size: usize) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// How many words are "I", "me", "my", "mine" or "myself", in any case.
+fn first_person(text: &str) -> usize {
+    const WORDS: [&str; 5] = ["i", "me", "my", "mine", "myself"];
+    text.split(|c: char| !c.is_alphanumeric())
+        .filter(|w| {
+            if w.is_ascii() {
+                WORDS.iter().any(|p| w.eq_ignore_ascii_case(p))
+            } else {
+                WORDS.contains(&w.to_lowercase().as_str())
+            }
+        })
+        .count()
+}
+
 fn lowercase_words(text: &str) -> impl Iterator<Item = String> + '_ {
     text.split(|c: char| !c.is_alphanumeric())
         .filter(|w| !w.is_empty())
@@ -924,6 +1069,50 @@ fn renumber(list: &mut Vec<Posting>, moved: &[Option<usize>]) -> bool {
     !list.is_empty()
 }
 
+/// The places of the best candidates that fit, best first. Each candidate is
+/// a score and a place, and `cost` gives the bytes a place takes. Walks down
+/// the ranking, skipping what no longer fits, until `max_messages` are taken.
+fn pick(
+    mut order: Vec<(f64, usize)>,
+    cost: impl Fn(usize) -> usize,
+    max_messages: usize,
+    max_bytes: usize,
+) -> Vec<usize> {
+    let before = |a: &(f64, usize), b: &(f64, usize)| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1));
+    let mut room = max_bytes;
+    let mut picked = Vec::new();
+    // No two candidates share a place, so the order is total: sorting the
+    // best few, then the next few as needed, gives what one sort would.
+    let mut rest = &mut order[..];
+    let mut size = max_messages.saturating_mul(4).max(64);
+    while !rest.is_empty() && picked.len() < max_messages && room > 0 {
+        let n = size.min(rest.len());
+        if n < rest.len() {
+            rest.select_nth_unstable_by(n - 1, before);
+        }
+        let (best, after) = std::mem::take(&mut rest).split_at_mut(n);
+        best.sort_unstable_by(before);
+        for &(_, i) in &*best {
+            let cost = cost(i);
+            if cost <= room {
+                room -= cost;
+                picked.push(i);
+                if picked.len() == max_messages {
+                    break;
+                }
+            }
+        }
+        rest = after;
+        size = size.saturating_mul(4);
+    }
+    picked
+}
+
+/// The reading order: by conversation, then time, then key.
+fn order(a: &KnownRow<'_>, b: &KnownRow<'_>) -> std::cmp::Ordering {
+    (a.conversation, a.at, a.key).cmp(&(b.conversation, b.at, b.key))
+}
+
 /// Stemmed words, numbering the texts from zero.
 fn word_postings<'a>(
     texts: impl Iterator<Item = &'a str>,
@@ -933,26 +1122,61 @@ fn word_postings<'a>(
     if texts.peek().is_none() {
         return Ok(words);
     }
-    let mut db = tokenizer()?;
-    let tx = db.transaction()?;
-    {
-        let mut add = tx.prepare("INSERT INTO tokens(text) VALUES(?1)")?;
-        for text in texts {
-            add.execute([text])?;
+    with_tokenizer(|db| {
+        {
+            let mut add = db.prepare_cached("INSERT INTO tokens(text) VALUES(?1)")?;
+            for text in texts {
+                add.execute([text])?;
+            }
         }
-    }
-    tx.commit()?;
-    let mut stmt = db.prepare("SELECT term, doc FROM vocab ORDER BY term, doc")?;
-    let mut cursor = stmt.query([])?;
-    while let Some(row) = cursor.next()? {
-        let word = row.get_ref(0)?.as_str()?;
-        let i = row.get::<_, usize>(1)? - 1;
-        match words.get_mut(word) {
-            Some(list) => count(list, i),
-            None => count(words.entry(word.to_owned()).or_default(), i),
+        // Ordering by term alone needs no sort: FTS5 yields terms in order, and
+        // each term's occurrences by row. A list that arrives out of order is
+        // sorted, so the postings never depend on that.
+        let mut stmt = db.prepare_cached(VOCABULARY)?;
+        let mut cursor = stmt.query([])?;
+        let mut word = String::new();
+        let mut list = Vec::new();
+        let mut ordered = true;
+        while let Some(row) = cursor.next()? {
+            let term = row.get_ref(0)?.as_str()?;
+            let i = row.get::<_, usize>(1)? - 1;
+            if term != word {
+                file(&mut words, &mut word, &mut list, ordered);
+                ordered = true;
+                word.push_str(term);
+            }
+            ordered &= list.last().is_none_or(|p: &Posting| p.slot as usize <= i);
+            count(&mut list, i);
         }
+        file(&mut words, &mut word, &mut list, ordered);
+        Ok(words)
+    })
+}
+
+/// Add one word's postings, one per slot in slot order.
+fn file(
+    words: &mut HashMap<String, Vec<Posting>>,
+    word: &mut String,
+    list: &mut Vec<Posting>,
+    ordered: bool,
+) {
+    if list.is_empty() {
+        word.clear();
+        return;
     }
-    Ok(words)
+    let entry = words.entry(std::mem::take(word)).or_default();
+    let tidy = !ordered || !entry.is_empty();
+    entry.append(list);
+    if tidy {
+        entry.sort_by_key(|p| p.slot);
+        entry.dedup_by(|later, kept| {
+            let same = later.slot == kept.slot;
+            if same {
+                kept.count += later.count;
+            }
+            same
+        });
+    }
 }
 
 /// Drop function words unless the question has nothing else.
@@ -975,6 +1199,7 @@ fn content_words(query: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::document::Gram;
 
     fn at(second: i64) -> Option<DateTime<Utc>> {
         DateTime::from_timestamp(1_700_000_000 + second, 0)
@@ -1006,6 +1231,133 @@ mod tests {
     fn part(index: &ConversationIndex, query: &str, key: &str) -> Option<ConversationMatch> {
         let found = index.search(query, usize::MAX, usize::MAX).unwrap();
         found.into_iter().find(|m| m.key == key)
+    }
+
+    #[test]
+    fn fast_paths_equal_the_plain_definitions() {
+        fn plain_grams(text: &str) -> Vec<Gram> {
+            let mut out = Vec::new();
+            for word in text.split(|c: char| !c.is_alphanumeric()) {
+                let mut gram = ['^'; 4];
+                let lower = word.chars().flat_map(char::to_lowercase);
+                for (i, c) in lower.chain(['$']).enumerate() {
+                    gram.rotate_left(1);
+                    gram[3] = c;
+                    if i >= 2 {
+                        out.push(gram);
+                    }
+                }
+            }
+            out
+        }
+        fn plain_first_person(text: &str) -> usize {
+            lowercase_words(text)
+                .filter(|w| matches!(&**w, "i" | "me" | "my" | "mine" | "myself"))
+                .count()
+        }
+        let pieces = [
+            "I",
+            "i",
+            "me",
+            "ME",
+            "My",
+            "mINe",
+            "Myself",
+            "\u{130}",
+            "\u{212A}",
+            "\u{3A3}",
+            "\u{3C3}",
+            "\u{DF}",
+            "\u{1F600}",
+            "a",
+            "Z",
+            "9",
+            " ",
+            ":",
+            "-",
+            "'",
+            "\n",
+            "\u{307}",
+        ];
+        let mut state = 0x2545_F491_4F6C_DD1Du64;
+        let mut fragments = GramMap::default();
+        for round in 0..2000 {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            let text: String = (0..state % 24)
+                .map(|i| pieces[((state >> (i % 40)) as usize + i as usize * 7) % pieces.len()])
+                .collect();
+            let mut got = Vec::new();
+            grams(&text, |g| got.push(g));
+            let want = plain_grams(&text);
+            assert_eq!(got, want, "round {round}: {text:?}");
+            assert_eq!(first_person(&text), plain_first_person(&text), "{text:?}");
+            for g in want {
+                *fragments.entry(g).or_insert(0) += 1;
+            }
+        }
+        // The cheaper hash finds every fragment the default one does.
+        let by_default: HashMap<Gram, usize> = fragments.iter().map(|(g, n)| (*g, *n)).collect();
+        assert_eq!(by_default.len(), fragments.len());
+        assert!(by_default.iter().all(|(g, n)| fragments.get(g) == Some(n)));
+    }
+
+    #[test]
+    fn picking_in_parts_equals_one_sort() {
+        // The rule before parts: sort everything, then walk down it.
+        fn whole(
+            mut order: Vec<(f64, usize)>,
+            cost: &dyn Fn(usize) -> usize,
+            max: usize,
+            bytes: usize,
+        ) -> Vec<usize> {
+            order.sort_unstable_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+            let mut room = bytes;
+            let mut picked = Vec::new();
+            for (_, i) in order {
+                if cost(i) <= room {
+                    room -= cost(i);
+                    picked.push(i);
+                    if picked.len() == max {
+                        break;
+                    }
+                }
+            }
+            picked
+        }
+        let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut next = move |n: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed % n
+        };
+        for round in 0..400 {
+            let n = next(2000) as usize;
+            let levels = 1 + next(40);
+            // Few distinct scores, so most candidates tie.
+            let order: Vec<_> = (0..n)
+                .map(|i| (next(levels) as f64 / 7.0, i * 3 + (round % 3)))
+                .collect();
+            let sizes: Vec<_> = (0..n * 3 + 3).map(|_| 1 + next(300) as usize).collect();
+            let cost = |i: usize| sizes[i];
+            let max = match next(4) {
+                0 => usize::MAX,
+                // A search asks for at least one.
+                1 => 1 + next(5) as usize,
+                _ => 1 + next(200) as usize,
+            };
+            let bytes = match next(3) {
+                0 => usize::MAX,
+                _ => next(20_000) as usize,
+            };
+            assert_eq!(
+                pick(order.clone(), cost, max, bytes),
+                whole(order, &cost, max, bytes),
+                "round {round}"
+            );
+        }
     }
 
     #[test]

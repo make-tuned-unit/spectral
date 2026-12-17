@@ -5,13 +5,14 @@ use super::{connection_cutoff, parse_store_time, visibility_rank, SqliteStore, V
 use crate::document::{
     ConversationChanges, ConversationIndex, ConversationMatch, Embedder, KnownRow,
 };
+use crate::sqlite_store::CHANGE_LOG;
 use crate::MemoryHit;
 use anyhow::Result;
 use chrono::{DateTime, Utc};
 use rusqlite::params;
 use rusqlite::types::{Value, ValueRef};
 use spectral_core::visibility::Visibility;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, Weak};
 
 /// The interval over which the same rows stay eligible at this revision.
@@ -87,6 +88,9 @@ impl SqliteStore {
         let cutoff = connection_cutoff(before);
         if self.describes(index, visibility, &cutoff)? {
             return Ok(index.unchanged());
+        }
+        if let Some(changes) = self.refresh_from_log(index, visibility, &cutoff)? {
+            return Ok(changes);
         }
         let revision = self.recognition_revision()?;
         let observed = self.observation_time();
@@ -256,6 +260,158 @@ impl SqliteStore {
         Ok(changes)
     }
 
+    /// Read again only the rows whose keys this connection changed since the
+    /// index was stamped, if it remembers all of them and no other handle
+    /// wrote. `None` leaves the index untouched for a full refresh.
+    fn refresh_from_log(
+        &self,
+        index: &mut ConversationIndex,
+        visibility: Visibility,
+        cutoff: &str,
+    ) -> Result<Option<ConversationChanges>> {
+        let Some(stamp) = index.stamp.clone() else {
+            return Ok(None);
+        };
+        if index.visibility() != visibility
+            || !stamp.owner.ptr_eq(&Arc::downgrade(&self.conn))
+            || stamp.since.as_deref().is_some_and(|t| cutoff < t)
+            || stamp.until.as_deref().is_some_and(|t| t <= cutoff)
+        {
+            return Ok(None);
+        }
+        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("lock: {e}"))?;
+        if conn.is_readonly(rusqlite::MAIN_DB)? {
+            return Ok(None);
+        }
+        let external = |conn: &rusqlite::Connection| -> Result<i64> {
+            Ok(conn
+                .prepare_cached("PRAGMA data_version")?
+                .query_row([], |r| r.get(0))?)
+        };
+        let (from, to): (u64, u64) = (
+            stamp.revision.0,
+            conn.prepare_cached("SELECT n FROM temp.recognition_changes")?
+                .query_row([], |r| r.get(0))?,
+        );
+        if external(&conn)? != stamp.revision.1 || to <= from || to - from > CHANGE_LOG {
+            return Ok(None);
+        }
+        let mut keys = Vec::new();
+        {
+            let mut read = conn.prepare_cached(
+                "SELECT key, old_key FROM temp.memory_changes WHERE n > ?1 AND n <= ?2",
+            )?;
+            let mut rows = read.query(params![from, to])?;
+            let mut logged = 0;
+            while let Some(r) = rows.next()? {
+                logged += 1;
+                keys.push(r.get::<_, String>(0)?);
+                keys.extend(r.get::<_, Option<String>>(1)?);
+            }
+            if logged != to - from {
+                return Ok(None);
+            }
+        }
+        let changed: HashSet<&str> = keys.iter().map(String::as_str).collect();
+        // Past this share of a large index, one scan of every row costs less.
+        if changed.len() * 8 > index.len().max(512) {
+            return Ok(None);
+        }
+        let held = index.held(&changed);
+        let observed = self.observation_time();
+        let (start, valid_from) = (
+            dialogue_start(observed),
+            dialogue_start("COALESCE(m.valid_from,m.created_at)"),
+        );
+        let end = dialogue_end("m.valid_to");
+        let mut read = conn.prepare_cached(&format!(
+            "SELECT m.episode_id, m.content_hash, {observed},
+                    COALESCE(m.valid_from,m.created_at), m.valid_to,
+                    {observed}, max({start}, {valid_from}), {end}, {VIS_RANK_SQL} >= ?2
+             FROM memories m WHERE m.key = ?1"
+        ))?;
+        let mut text = conn.prepare_cached("SELECT content FROM memories WHERE key = ?1")?;
+        let rank = visibility_rank(visibility);
+        let (mut since, mut until) = (stamp.since, stamp.until);
+        // Per changed key: its row and text if it is valid now, and its times
+        // if the audience can see it.
+        let mut found = Vec::new();
+        for &key in &changed {
+            let mut rows = read.query(params![key, rank])?;
+            let Some(r) = rows.next()?.filter(|r| r.get(8).unwrap_or(false)) else {
+                found.push((key, None, None));
+                continue;
+            };
+            let mut times = RowTimes {
+                raw: [r.get_ref(2)?, r.get_ref(3)?, r.get_ref(4)?].map(Value::from),
+                at: None,
+                enters: None,
+                leaves: None,
+            };
+            work(&mut times, r, 5)?;
+            let (enters, leaves) = (times.enters.as_deref(), times.leaves.as_deref());
+            for moment in [enters, leaves].into_iter().flatten() {
+                if moment <= cutoff {
+                    if !since.as_deref().is_some_and(|t| moment <= t) {
+                        since = Some(moment.to_owned());
+                    }
+                } else if !until.as_deref().is_some_and(|t| t <= moment) {
+                    until = Some(moment.to_owned());
+                }
+            }
+            let valid = enters.is_some() && enters <= Some(cutoff) && Some(cutoff) < leaves;
+            let row = if valid {
+                let episode: Option<String> = r.get(0)?;
+                let hash = r.get_ref(1)?.as_str_or_null()?;
+                let hash = hash.and_then(|h| blake3::Hash::from_hex(h).ok());
+                let unheld = hash.is_none() || held.get(key).map(|h| h.1) != hash;
+                let content = if unheld {
+                    Some(text.query_row(params![key], |r| r.get::<_, String>(0))?)
+                } else {
+                    None
+                };
+                Some((episode, hash, content))
+            } else {
+                None
+            };
+            found.push((key, Some(times), row));
+        }
+        drop((read, text));
+        // A commit by another handle while reading: start over in full.
+        if external(&conn)? != stamp.revision.1 {
+            return Ok(None);
+        }
+        drop(conn);
+        let rows = found.iter().filter_map(|(key, times, row)| {
+            let (episode, hash, content) = row.as_ref()?;
+            Some(KnownRow {
+                key,
+                conversation: episode.as_deref(),
+                at: times.as_ref().and_then(|t| t.at),
+                // A row read again is indexed by its text, not its stored hash.
+                digest: match content {
+                    Some(text) => blake3::hash(text.as_bytes()),
+                    None => hash.expect("unread rows have a hash"),
+                },
+                text: content.as_deref(),
+            })
+        });
+        let changes = index.apply_changes(&held, rows.collect())?;
+        for (key, times, _) in found {
+            match times {
+                Some(times) => index.times.insert(key.to_owned(), times),
+                None => index.times.remove(key),
+            };
+        }
+        index.stamp = Some(ConversationStamp {
+            owner: stamp.owner,
+            revision: (to, stamp.revision.1),
+            since,
+            until,
+        });
+        Ok(Some(changes))
+    }
+
     fn describes(
         &self,
         index: &ConversationIndex,
@@ -320,3 +476,7 @@ impl SqliteStore {
         })
     }
 }
+
+#[cfg(test)]
+#[path = "conversation_log_tests.rs"]
+mod log_tests;

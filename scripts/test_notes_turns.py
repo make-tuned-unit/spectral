@@ -72,6 +72,28 @@ class NotesTurnsTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             notes.score(collection, qrels, rows[::-1])
 
+    def test_same_budget_pairs_every_delivered_hit(self):
+        collection = {
+            "documents": [["a", "", "x" * 3000], ["b", "", "x" * 3000], ["c", "", "x" * 10]],
+            "queries": [["q1", "?"], ["q2", "?"]],
+        }
+        qrels = {"q1": {"b": 1, "c": 1}, "q2": {"a": 1, "z": 0}}
+        rows = [
+            {"q": "q1", "v1": ["a", "b"], "v2": ["c"], "v2_40": ["c", "a", "b"], "ms": [1.0, 2.0, 3.0]},
+            {"q": "q2", "v1": ["a"], "v2": ["b"], "v2_40": ["b"], "ms": [3.0, 4.0, 5.0]},
+        ]
+        result = notes.same_budget(collection, qrels, rows)
+        # Without a byte limit v2_40 finds all of q1 and none of q2.
+        self.assertEqual((result["v1"], result["v2_40"]), (75.0, 50.0))
+        self.assertEqual((result["wins"], result["losses"], result["ties"]), (1, 1, 0))
+        # Within 6,000 bytes v2_40 keeps "c" and "a" but not "b".
+        self.assertEqual(result["described"]["v2_40"]["within_budget"], 25.0)
+        self.assertEqual(result["described"]["v2_40"]["median_ms"], 4.0)
+        self.assertEqual(result, notes.same_budget(collection, qrels, rows))
+        rows[0]["v2_40"] = ["c"] * 41
+        with self.assertRaises(ValueError):
+            notes.same_budget(collection, qrels, rows)
+
 
 if __name__ == "__main__":
     unittest.main()

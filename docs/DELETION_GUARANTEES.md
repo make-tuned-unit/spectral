@@ -58,6 +58,16 @@ episode preview derived from the deleted content, drops the episode row when
 the deleted memory was its last member, and reports the work in a new
 `ForgetReceipt::episodes` field.
 
+**In memory only.** The brain's writing connection keeps the keys of up to
+4,096 recently changed memories in a temporary table held in memory, so a
+conversation index can refresh by reading only those rows. It never reaches
+a database file. Any deletion through that connection empties it, as a
+`forget` does, so no deleted key stays there. `vacuum` empties it too, for
+memories another connection deleted. The next refresh of any conversation
+index then reads every row. `forget` and `vacuum` also drop the conversation
+indexes the brain keeps. The ingest test
+`a_deleted_key_never_stays_in_the_change_log` checks all three cases.
+
 ## D2 — Verification, not assumption
 
 **Claim.** The `ForgetReport` probes (`recall_verification`,

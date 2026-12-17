@@ -5,6 +5,7 @@
 
 use rusqlite::Connection;
 use spectral_core::visibility::Visibility;
+use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, OnceLock};
 
@@ -63,6 +64,64 @@ pub struct DocumentHit<'a> {
 }
 
 type Gram = [char; 4];
+
+/// Values by fragment, under a hash much cheaper than the default for keys
+/// this small. Its seed is chosen once per process.
+pub(crate) type GramMap<V> = HashMap<Gram, V, GramState>;
+
+#[derive(Clone, Copy)]
+pub(crate) struct GramState(u64);
+
+impl Default for GramState {
+    fn default() -> Self {
+        static SEED: OnceLock<u64> = OnceLock::new();
+        Self(*SEED.get_or_init(|| {
+            use std::hash::BuildHasher;
+            std::collections::hash_map::RandomState::new().hash_one(0u8)
+        }))
+    }
+}
+
+impl std::hash::BuildHasher for GramState {
+    type Hasher = GramHasher;
+
+    fn build_hasher(&self) -> GramHasher {
+        GramHasher {
+            seed: self.0,
+            packed: 0,
+        }
+    }
+}
+
+/// Packs each character into 16 bits, which keeps fragments of the Basic
+/// Multilingual Plane distinct, then mixes once.
+pub(crate) struct GramHasher {
+    seed: u64,
+    packed: u64,
+}
+
+impl std::hash::Hasher for GramHasher {
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.write_u32(u32::from(b));
+        }
+    }
+
+    fn write_u32(&mut self, n: u32) {
+        self.packed = self.packed.rotate_left(16) ^ u64::from(n);
+    }
+
+    fn write_usize(&mut self, n: usize) {
+        self.packed = self.packed.rotate_left(16) ^ n as u64;
+    }
+
+    fn finish(&self) -> u64 {
+        // A folded multiply carries every input bit into the low bits, which
+        // pick the bucket, and the high bits, which tag it.
+        let x = u128::from(self.packed ^ self.seed) * 0x9E37_79B9_7F4A_7C15_u128;
+        (x as u64) ^ (x >> 64) as u64
+    }
+}
 
 #[derive(Clone)]
 struct Document {
@@ -143,7 +202,7 @@ pub struct DocumentIndex {
     free: Vec<usize>,
     keys: HashMap<String, usize>,
     terms: HashMap<Arc<str>, Term>,
-    grams: HashMap<Gram, Vec<GramPosting>>,
+    grams: GramMap<Vec<GramPosting>>,
     word_avg: f64,
     gram_avg: f64,
     // Cosine norms change with every document, so they are worked out at
@@ -171,6 +230,10 @@ pub fn is_function_word(w: &str) -> bool {
     FUNCTION_WORDS.contains(&w)
 }
 
+/// Every token by term. FTS5 returns terms in order and each term's
+/// occurrences by row, so SQLite need not sort. Callers check the row order.
+pub(crate) const VOCABULARY: &str = "SELECT term, doc FROM vocab ORDER BY term";
+
 // SQLite supplies identical English stemming and Unicode folding on both
 // paths. Index each passage as a row, so term occurrences carry a location.
 fn tokenizer() -> rusqlite::Result<Connection> {
@@ -183,23 +246,69 @@ fn tokenizer() -> rusqlite::Result<Connection> {
     Ok(db)
 }
 
+thread_local! {
+    static TOKENIZER: RefCell<Option<Connection>> = const { RefCell::new(None) };
+}
+
+/// Run `read` on a tokenizer with empty tables, so its rows are numbered from
+/// one as in a new tokenizer. Opening one costs more than most uses, so each
+/// thread keeps one and rolls back every use.
+fn with_tokenizer<T>(read: impl FnOnce(&Connection) -> anyhow::Result<T>) -> anyhow::Result<T> {
+    let kept = TOKENIZER
+        .try_with(|cell| cell.try_borrow_mut().ok().and_then(|mut kept| kept.take()))
+        .ok()
+        .flatten();
+    let db = match kept {
+        Some(db) => db,
+        None => tokenizer()?,
+    };
+    db.execute_batch("BEGIN")?;
+    let result = read(&db);
+    if db.execute_batch("ROLLBACK").is_ok() && db.is_autocommit() {
+        let _ = TOKENIZER.try_with(|cell| {
+            if let Ok(mut kept) = cell.try_borrow_mut() {
+                *kept = Some(db);
+            }
+        });
+    }
+    result
+}
+
+/// Each stemmed word of a query, in order, and how often it occurs.
+fn query_terms(query: &str) -> anyhow::Result<Vec<(String, usize)>> {
+    with_tokenizer(|db| {
+        db.prepare_cached("INSERT INTO tokens(text) VALUES(?1)")?
+            .execute([query])?;
+        let mut stmt =
+            db.prepare_cached("SELECT term, count(*) FROM vocab GROUP BY term ORDER BY term")?;
+        let terms = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, usize>(1)?)))?;
+        Ok(terms.collect::<rusqlite::Result<_>>()?)
+    })
+}
+
 // Within-word boundaries keep short identifiers distinct and avoid making
 // fragments out of unrelated words on either side of a punctuation mark.
 fn grams(text: &str, mut emit: impl FnMut(Gram)) {
     for word in text.split(|c: char| !c.is_alphanumeric()) {
         let mut gram = ['^'; 4];
-        for (i, c) in word
-            .chars()
-            .flat_map(char::to_lowercase)
-            .chain(['$'])
-            .enumerate()
-        {
-            gram.rotate_left(1);
-            gram[3] = c;
-            if i >= 2 {
+        let mut seen = 0;
+        let mut push = |c: char| {
+            gram = [gram[1], gram[2], gram[3], c];
+            if seen >= 2 {
                 emit(gram);
             }
+            seen += 1;
+        };
+        // An ASCII letter lowercases to one ASCII letter.
+        if word.is_ascii() {
+            word.bytes()
+                .for_each(|b| push(char::from(b.to_ascii_lowercase())));
+        } else {
+            word.chars()
+                .flat_map(char::to_lowercase)
+                .for_each(&mut push);
         }
+        push('$');
     }
 }
 
@@ -236,7 +345,7 @@ impl DocumentIndex {
             free: Vec::new(),
             keys: HashMap::new(),
             terms: HashMap::new(),
-            grams: HashMap::new(),
+            grams: GramMap::default(),
             word_avg: 1.0,
             gram_avg: 1.0,
             norms: OnceLock::new(),
@@ -338,81 +447,97 @@ impl DocumentIndex {
         &mut self,
         rows: impl IntoIterator<Item = NewDocument<'a>>,
     ) -> anyhow::Result<usize> {
-        let mut db = tokenizer()?;
-        // Each tokenized row's document slot and sentence.
-        let mut owners = Vec::new();
-        let mut added = 0;
-        {
-            let tx = db.transaction()?;
-            let mut add = tx.prepare("INSERT INTO tokens(text) VALUES(?1)")?;
-            let mut fragments = Vec::new();
-            for row in rows {
-                anyhow::ensure!(!self.keys.contains_key(row.key), "duplicate document key");
-                let slot = self.free.pop().unwrap_or(self.docs.len());
-                if slot == self.docs.len() {
-                    self.docs.push(None);
+        with_tokenizer(|db| {
+            // Each tokenized row's document slot and sentence.
+            let mut owners = Vec::new();
+            let mut added = 0;
+            {
+                let mut add = db.prepare_cached("INSERT INTO tokens(text) VALUES(?1)")?;
+                let mut fragments = Vec::new();
+                for row in rows {
+                    anyhow::ensure!(!self.keys.contains_key(row.key), "duplicate document key");
+                    let slot = self.free.pop().unwrap_or(self.docs.len());
+                    if slot == self.docs.len() {
+                        self.docs.push(None);
+                    }
+                    self.keys.insert(row.key.to_owned(), slot);
+                    let mut doc = Document {
+                        key: row.key.to_owned(),
+                        revision: revision(row.title, row.body),
+                        stored: row.stored,
+                        sentences: 0,
+                        words: 0.0,
+                        grams: 0.0,
+                        terms: Vec::new(),
+                        fragments: Vec::new(),
+                    };
+                    let sentences = row
+                        .body
+                        .split_inclusive(['.', '?', '!', ';', '\n'])
+                        .filter(|s| !s.trim().is_empty());
+                    fragments.clear();
+                    for text in std::iter::once(row.title).chain(sentences) {
+                        owners.push((slot, doc.sentences));
+                        doc.sentences += 1;
+                        add.execute([text])?;
+                        grams(text, |g| fragments.push(g));
+                    }
+                    doc.grams = fragments.len() as f64;
+                    fragments.sort_unstable();
+                    let mut i = 0;
+                    while i < fragments.len() {
+                        let gram = fragments[i];
+                        let count = fragments[i..].iter().take_while(|&&g| g == gram).count();
+                        i += count;
+                        let list = self.grams.entry(gram).or_default();
+                        let at = list.partition_point(|p| p.doc < slot);
+                        list.insert(at, GramPosting { doc: slot, count });
+                        doc.fragments.push(gram);
+                    }
+                    self.docs[slot] = Some(doc);
+                    added += 1;
                 }
-                self.keys.insert(row.key.to_owned(), slot);
-                let mut doc = Document {
-                    key: row.key.to_owned(),
-                    revision: revision(row.title, row.body),
-                    stored: row.stored,
-                    sentences: 0,
-                    words: 0.0,
-                    grams: 0.0,
-                    terms: Vec::new(),
-                    fragments: Vec::new(),
-                };
-                let sentences = row
-                    .body
-                    .split_inclusive(['.', '?', '!', ';', '\n'])
-                    .filter(|s| !s.trim().is_empty());
-                fragments.clear();
-                for text in std::iter::once(row.title).chain(sentences) {
-                    owners.push((slot, doc.sentences));
-                    doc.sentences += 1;
-                    add.execute([text])?;
-                    grams(text, |g| fragments.push(g));
-                }
-                doc.grams = fragments.len() as f64;
-                fragments.sort_unstable();
-                let mut i = 0;
-                while i < fragments.len() {
-                    let gram = fragments[i];
-                    let count = fragments[i..].iter().take_while(|&&g| g == gram).count();
-                    i += count;
-                    let list = self.grams.entry(gram).or_default();
-                    let at = list.partition_point(|p| p.doc < slot);
-                    list.insert(at, GramPosting { doc: slot, count });
-                    doc.fragments.push(gram);
-                }
-                self.docs[slot] = Some(doc);
-                added += 1;
             }
-            drop(add);
-            tx.commit()?;
-        }
 
-        // Rows arrive by word, then in insertion order, so each document's
-        // occurrences of a word are consecutive and in sentence order.
-        let mut stmt = db.prepare("SELECT term, doc FROM vocab ORDER BY term, doc")?;
-        let mut cursor = stmt.query([])?;
-        let mut word = String::new();
-        let mut found = Vec::new();
-        let mut group = Vec::new();
-        while let Some(row) = cursor.next()? {
-            let term = row.get_ref(0)?.as_str()?;
-            let at = owners[row.get::<_, usize>(1)? - 1];
-            if term != word {
-                self.post(&word, &found, &mut group);
-                found.clear();
-                word.clear();
-                word.push_str(term);
+            // Rows arrive by word, then in insertion order, so each document's
+            // occurrences of a word are consecutive and in sentence order. A word
+            // whose rows arrive out of order is sorted first.
+            let mut stmt = db.prepare_cached(VOCABULARY)?;
+            let mut cursor = stmt.query([])?;
+            let mut word = String::new();
+            let mut rows = Vec::new();
+            let mut found = Vec::new();
+            let mut group = Vec::new();
+            while let Some(row) = cursor.next()? {
+                let term = row.get_ref(0)?.as_str()?;
+                let doc = row.get::<_, usize>(1)? - 1;
+                if term != word {
+                    self.post_rows(&word, &mut rows, &owners, &mut found, &mut group);
+                    word.clear();
+                    word.push_str(term);
+                }
+                rows.push(doc);
             }
-            found.push(at);
+            self.post_rows(&word, &mut rows, &owners, &mut found, &mut group);
+            Ok(added)
+        })
+    }
+
+    /// [Self::post] for one word's tokenized rows, in row order.
+    fn post_rows(
+        &mut self,
+        word: &str,
+        rows: &mut Vec<usize>,
+        owners: &[(usize, usize)],
+        found: &mut Vec<(usize, usize)>,
+        group: &mut Vec<Occurrence>,
+    ) {
+        if !rows.windows(2).all(|pair| pair[0] <= pair[1]) {
+            rows.sort_unstable();
         }
-        self.post(&word, &found, &mut group);
-        Ok(added)
+        found.clear();
+        found.extend(rows.drain(..).map(|row| owners[row]));
+        self.post(word, found, group);
     }
 
     // Add one word's occurrences in new documents, as (slot, sentence).
@@ -596,11 +721,7 @@ impl DocumentIndex {
         if k == 0 || self.keys.is_empty() || query.trim().is_empty() {
             return Ok(Vec::new());
         }
-        let db = tokenizer()?;
-        db.execute("INSERT INTO tokens(text) VALUES(?1)", [query])?;
-        let mut stmt =
-            db.prepare("SELECT term, count(*) FROM vocab GROUP BY term ORDER BY term")?;
-        let words = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, usize>(1)?)))?;
+        let words = query_terms(query)?;
         let n = self.keys.len() as f64;
         let mut scores = vec![0.0; self.docs.len()];
         let mut norm = 0.0;
@@ -622,8 +743,7 @@ impl DocumentIndex {
         }
         let mut local = vec![0.0; sentences];
         let mut best = vec![0.0_f64; if passage { self.docs.len() } else { 0 }];
-        for item in words {
-            let (word, qt) = item?;
+        for (word, qt) in words {
             let Some(term) = self.terms.get(word.as_str()) else {
                 // A new question with one familiar word and many unknown
                 // words must not look identical to a one-word precedent.

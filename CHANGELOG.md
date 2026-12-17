@@ -37,8 +37,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   clear, and these were development splits. The default turn has no byte
   limit, and its 40 notes, about 61,000 bytes, held 88.55% and 19.25%. On
   the second collection, nDCG@10 fell from 0.2823 to 0.2118. See
-  `docs/internal/conversations-on-notes-result-2026-12-16.md`. The meaning
-  policies still need `with_conversations` and an index with a model.
+  `docs/internal/conversations-on-notes-result-2026-12-16.md`. Given the
+  default turn's own budget of 40 notes and no byte limit, conversation
+  search held 88.17% and 22.41%, and nDCG@10 was 0.6312 and 0.3006. That
+  leaves it a candidate for notes, unconfirmed until a run on the unused
+  test splits. See `docs/internal/notes-same-budget-result-2026-12-17.md`.
+  The meaning policies still need `with_conversations` and an index with a
+  model.
 - Added `ConversationIndex::set_date_cue`, off by default and unproven. A
   message saved on a day or in a month the question names counts for more.
   Each match has a new `date` part. Receipts say `conversations-dates-v2`,
@@ -142,6 +147,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   of 11.9 at 500. It reads text only for rows whose stored hash it does not
   hold, and works out a row's times again only when its time columns change.
   A fresh index costs 4% more.
+- A conversation index refresh now reads only the rows that changed, when
+  every change since its last refresh came through the same brain and there
+  were at most 4,096. After one new message it costs 8.6 million CPU
+  instructions on a brain of 5,000 messages instead of 53.3 million, and
+  89.8 million instead of 671.9 million on one of about 57,000. After any
+  deletion or a `vacuum`, which empty this in-memory log, or after a write
+  through another connection, the next refresh reads every row as before. A
+  conversation turn right after a save costs 19.4 million instead of 65.7
+  million at 5,000 messages, and 124.9 million instead of 559.8 million at
+  50,000. A turn with nothing new costs 9.5 and 36.7 million instead of 11.1
+  and 44.1: it no longer opens a new tokenizer for each question, and it
+  sorts only the leading candidates. Results are unchanged, on all 1,439
+  LoCoMo and 661 REALTALK questions and both BEIR collections.
+- Building a conversation index costs half as much: 603 million CPU
+  instructions instead of 1,201 million on a brain of about 5,000 messages,
+  and 6,434 million instead of 12,985 million on one of about 57,000. A
+  document index of the same rows costs about a third less: 1,028 million
+  instead of 1,550 million, and 11,870 million instead of 18,278 million.
+  SQLite no longer sorts every token by word and row, since they arrive in
+  that order, which the index checks. Word fragments use a cheaper hash,
+  seeded once per process, and an ASCII word is lowercased without Unicode
+  tables.
 
 ### Deletion
 

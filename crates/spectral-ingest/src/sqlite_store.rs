@@ -227,6 +227,9 @@ impl std::fmt::Debug for SqliteStore {
 pub(crate) const VIS_RANK_SQL: &str =
     "(CASE m.visibility WHEN 'team' THEN 1 WHEN 'org' THEN 2 WHEN 'public' THEN 3 ELSE 0 END)";
 
+/// Changes to memory rows each connection remembers by key.
+pub(crate) const CHANGE_LOG: u64 = 4096;
+
 /// Rank of the *context* a caller is reading in. `Private` is 0, which admits
 /// every label — so a Private-context query needs no predicate at all.
 pub(crate) fn visibility_rank(v: spectral_core::visibility::Visibility) -> i64 {
@@ -1285,17 +1288,28 @@ impl SqliteStore {
 
         // Track only local edits to the scoped recognition projection. This
         // counter participates in rollback. data_version covers other writers.
-        conn.execute_batch(
+        // The last CHANGE_LOG keys changed are kept by count, so a
+        // conversation index can read only those rows. An update that keeps
+        // the key logs it once. A delete empties the log, so no deleted key
+        // stays in memory, and the next refresh reads every row.
+        conn.execute_batch(&format!(
             "CREATE TEMP TABLE IF NOT EXISTS recognition_changes(n INTEGER NOT NULL, last_id TEXT);
              INSERT INTO recognition_changes(n) SELECT 0 WHERE NOT EXISTS (SELECT 1 FROM recognition_changes);
+             CREATE TEMP TABLE IF NOT EXISTS memory_changes(n INTEGER PRIMARY KEY, key TEXT NOT NULL, old_key TEXT);
              CREATE TEMP TRIGGER IF NOT EXISTS scope_insert AFTER INSERT ON main.memories
-               BEGIN UPDATE recognition_changes SET n=n+1, last_id=NEW.id; END;
+               BEGIN UPDATE recognition_changes SET n=n+1, last_id=NEW.id;
+                     INSERT INTO memory_changes(n, key) SELECT n, NEW.key FROM recognition_changes;
+                     DELETE FROM memory_changes WHERE n <= (SELECT n FROM recognition_changes) - {CHANGE_LOG}; END;
              CREATE TEMP TRIGGER IF NOT EXISTS scope_delete AFTER DELETE ON main.memories
-               BEGIN UPDATE recognition_changes SET n=n+1, last_id=NULL; END;
+               BEGIN UPDATE recognition_changes SET n=n+1, last_id=NULL;
+                     DELETE FROM memory_changes; END;
              CREATE TEMP TRIGGER IF NOT EXISTS scope_update
                AFTER UPDATE OF id,key,visibility,content,content_hash,created_at,content_observed_at,valid_from,valid_to ON main.memories
-               BEGIN UPDATE recognition_changes SET n=n+1, last_id=CASE WHEN OLD.id=NEW.id THEN NEW.id END; END;"
-        )?;
+               BEGIN UPDATE recognition_changes SET n=n+1, last_id=CASE WHEN OLD.id=NEW.id THEN NEW.id END;
+                     INSERT INTO memory_changes(n, key, old_key)
+                       SELECT n, NEW.key, NULLIF(OLD.key, NEW.key) FROM recognition_changes;
+                     DELETE FROM memory_changes WHERE n <= (SELECT n FROM recognition_changes) - {CHANGE_LOG}; END;"
+        ))?;
 
         // Signed-provenance columns (PR #1): authenticated authoring brain and
         // Ed25519 signature over the memory's signed payload. NULL on legacy /
@@ -1720,6 +1734,9 @@ impl SqliteStore {
                 "INSERT INTO memories_fts_raw(memories_fts_raw) VALUES('optimize')",
             )?;
         }
+        // The conversation change log, kept in memory, may name notes that
+        // another connection deleted. The next refresh reads every row.
+        conn.execute_batch("DELETE FROM temp.memory_changes")?;
         rebuild(&conn)?;
         Ok(())
     }
