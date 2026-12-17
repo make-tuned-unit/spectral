@@ -100,6 +100,7 @@ fn a_legacy_connection_history_survives_upgrade_and_late_edits() -> anyhow::Resu
          DROP INDEX idx_turn_members_memory_time;
          ALTER TABLE turn_members DROP COLUMN used_at_utc;
          CREATE INDEX idx_turn_members_memory ON turn_members(memory_id);
+         CREATE INDEX idx_turn_members_outcome ON turn_members(outcome);
          INSERT INTO memories (id,key,content,content_hash,visibility) VALUES
           ('a','a','alpha','ha','public'),('b','b','beta','hb','public'),('c','c','gamma','hc','public');
          INSERT INTO turn_events (occurrence_id,delivery_digest,policy,delivered_at,committed_at,session_id) VALUES
@@ -119,17 +120,29 @@ fn a_legacy_connection_history_survives_upgrade_and_late_edits() -> anyhow::Resu
         read_only: true,
         ..Default::default()
     };
+    let indexed = |name: &str| -> rusqlite::Result<bool> {
+        db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='index' AND name=?1)",
+            [name],
+            |row| row.get(0),
+        )
+    };
     let legacy = SqliteStore::open_with_config(&path, &read_only)?;
     let expected = lookup(&legacy)?;
     assert_eq!(expected.len(), 2);
     assert!(expected.iter().all(|entry| entry.turns == 2));
     assert!(db.prepare("SELECT used_at_utc FROM turn_members").is_err());
+    assert!(indexed("idx_turn_members_outcome")?);
     drop(legacy);
-    for store in [
+    // The first writable open drops the outcome index after its backfill.
+    let stores = [
         SqliteStore::open(&path)?,
         SqliteStore::open_with_config(&path, &read_only)?,
         SqliteStore::open(&path)?,
-    ] {
+    ];
+    assert!(!indexed("idx_turn_members_outcome")?);
+    assert!(indexed("idx_turn_members_memory_time")?);
+    for store in stores {
         assert_eq!(lookup(&store)?, expected);
     }
     let reader = SqliteStore::open_with_config(&path, &read_only)?;

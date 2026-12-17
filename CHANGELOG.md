@@ -212,6 +212,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   hit and fetch the selected sources together. The
   [lockstep comparison](docs/TURN_TIMING.md) also found that most slow
   ledger writes coincide with SQLite checkpoints.
+- A turn no longer writes to an index of delivered sources by outcome. No
+  query used it, yet every delivery and every reported outcome changed it.
+  On a compacted copy of a brain of about 57,000 messages, a turn that
+  delivers 39 sources and then reports outcomes adds 85 pages to SQLite's
+  write-ahead log instead of 92. It checkpoints about 9% less often, writes
+  7% fewer bytes and costs 3% fewer CPU instructions. Opening a brain written
+  by an earlier version drops the index once, in about 7 ms on that brain.
+  Until later writes reuse the 7.5 MB this frees, a turn there writes as many
+  bytes and costs as many instructions as before, though it still
+  checkpoints 5% less often. A read-only open leaves the index in place. See
+  [where a delivery's pages go](docs/TURN_TIMING.md#where-a-deliverys-pages-go).
 - Added [`Brain::prepare_turn`](docs/AGENT_TURN.md) to combine recognition,
   reviewed search, episode comparisons, prior outcomes, conversation and
   graph evidence. One receipt names the delivered sources. `review_turn`

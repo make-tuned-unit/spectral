@@ -246,8 +246,9 @@ pub(crate) fn visibility_rank(v: spectral_core::visibility::Visibility) -> i64 {
 /// SQLITE_BUSY. SQLite's default is 0 — the first contention fails outright.
 const BUSY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
-// Unary + keeps SQLite on the occurrence key. The outcome index
-// would visit every 'used' member in the entire feedback history.
+// Unary + keeps SQLite on the occurrence key. An old file opened read-only
+// still holds an outcome index, which would visit every 'used' member in
+// the entire feedback history.
 const RECORD_TURN_USAGE: &str = "INSERT INTO retrieval_events
         (query_hash, timestamp, memory_ids_json, method, wing, session_id)
      SELECT COALESCE(query_hash, ''), ?2,
@@ -1032,9 +1033,7 @@ impl SqliteStore {
                 -- substrate sweep in the deletion-guarantees suite.
                 FOREIGN KEY (memory_id) REFERENCES memories(id)
                     ON DELETE CASCADE
-            );
-            CREATE INDEX IF NOT EXISTS idx_turn_members_outcome
-                ON turn_members(outcome);",
+            );",
         )?;
 
         // Do not backfill use evidence for old deliveries. Neither the old
@@ -4741,6 +4740,8 @@ mod tests {
     fn feedback_reads_only_members_of_the_reported_turn() -> anyhow::Result<()> {
         let store = SqliteStore::open_in_memory()?;
         let conn = store.conn.lock().unwrap();
+        // An old file opened read-only still holds this index.
+        conn.execute_batch("CREATE INDEX idx_turn_members_outcome ON turn_members(outcome)")?;
         let sql = format!("EXPLAIN QUERY PLAN {RECORD_TURN_USAGE}");
         let plan = conn
             .prepare(&sql)?

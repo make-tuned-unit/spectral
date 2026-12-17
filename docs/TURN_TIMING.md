@@ -116,8 +116,47 @@ Checkpoint frequency follows the number of pages each delivery changes,
 about 1.4 per source here. Two candidates are the secondary indexes on
 `turn_members`, where sources from one delivery are far apart, and the
 trigger that runs for each inserted member. Reducing either may cut WAL
-volume and checkpoints together, with no background thread. Neither has
-been tested.
+volume and checkpoints together, with no background thread. Both are
+measured in the next section.
+
+## Where a delivery's pages go
+
+**17 December 2026.** The brain held about 57,000 conversation messages
+and 8,888 earlier turns. Each page a delivery added to the WAL was traced
+to the table or index that owns it, with checkpoints held off, over 150
+turns that each delivered 39 sources:
+
+| Table or index | Pages per delivery |
+|---|---:|
+| `idx_turn_members_memory_time` | 47.0 |
+| `turn_members` primary key | 5.8 |
+| `turn_members` rows | 4.0 |
+| `idx_turn_members_outcome` | 3.1 |
+| `turn_events`, its key and two indexes | 5.5 |
+| Database header | 1.0 |
+| Total | 66.4 |
+
+The memory-time index costs about one page per source, because the sources
+of one delivery are far apart in it. `forget` needs it to find a memory's
+ledger rows, so it stays. The outcome index served no query, and each
+reported outcome moved a member within it, which added 7.1 pages to a
+delivery whose outcomes were reported. It is now dropped. On a compacted
+copy, a delivery with outcomes adds 85 pages instead of 92. The trigger on
+each inserted member writes nothing at delivery, because it acts only on a
+`used` outcome.
+
+Operations that ran a checkpoint took longer than quiet ones. At this size,
+with a warm cache, that extra time was 59% of all save time, almost all of
+it in `recognition.db`, and 35% of the time for deliveries with outcomes.
+A save adds 113 pages to `recognition.db`, nearly every one distinct: one
+for each new feature pair or band. A longer interval there only trades one
+stall for another. At 8,000 pages, p95 save time fell from about 30 ms to
+5 ms, and p99 rose from about 40 ms to between 130 and 200 ms. In
+`memory.db` pages repeat, so at 8,000 pages a checkpoint copies 35% fewer
+pages per delivery, and the runs wrote 32% fewer bytes. Wall times could
+not settle it, because the machine's load average was between 40 and 58.
+A longer interval would also widen the window in which a power failure can
+undo recent commits, including a `forget`. The interval is unchanged.
 
 ## Verification
 

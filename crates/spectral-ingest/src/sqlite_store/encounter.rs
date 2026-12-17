@@ -765,10 +765,14 @@ pub(super) fn install_use_clock(conn: &rusqlite::Connection) -> anyhow::Result<(
     }
     // Ascending times keep pages denser on chronological imports. SQLite
     // can traverse the matching memory's range backward for recent uses.
+    // No query reads members through the outcome index, yet every delivery
+    // and every reported outcome wrote to it. Drop it after the backfill
+    // above, which still uses it on an old file.
     tx.execute_batch(&format!(
         "CREATE INDEX IF NOT EXISTS idx_turn_members_memory_time
              ON turn_members(memory_id,used_at_utc);
          DROP INDEX IF EXISTS idx_turn_members_memory;
+         DROP INDEX IF EXISTS idx_turn_members_outcome;
          CREATE TRIGGER IF NOT EXISTS turn_clock_commit AFTER UPDATE OF committed_at ON turn_events
          WHEN NEW.committed_at IS NOT OLD.committed_at BEGIN
              UPDATE turn_members SET used_at_utc=(SELECT {new_time})
@@ -997,6 +1001,10 @@ mod tests {
     fn co_use_probe_starts_at_the_anchor_and_follows_only_its_turns() -> anyhow::Result<()> {
         let db = SqliteStore::open_in_memory()?;
         let conn = db.read_conn();
+        // An old file opened read-only still holds this index.
+        conn.lock()
+            .unwrap()
+            .execute_batch("CREATE INDEX idx_turn_members_outcome ON turn_members(outcome)")?;
         let conn = conn.lock().unwrap();
         let sql = format!("EXPLAIN QUERY PLAN {}", co_use_sql(true));
         let plan = conn
