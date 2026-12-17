@@ -1,0 +1,2735 @@
+{
+ "realtalk": {
+  "histories": 10,
+  "questions": 661,
+  "evidence_messages": 1542,
+  "messages": 8944,
+  "excluded_questions": 67,
+  "budgets": {
+   "40 messages, 6000 bytes": {
+    "recall": {
+     "bm25": 49.221789883268485,
+     "bm25+neighbors": 48.44357976653696,
+     "embeddings": 46.75745784695201,
+     "embeddings+neighbors": 42.34760051880674,
+     "bm25+embeddings": 53.17769130998703,
+     "bm25+embeddings+neighbors": 48.96238651102464,
+     "dialogue": 45.13618677042802,
+     "conversations": 53.43709468223087
+    },
+    "by_kind": {
+     "category 1": {
+      "bm25": 42.248908296943235,
+      "bm25+neighbors": 39.956331877729255,
+      "embeddings": 39.8471615720524,
+      "embeddings+neighbors": 36.1353711790393,
+      "bm25+embeddings": 46.724890829694324,
+      "bm25+embeddings+neighbors": 42.03056768558952,
+      "dialogue": 36.24454148471616,
+      "conversations": 46.724890829694324
+     },
+     "category 2": {
+      "bm25": 81.60919540229885,
+      "bm25+neighbors": 83.33333333333333,
+      "embeddings": 75.57471264367815,
+      "embeddings+neighbors": 70.40229885057471,
+      "bm25+embeddings": 83.9080459770115,
+      "bm25+embeddings+neighbors": 80.17241379310344,
+      "dialogue": 81.32183908045977,
+      "conversations": 86.49425287356321
+     },
+     "category 3": {
+      "bm25": 31.654676258992804,
+      "bm25+neighbors": 32.73381294964029,
+      "embeddings": 33.45323741007194,
+      "embeddings+neighbors": 27.697841726618705,
+      "bm25+embeddings": 35.97122302158273,
+      "bm25+embeddings+neighbors": 32.73381294964029,
+      "dialogue": 29.136690647482013,
+      "conversations": 34.172661870503596
+     }
+    },
+    "conversations_minus": {
+     "bm25": {
+      "difference": 4.215304798962387,
+      "low": 0.9179575444635686,
+      "high": 7.665505226480836,
+      "histories_better": 8,
+      "histories_worse": 2,
+      "histories": 10
+     },
+     "bm25+neighbors": {
+      "difference": 4.993514915693904,
+      "low": 1.0869565217391304,
+      "high": 8.741030658838879,
+      "histories_better": 8,
+      "histories_worse": 2,
+      "histories": 10
+     },
+     "embeddings": {
+      "difference": 6.679636835278859,
+      "low": 0.06587615283267458,
+      "high": 14.77124183006536,
+      "histories_better": 7,
+      "histories_worse": 2,
+      "histories": 10
+     },
+     "embeddings+neighbors": {
+      "difference": 11.089494163424124,
+      "low": 3.087757313109426,
+      "high": 19.762569832402235,
+      "histories_better": 8,
+      "histories_worse": 2,
+      "histories": 10
+     },
+     "bm25+embeddings": {
+      "difference": 0.2594033722438392,
+      "low": -4.3817527010804325,
+      "high": 5.2631578947368425,
+      "histories_better": 6,
+      "histories_worse": 4,
+      "histories": 10
+     },
+     "bm25+embeddings+neighbors": {
+      "difference": 4.474708171206226,
+      "low": -1.2034383954154728,
+      "high": 10.692307692307692,
+      "histories_better": 7,
+      "histories_worse": 3,
+      "histories": 10
+     },
+     "dialogue": {
+      "difference": 8.300907911802854,
+      "low": 4.95575221238938,
+      "high": 11.12666200139958,
+      "histories_better": 10,
+      "histories_worse": 0,
+      "histories": 10
+     }
+    }
+   },
+   "6 messages, 6000 bytes": {
+    "recall": {
+     "bm25": 30.674448767833983,
+     "bm25+neighbors": 25.810635538261998,
+     "embeddings": 23.281452658884564,
+     "embeddings+neighbors": 19.64980544747082,
+     "bm25+embeddings": 32.03631647211414,
+     "bm25+embeddings+neighbors": 26.070038910505836,
+     "dialogue": 25.74578469520104,
+     "conversations": 30.4798962386511
+    },
+    "by_kind": {
+     "category 1": {
+      "bm25": 19.213973799126638,
+      "bm25+neighbors": 14.08296943231441,
+      "embeddings": 13.973799126637555,
+      "embeddings+neighbors": 10.807860262008735,
+      "bm25+embeddings": 21.179039301310045,
+      "bm25+embeddings+neighbors": 15.065502183406114,
+      "dialogue": 15.174672489082969,
+      "conversations": 18.66812227074236
+     },
+     "category 2": {
+      "bm25": 70.11494252873563,
+      "bm25+neighbors": 63.2183908045977,
+      "embeddings": 52.298850574712645,
+      "embeddings+neighbors": 47.12643678160919,
+      "bm25+embeddings": 68.39080459770115,
+      "bm25+embeddings+neighbors": 61.7816091954023,
+      "dialogue": 63.2183908045977,
+      "conversations": 72.1264367816092
+     },
+     "category 3": {
+      "bm25": 19.06474820143885,
+      "bm25+neighbors": 17.62589928057554,
+      "embeddings": 17.62589928057554,
+      "embeddings+neighbors": 14.388489208633093,
+      "bm25+embeddings": 22.302158273381295,
+      "bm25+embeddings+neighbors": 17.62589928057554,
+      "dialogue": 13.66906474820144,
+      "conversations": 17.26618705035971
+     }
+    },
+    "conversations_minus": {
+     "bm25": {
+      "difference": -0.19455252918287938,
+      "low": -1.85581727337616,
+      "high": 1.3486176668914363,
+      "histories_better": 4,
+      "histories_worse": 4,
+      "histories": 10
+     },
+     "bm25+neighbors": {
+      "difference": 4.669260700389105,
+      "low": 2.0693222969477496,
+      "high": 7.778510217534608,
+      "histories_better": 9,
+      "histories_worse": 0,
+      "histories": 10
+     },
+     "embeddings": {
+      "difference": 7.198443579766537,
+      "low": 2.985074626865672,
+      "high": 12.5,
+      "histories_better": 8,
+      "histories_worse": 1,
+      "histories": 10
+     },
+     "embeddings+neighbors": {
+      "difference": 10.830090791180286,
+      "low": 6.215040397762586,
+      "high": 16.13691931540342,
+      "histories_better": 10,
+      "histories_worse": 0,
+      "histories": 10
+     },
+     "bm25+embeddings": {
+      "difference": -1.556420233463035,
+      "low": -4.503311258278146,
+      "high": 1.834862385321101,
+      "histories_better": 4,
+      "histories_worse": 6,
+      "histories": 10
+     },
+     "bm25+embeddings+neighbors": {
+      "difference": 4.409857328145266,
+      "low": 0.5642633228840125,
+      "high": 8.684034736138944,
+      "histories_better": 7,
+      "histories_worse": 2,
+      "histories": 10
+     },
+     "dialogue": {
+      "difference": 4.734111543450065,
+      "low": 3.5498489425981874,
+      "high": 5.847953216374269,
+      "histories_better": 10,
+      "histories_worse": 0,
+      "histories": 10
+     }
+    }
+   },
+   "40 messages, 24000 bytes": {
+    "recall": {
+     "bm25": 51.945525291828794,
+     "bm25+neighbors": 51.621271076523996,
+     "embeddings": 47.40596627756161,
+     "embeddings+neighbors": 45.07133592736706,
+     "bm25+embeddings": 54.9935149156939,
+     "bm25+embeddings+neighbors": 51.49156939040208,
+     "dialogue": 48.57328145265888,
+     "conversations": 56.09597924773022
+    },
+    "by_kind": {
+     "category 1": {
+      "bm25": 45.96069868995633,
+      "bm25+neighbors": 44.65065502183406,
+      "embeddings": 40.72052401746725,
+      "embeddings+neighbors": 39.082969432314414,
+      "bm25+embeddings": 49.56331877729258,
+      "bm25+embeddings+neighbors": 45.30567685589519,
+      "dialogue": 40.39301310043668,
+      "conversations": 50.109170305676855
+     },
+     "category 2": {
+      "bm25": 82.47126436781609,
+      "bm25+neighbors": 84.19540229885058,
+      "embeddings": 75.57471264367815,
+      "embeddings+neighbors": 72.70114942528735,
+      "bm25+embeddings": 84.48275862068965,
+      "bm25+embeddings+neighbors": 81.32183908045977,
+      "dialogue": 82.183908045977,
+      "conversations": 87.64367816091954
+     },
+     "category 3": {
+      "bm25": 33.45323741007194,
+      "bm25+neighbors": 33.81294964028777,
+      "embeddings": 34.172661870503596,
+      "embeddings+neighbors": 30.215827338129497,
+      "bm25+embeddings": 35.97122302158273,
+      "bm25+embeddings+neighbors": 34.53237410071942,
+      "dialogue": 33.45323741007194,
+      "conversations": 36.330935251798564
+     }
+    },
+    "conversations_minus": {
+     "bm25": {
+      "difference": 4.150453955901427,
+      "low": 0.8119925046845722,
+      "high": 7.709923664122138,
+      "histories_better": 8,
+      "histories_worse": 2,
+      "histories": 10
+     },
+     "bm25+neighbors": {
+      "difference": 4.474708171206226,
+      "low": 0.9608277900960828,
+      "high": 7.424749163879599,
+      "histories_better": 8,
+      "histories_worse": 2,
+      "histories": 10
+     },
+     "embeddings": {
+      "difference": 8.690012970168612,
+      "low": 3.2384142936906755,
+      "high": 16.469719350073856,
+      "histories_better": 8,
+      "histories_worse": 0,
+      "histories": 10
+     },
+     "embeddings+neighbors": {
+      "difference": 11.024643320363165,
+      "low": 2.546148949713558,
+      "high": 20.32520325203252,
+      "histories_better": 8,
+      "histories_worse": 2,
+      "histories": 10
+     },
+     "bm25+embeddings": {
+      "difference": 1.1024643320363166,
+      "low": -3.157321720195972,
+      "high": 6.175595238095238,
+      "histories_better": 5,
+      "histories_worse": 5,
+      "histories": 10
+     },
+     "bm25+embeddings+neighbors": {
+      "difference": 4.604409857328145,
+      "low": -1.489971346704871,
+      "high": 11.28133704735376,
+      "histories_better": 7,
+      "histories_worse": 3,
+      "histories": 10
+     },
+     "dialogue": {
+      "difference": 7.522697795071336,
+      "low": 4.660766961651918,
+      "high": 10.323886639676113,
+      "histories_better": 10,
+      "histories_worse": 0,
+      "histories": 10
+     }
+    }
+   }
+  },
+  "conversation_ranking": {
+   "bm25": {
+    "any@1": 58.09379727685325,
+    "any@5": 88.80484114977307,
+    "nDCG@10": 72.99582003685639
+   },
+   "conversations": {
+    "any@1": 66.71709531013616,
+    "any@5": 91.07413010590015,
+    "nDCG@10": 77.3182302278686
+   }
+  }
+ },
+ "convomem": {
+  "histories": 20,
+  "questions": 588,
+  "evidence_messages": 710,
+  "messages": 67918,
+  "excluded_questions": 12,
+  "budgets": {
+   "40 messages, 6000 bytes": {
+    "recall": {
+     "bm25": 71.40845070422536,
+     "bm25+neighbors": 70.28169014084507,
+     "embeddings": 76.90140845070422,
+     "embeddings+neighbors": 77.32394366197182,
+     "bm25+embeddings": 80.14084507042253,
+     "bm25+embeddings+neighbors": 77.74647887323944,
+     "dialogue": 71.12676056338029,
+     "conversations": 77.6056338028169
+    },
+    "by_kind": {
+     "assistant_facts": {
+      "bm25": 94.73684210526316,
+      "bm25+neighbors": 94.73684210526316,
+      "embeddings": 93.85964912280701,
+      "embeddings+neighbors": 93.85964912280701,
+      "bm25+embeddings": 97.36842105263158,
+      "bm25+embeddings+neighbors": 96.49122807017544,
+      "dialogue": 92.10526315789474,
+      "conversations": 98.24561403508773
+     },
+     "changing": {
+      "bm25": 80.67226890756302,
+      "bm25+neighbors": 80.67226890756302,
+      "embeddings": 84.03361344537815,
+      "embeddings+neighbors": 84.87394957983193,
+      "bm25+embeddings": 87.81512605042016,
+      "bm25+embeddings+neighbors": 87.39495798319328,
+      "dialogue": 81.5126050420168,
+      "conversations": 89.49579831932773
+     },
+     "implicit_connection": {
+      "bm25": 27.272727272727273,
+      "bm25+neighbors": 26.446280991735538,
+      "embeddings": 35.53719008264463,
+      "embeddings+neighbors": 40.49586776859504,
+      "bm25+embeddings": 38.84297520661157,
+      "bm25+embeddings+neighbors": 34.710743801652896,
+      "dialogue": 28.09917355371901,
+      "conversations": 32.231404958677686
+     },
+     "preference": {
+      "bm25": 52.94117647058823,
+      "bm25+neighbors": 47.89915966386555,
+      "embeddings": 69.74789915966386,
+      "embeddings+neighbors": 68.90756302521008,
+      "bm25+embeddings": 73.10924369747899,
+      "bm25+embeddings+neighbors": 65.54621848739495,
+      "dialogue": 51.260504201680675,
+      "conversations": 61.34453781512605
+     },
+     "user": {
+      "bm25": 94.0677966101695,
+      "bm25+neighbors": 93.22033898305085,
+      "embeddings": 95.76271186440678,
+      "embeddings+neighbors": 92.37288135593221,
+      "bm25+embeddings": 97.45762711864407,
+      "bm25+embeddings+neighbors": 96.61016949152543,
+      "dialogue": 94.0677966101695,
+      "conversations": 96.61016949152543
+     }
+    },
+    "conversations_minus": {
+     "bm25": {
+      "difference": 6.197183098591549,
+      "low": 2.9535864978902953,
+      "high": 9.344490934449093,
+      "histories_better": 15,
+      "histories_worse": 1,
+      "histories": 20
+     },
+     "bm25+neighbors": {
+      "difference": 7.323943661971831,
+      "low": 4.647887323943662,
+      "high": 10.296191819464035,
+      "histories_better": 19,
+      "histories_worse": 0,
+      "histories": 20
+     },
+     "embeddings": {
+      "difference": 0.704225352112676,
+      "low": -4.366197183098592,
+      "high": 5.799151343705799,
+      "histories_better": 9,
+      "histories_worse": 7,
+      "histories": 20
+     },
+     "embeddings+neighbors": {
+      "difference": 0.28169014084507044,
+      "low": -4.213483146067416,
+      "high": 4.513399153737659,
+      "histories_better": 9,
+      "histories_worse": 8,
+      "histories": 20
+     },
+     "bm25+embeddings": {
+      "difference": -2.535211267605634,
+      "low": -6.197183098591549,
+      "high": 1.2587412587412588,
+      "histories_better": 4,
+      "histories_worse": 13,
+      "histories": 20
+     },
+     "bm25+embeddings+neighbors": {
+      "difference": -0.14084507042253522,
+      "low": -3.2212885154061626,
+      "high": 2.816901408450704,
+      "histories_better": 8,
+      "histories_worse": 8,
+      "histories": 20
+     },
+     "dialogue": {
+      "difference": 6.47887323943662,
+      "low": 4.219409282700422,
+      "high": 8.786610878661088,
+      "histories_better": 19,
+      "histories_worse": 0,
+      "histories": 20
+     }
+    }
+   },
+   "6 messages, 6000 bytes": {
+    "recall": {
+     "bm25": 54.225352112676056,
+     "bm25+neighbors": 47.88732394366197,
+     "embeddings": 60.563380281690144,
+     "embeddings+neighbors": 54.647887323943664,
+     "bm25+embeddings": 63.38028169014085,
+     "bm25+embeddings+neighbors": 57.32394366197183,
+     "dialogue": 53.38028169014085,
+     "conversations": 59.15492957746479
+    },
+    "by_kind": {
+     "assistant_facts": {
+      "bm25": 87.71929824561404,
+      "bm25+neighbors": 78.94736842105263,
+      "embeddings": 85.08771929824562,
+      "embeddings+neighbors": 83.33333333333333,
+      "bm25+embeddings": 90.35087719298245,
+      "bm25+embeddings+neighbors": 86.84210526315789,
+      "dialogue": 75.43859649122807,
+      "conversations": 86.84210526315789
+     },
+     "changing": {
+      "bm25": 56.30252100840336,
+      "bm25+neighbors": 47.47899159663866,
+      "embeddings": 62.60504201680672,
+      "embeddings+neighbors": 52.94117647058823,
+      "bm25+embeddings": 65.12605042016807,
+      "bm25+embeddings+neighbors": 57.142857142857146,
+      "dialogue": 60.08403361344538,
+      "conversations": 66.80672268907563
+     },
+     "implicit_connection": {
+      "bm25": 12.396694214876034,
+      "bm25+neighbors": 7.43801652892562,
+      "embeddings": 19.834710743801654,
+      "embeddings+neighbors": 19.834710743801654,
+      "bm25+embeddings": 22.31404958677686,
+      "bm25+embeddings+neighbors": 15.702479338842975,
+      "dialogue": 11.570247933884298,
+      "conversations": 15.702479338842975
+     },
+     "preference": {
+      "bm25": 30.252100840336134,
+      "bm25+neighbors": 28.571428571428573,
+      "embeddings": 49.57983193277311,
+      "embeddings+neighbors": 41.1764705882353,
+      "bm25+embeddings": 49.57983193277311,
+      "bm25+embeddings+neighbors": 43.69747899159664,
+      "dialogue": 34.45378151260504,
+      "conversations": 34.45378151260504
+     },
+     "user": {
+      "bm25": 84.7457627118644,
+      "bm25+neighbors": 79.66101694915254,
+      "embeddings": 85.59322033898304,
+      "embeddings+neighbors": 79.66101694915254,
+      "bm25+embeddings": 89.83050847457628,
+      "bm25+embeddings+neighbors": 85.59322033898304,
+      "dialogue": 80.50847457627118,
+      "conversations": 86.44067796610169
+     }
+    },
+    "conversations_minus": {
+     "bm25": {
+      "difference": 4.929577464788732,
+      "low": 0.7032348804500703,
+      "high": 9.476661951909477,
+      "histories_better": 13,
+      "histories_worse": 5,
+      "histories": 20
+     },
+     "bm25+neighbors": {
+      "difference": 11.267605633802816,
+      "low": 7.865168539325842,
+      "high": 15.362731152204836,
+      "histories_better": 20,
+      "histories_worse": 0,
+      "histories": 20
+     },
+     "embeddings": {
+      "difference": -1.408450704225352,
+      "low": -6.338028169014085,
+      "high": 3.413940256045519,
+      "histories_better": 6,
+      "histories_worse": 10,
+      "histories": 20
+     },
+     "embeddings+neighbors": {
+      "difference": 4.507042253521127,
+      "low": 0.13966480446927373,
+      "high": 9.232954545454545,
+      "histories_better": 14,
+      "histories_worse": 4,
+      "histories": 20
+     },
+     "bm25+embeddings": {
+      "difference": -4.225352112676056,
+      "low": -8.695652173913043,
+      "high": 0.28530670470756064,
+      "histories_better": 4,
+      "histories_worse": 12,
+      "histories": 20
+     },
+     "bm25+embeddings+neighbors": {
+      "difference": 1.8309859154929577,
+      "low": -1.394700139470014,
+      "high": 5.603448275862069,
+      "histories_better": 11,
+      "histories_worse": 7,
+      "histories": 20
+     },
+     "dialogue": {
+      "difference": 5.774647887323944,
+      "low": 2.269503546099291,
+      "high": 9.090909090909092,
+      "histories_better": 16,
+      "histories_worse": 2,
+      "histories": 20
+     }
+    }
+   },
+   "40 messages, 24000 bytes": {
+    "recall": {
+     "bm25": 71.97183098591549,
+     "bm25+neighbors": 70.98591549295774,
+     "embeddings": 77.74647887323944,
+     "embeddings+neighbors": 78.30985915492958,
+     "bm25+embeddings": 81.40845070422536,
+     "bm25+embeddings+neighbors": 79.01408450704226,
+     "dialogue": 71.69014084507042,
+     "conversations": 78.45070422535211
+    },
+    "by_kind": {
+     "assistant_facts": {
+      "bm25": 94.73684210526316,
+      "bm25+neighbors": 94.73684210526316,
+      "embeddings": 93.85964912280701,
+      "embeddings+neighbors": 94.73684210526316,
+      "bm25+embeddings": 97.36842105263158,
+      "bm25+embeddings+neighbors": 96.49122807017544,
+      "dialogue": 92.98245614035088,
+      "conversations": 98.24561403508773
+     },
+     "changing": {
+      "bm25": 81.5126050420168,
+      "bm25+neighbors": 80.67226890756302,
+      "embeddings": 84.03361344537815,
+      "embeddings+neighbors": 85.71428571428571,
+      "bm25+embeddings": 89.07563025210084,
+      "bm25+embeddings+neighbors": 88.23529411764706,
+      "dialogue": 81.5126050420168,
+      "conversations": 89.91596638655462
+     },
+     "implicit_connection": {
+      "bm25": 28.09917355371901,
+      "bm25+neighbors": 28.09917355371901,
+      "embeddings": 37.1900826446281,
+      "embeddings+neighbors": 41.32231404958678,
+      "bm25+embeddings": 39.66942148760331,
+      "bm25+embeddings+neighbors": 38.01652892561984,
+      "dialogue": 29.75206611570248,
+      "conversations": 34.710743801652896
+     },
+     "preference": {
+      "bm25": 53.78151260504202,
+      "bm25+neighbors": 49.57983193277311,
+      "embeddings": 72.26890756302521,
+      "embeddings+neighbors": 70.58823529411765,
+      "bm25+embeddings": 77.3109243697479,
+      "bm25+embeddings+neighbors": 68.0672268907563,
+      "dialogue": 51.260504201680675,
+      "conversations": 63.02521008403362
+     },
+     "user": {
+      "bm25": 94.0677966101695,
+      "bm25+neighbors": 94.0677966101695,
+      "embeddings": 96.61016949152543,
+      "embeddings+neighbors": 93.22033898305085,
+      "bm25+embeddings": 97.45762711864407,
+      "bm25+embeddings+neighbors": 96.61016949152543,
+      "dialogue": 94.91525423728814,
+      "conversations": 96.61016949152543
+     }
+    },
+    "conversations_minus": {
+     "bm25": {
+      "difference": 6.47887323943662,
+      "low": 3.2577903682719547,
+      "high": 9.470752089136491,
+      "histories_better": 16,
+      "histories_worse": 1,
+      "histories": 20
+     },
+     "bm25+neighbors": {
+      "difference": 7.464788732394366,
+      "low": 5.056179775280899,
+      "high": 10.013908205841446,
+      "histories_better": 19,
+      "histories_worse": 0,
+      "histories": 20
+     },
+     "embeddings": {
+      "difference": 0.704225352112676,
+      "low": -3.9548022598870056,
+      "high": 5.665722379603399,
+      "histories_better": 7,
+      "histories_worse": 8,
+      "histories": 20
+     },
+     "embeddings+neighbors": {
+      "difference": 0.14084507042253522,
+      "low": -4.50070323488045,
+      "high": 4.571428571428571,
+      "histories_better": 8,
+      "histories_worse": 8,
+      "histories": 20
+     },
+     "bm25+embeddings": {
+      "difference": -2.9577464788732395,
+      "low": -6.827880512091038,
+      "high": 0.7062146892655368,
+      "histories_better": 4,
+      "histories_worse": 11,
+      "histories": 20
+     },
+     "bm25+embeddings+neighbors": {
+      "difference": -0.5633802816901409,
+      "low": -3.081232492997199,
+      "high": 2.1306818181818183,
+      "histories_better": 8,
+      "histories_worse": 11,
+      "histories": 20
+     },
+     "dialogue": {
+      "difference": 6.76056338028169,
+      "low": 4.403409090909091,
+      "high": 9.256661991584853,
+      "histories_better": 19,
+      "histories_worse": 0,
+      "histories": 20
+     }
+    }
+   }
+  },
+  "conversation_ranking": {
+   "bm25": {
+    "any@1": 70.23809523809524,
+    "any@5": 86.39455782312925,
+    "nDCG@10": 79.68145160425206
+   },
+   "conversations": {
+    "any@1": 74.31972789115646,
+    "any@5": 88.60544217687075,
+    "nDCG@10": 82.76030281983476
+   }
+  }
+ },
+ "locomo": {
+  "histories": 10,
+  "questions": 1439,
+  "evidence_messages": 2134,
+  "messages": 5882,
+  "excluded_questions": 5,
+  "budgets": {
+   "40 messages, 6000 bytes": {
+    "recall": {
+     "bm25": 66.2136832239925,
+     "bm25+neighbors": 71.50890346766636,
+     "embeddings": 60.44985941893158,
+     "embeddings+neighbors": 55.248359887535145,
+     "bm25+embeddings": 70.66541705716963,
+     "bm25+embeddings+neighbors": 68.79100281162137,
+     "dialogue": 70.05623242736645,
+     "conversations": 77.36644798500468
+    },
+    "by_kind": {
+     "multi-hop": {
+      "bm25": 49.826989619377166,
+      "bm25+neighbors": 50.2883506343714,
+      "embeddings": 46.82814302191465,
+      "embeddings+neighbors": 37.13956170703575,
+      "bm25+embeddings": 53.056516724336795,
+      "bm25+embeddings+neighbors": 48.44290657439446,
+      "dialogue": 49.01960784313726,
+      "conversations": 57.90080738177624
+     },
+     "single-hop": {
+      "bm25": 78.16349384098544,
+      "bm25+neighbors": 90.2575587905935,
+      "embeddings": 70.77267637178052,
+      "embeddings+neighbors": 69.87681970884658,
+      "bm25+embeddings": 84.77043673012318,
+      "bm25+embeddings+neighbors": 85.55431131019037,
+      "dialogue": 88.3538633818589,
+      "conversations": 93.72900335946248
+     },
+     "temporal": {
+      "bm25": 75.66844919786097,
+      "bm25+neighbors": 75.93582887700535,
+      "embeddings": 67.37967914438502,
+      "embeddings+neighbors": 62.29946524064171,
+      "bm25+embeddings": 77.80748663101605,
+      "bm25+embeddings+neighbors": 75.93582887700535,
+      "dialogue": 75.1336898395722,
+      "conversations": 83.42245989304813
+     }
+    },
+    "conversations_minus": {
+     "bm25": {
+      "difference": 11.152764761012184,
+      "low": 7.288888888888889,
+      "high": 15.037950664136622,
+      "histories_better": 10,
+      "histories_worse": 0,
+      "histories": 10
+     },
+     "bm25+neighbors": {
+      "difference": 5.857544517338332,
+      "low": 4.116727462219906,
+      "high": 7.461240310077519,
+      "histories_better": 10,
+      "histories_worse": 0,
+      "histories": 10
+     },
+     "embeddings": {
+      "difference": 16.916588566073102,
+      "low": 11.127098321342926,
+      "high": 22.897800776196636,
+      "histories_better": 10,
+      "histories_worse": 0,
+      "histories": 10
+     },
+     "embeddings+neighbors": {
+      "difference": 22.118088097469542,
+      "low": 17.23122238586156,
+      "high": 27.6056338028169,
+      "histories_better": 10,
+      "histories_worse": 0,
+      "histories": 10
+     },
+     "bm25+embeddings": {
+      "difference": 6.701030927835052,
+      "low": 2.552773686794305,
+      "high": 10.501419110690634,
+      "histories_better": 9,
+      "histories_worse": 1,
+      "histories": 10
+     },
+     "bm25+embeddings+neighbors": {
+      "difference": 8.575445173383319,
+      "low": 5.277777777777778,
+      "high": 12.078152753108348,
+      "histories_better": 10,
+      "histories_worse": 0,
+      "histories": 10
+     },
+     "dialogue": {
+      "difference": 7.310215557638238,
+      "low": 5.161943319838056,
+      "high": 9.417652411282985,
+      "histories_better": 10,
+      "histories_worse": 0,
+      "histories": 10
+     }
+    }
+   },
+   "6 messages, 6000 bytes": {
+    "recall": {
+     "bm25": 45.22024367385192,
+     "bm25+neighbors": 47.61012183692596,
+     "embeddings": 33.55201499531397,
+     "embeddings+neighbors": 27.74133083411434,
+     "bm25+embeddings": 44.61105904404874,
+     "bm25+embeddings+neighbors": 40.76850984067479,
+     "dialogue": 43.29896907216495,
+     "conversations": 52.85848172446111
+    },
+    "by_kind": {
+     "multi-hop": {
+      "bm25": 22.606689734717417,
+      "bm25+neighbors": 21.568627450980394,
+      "embeddings": 18.33910034602076,
+      "embeddings+neighbors": 11.534025374855824,
+      "bm25+embeddings": 26.98961937716263,
+      "bm25+embeddings+neighbors": 19.031141868512112,
+      "dialogue": 19.377162629757784,
+      "conversations": 24.452133794694348
+     },
+     "single-hop": {
+      "bm25": 61.59014557670773,
+      "bm25+neighbors": 68.86898096304591,
+      "embeddings": 44.45688689809631,
+      "embeddings+neighbors": 40.53751399776036,
+      "bm25+embeddings": 56.88689809630459,
+      "bm25+embeddings+neighbors": 58.902575587905936,
+      "dialogue": 61.47816349384099,
+      "conversations": 76.59574468085107
+     },
+     "temporal": {
+      "bm25": 58.55614973262032,
+      "bm25+neighbors": 57.219251336898395,
+      "embeddings": 42.780748663101605,
+      "embeddings+neighbors": 34.75935828877005,
+      "bm25+embeddings": 56.149732620320854,
+      "bm25+embeddings+neighbors": 47.86096256684492,
+      "dialogue": 55.3475935828877,
+      "conversations": 62.032085561497325
+     }
+    },
+    "conversations_minus": {
+     "bm25": {
+      "difference": 7.638238050609185,
+      "low": 4.461152882205514,
+      "high": 10.542018896071607,
+      "histories_better": 10,
+      "histories_worse": 0,
+      "histories": 10
+     },
+     "bm25+neighbors": {
+      "difference": 5.248359887535146,
+      "low": 2.8378378378378377,
+      "high": 8.655126498002662,
+      "histories_better": 10,
+      "histories_worse": 0,
+      "histories": 10
+     },
+     "embeddings": {
+      "difference": 19.306466729147143,
+      "low": 14.121160409556314,
+      "high": 25.460405156537753,
+      "histories_better": 10,
+      "histories_worse": 0,
+      "histories": 10
+     },
+     "embeddings+neighbors": {
+      "difference": 25.117150890346768,
+      "low": 19.559902200489,
+      "high": 31.428571428571427,
+      "histories_better": 10,
+      "histories_worse": 0,
+      "histories": 10
+     },
+     "bm25+embeddings": {
+      "difference": 8.24742268041237,
+      "low": 5.350476980506014,
+      "high": 12.476635514018692,
+      "histories_better": 10,
+      "histories_worse": 0,
+      "histories": 10
+     },
+     "bm25+embeddings+neighbors": {
+      "difference": 12.089971883786317,
+      "low": 8.586762075134168,
+      "high": 16.488222698072803,
+      "histories_better": 10,
+      "histories_worse": 0,
+      "histories": 10
+     },
+     "dialogue": {
+      "difference": 9.559512652296158,
+      "low": 7.198142414860681,
+      "high": 12.103746397694524,
+      "histories_better": 10,
+      "histories_worse": 0,
+      "histories": 10
+     }
+    }
+   },
+   "40 messages, 24000 bytes": {
+    "recall": {
+     "bm25": 66.49484536082474,
+     "bm25+neighbors": 71.93064667291472,
+     "embeddings": 60.731021555763824,
+     "embeddings+neighbors": 55.48266166822868,
+     "bm25+embeddings": 71.04029990627929,
+     "bm25+embeddings+neighbors": 69.11902530459231,
+     "dialogue": 70.19681349578256,
+     "conversations": 77.69447047797563
+    },
+    "by_kind": {
+     "multi-hop": {
+      "bm25": 50.403690888119954,
+      "bm25+neighbors": 51.21107266435986,
+      "embeddings": 47.174163783160324,
+      "embeddings+neighbors": 37.60092272202999,
+      "bm25+embeddings": 53.63321799307958,
+      "bm25+embeddings+neighbors": 48.78892733564014,
+      "dialogue": 49.134948096885815,
+      "conversations": 58.13148788927336
+     },
+     "single-hop": {
+      "bm25": 78.16349384098544,
+      "bm25+neighbors": 90.36954087346025,
+      "embeddings": 70.996640537514,
+      "embeddings+neighbors": 69.98880179171333,
+      "bm25+embeddings": 85.1063829787234,
+      "bm25+embeddings+neighbors": 86.00223964165734,
+      "dialogue": 88.57782754759239,
+      "conversations": 93.95296752519597
+     },
+     "temporal": {
+      "bm25": 75.93582887700535,
+      "bm25+neighbors": 75.93582887700535,
+      "embeddings": 67.6470588235294,
+      "embeddings+neighbors": 62.29946524064171,
+      "bm25+embeddings": 77.80748663101605,
+      "bm25+embeddings+neighbors": 75.93582887700535,
+      "dialogue": 75.1336898395722,
+      "conversations": 84.22459893048128
+     }
+    },
+    "conversations_minus": {
+     "bm25": {
+      "difference": 11.199625117150891,
+      "low": 7.387627948375612,
+      "high": 15.199258572752548,
+      "histories_better": 10,
+      "histories_worse": 0,
+      "histories": 10
+     },
+     "bm25+neighbors": {
+      "difference": 5.763823805060919,
+      "low": 4.233095107201759,
+      "high": 7.256004087889627,
+      "histories_better": 10,
+      "histories_worse": 0,
+      "histories": 10
+     },
+     "embeddings": {
+      "difference": 16.96344892221181,
+      "low": 11.306666666666667,
+      "high": 22.866611433305717,
+      "histories_better": 10,
+      "histories_worse": 0,
+      "histories": 10
+     },
+     "embeddings+neighbors": {
+      "difference": 22.211808809746955,
+      "low": 17.602283539486205,
+      "high": 27.57982415548357,
+      "histories_better": 10,
+      "histories_worse": 0,
+      "histories": 10
+     },
+     "bm25+embeddings": {
+      "difference": 6.654170571696345,
+      "low": 2.2592791823561056,
+      "high": 10.578747628083491,
+      "histories_better": 9,
+      "histories_worse": 1,
+      "histories": 10
+     },
+     "bm25+embeddings+neighbors": {
+      "difference": 8.575445173383319,
+      "low": 5.298013245033113,
+      "high": 12.052117263843648,
+      "histories_better": 10,
+      "histories_worse": 0,
+      "histories": 10
+     },
+     "dialogue": {
+      "difference": 7.497656982193065,
+      "low": 5.55849655902594,
+      "high": 9.556159420289855,
+      "histories_better": 10,
+      "histories_worse": 0,
+      "histories": 10
+     }
+    }
+   }
+  },
+  "conversation_ranking": {
+   "bm25": {
+    "any@1": 64.41973592772759,
+    "any@5": 89.43710910354413,
+    "nDCG@10": 77.53706228516207
+   },
+   "conversations": {
+    "any@1": 73.453787352328,
+    "any@5": 92.63377345378736,
+    "nDCG@10": 82.70054771808141
+   }
+  }
+ },
+ "convomem_rest": {
+  "histories": 27,
+  "questions": 793,
+  "evidence_messages": 957,
+  "messages": 92952,
+  "excluded_questions": 17,
+  "budgets": {
+   "40 messages, 6000 bytes": {
+    "possible": 100.0,
+    "recall": {
+     "bm25": 71.47335423197492,
+     "bm25+neighbors": 70.9508881922675,
+     "embeddings": 77.53396029258099,
+     "embeddings+neighbors": 76.59352142110762,
+     "bm25+embeddings": 79.9373040752351,
+     "bm25+embeddings+neighbors": 78.0564263322884,
+     "bm25+embeddings, user only": 69.48798328108673,
+     "dialogue": 70.9508881922675,
+     "conversations v1": 79.83281086729363,
+     "conversations": 82.65412748171369,
+     "conversations+embeddings": 86.83385579937304
+    },
+    "by_kind": {
+     "assistant_facts": {
+      "bm25": 97.40259740259741,
+      "bm25+neighbors": 94.8051948051948,
+      "embeddings": 94.8051948051948,
+      "embeddings+neighbors": 92.85714285714286,
+      "bm25+embeddings": 98.7012987012987,
+      "bm25+embeddings+neighbors": 97.40259740259741,
+      "bm25+embeddings, user only": 0.0,
+      "dialogue": 93.50649350649351,
+      "conversations v1": 98.05194805194805,
+      "conversations": 98.7012987012987,
+      "conversations+embeddings": 99.35064935064935
+     },
+     "changing": {
+      "bm25": 76.26582278481013,
+      "bm25+neighbors": 78.16455696202532,
+      "embeddings": 86.07594936708861,
+      "embeddings+neighbors": 84.17721518987342,
+      "bm25+embeddings": 86.70886075949367,
+      "bm25+embeddings+neighbors": 83.54430379746836,
+      "bm25+embeddings, user only": 92.72151898734177,
+      "dialogue": 78.16455696202532,
+      "conversations v1": 86.39240506329114,
+      "conversations": 87.9746835443038,
+      "conversations+embeddings": 92.0886075949367
+     },
+     "implicit_connection": {
+      "bm25": 31.325301204819276,
+      "bm25+neighbors": 34.33734939759036,
+      "embeddings": 33.734939759036145,
+      "embeddings+neighbors": 40.963855421686745,
+      "bm25+embeddings": 39.75903614457831,
+      "bm25+embeddings+neighbors": 42.16867469879518,
+      "bm25+embeddings, user only": 46.98795180722892,
+      "dialogue": 35.54216867469879,
+      "conversations v1": 45.78313253012048,
+      "conversations": 51.80722891566265,
+      "conversations+embeddings": 57.2289156626506
+     },
+     "preference": {
+      "bm25": 55.55555555555556,
+      "bm25+neighbors": 50.617283950617285,
+      "embeddings": 73.45679012345678,
+      "embeddings+neighbors": 67.28395061728395,
+      "bm25+embeddings": 73.45679012345678,
+      "bm25+embeddings+neighbors": 67.28395061728395,
+      "bm25+embeddings, user only": 84.5679012345679,
+      "dialogue": 49.382716049382715,
+      "conversations v1": 68.51851851851852,
+      "conversations": 75.92592592592592,
+      "conversations+embeddings": 85.18518518518519
+     },
+     "user": {
+      "bm25": 94.96855345911949,
+      "bm25+neighbors": 92.45283018867924,
+      "embeddings": 93.71069182389937,
+      "embeddings+neighbors": 92.45283018867924,
+      "bm25+embeddings": 96.85534591194968,
+      "bm25+embeddings+neighbors": 96.85534591194968,
+      "bm25+embeddings, user only": 98.74213836477988,
+      "dialogue": 93.71069182389937,
+      "conversations v1": 96.22641509433963,
+      "conversations": 95.59748427672956,
+      "conversations+embeddings": 96.85534591194968
+     }
+    },
+    "minus": {
+     "conversations": {
+      "bm25": {
+       "difference": 11.180773249738767,
+       "low": 7.966457023060797,
+       "high": 14.598540145985401,
+       "histories_better": 26,
+       "histories_worse": 0,
+       "histories": 27
+      },
+      "bm25+neighbors": {
+       "difference": 11.703239289446186,
+       "low": 7.660020986358867,
+       "high": 16.024973985431842,
+       "histories_better": 25,
+       "histories_worse": 1,
+       "histories": 27
+      },
+      "embeddings": {
+       "difference": 5.120167189132706,
+       "low": 1.694915254237288,
+       "high": 8.24634655532359,
+       "histories_better": 20,
+       "histories_worse": 4,
+       "histories": 27
+      },
+      "embeddings+neighbors": {
+       "difference": 6.0606060606060606,
+       "low": 3.046218487394958,
+       "high": 9.138110072689512,
+       "histories_better": 19,
+       "histories_worse": 2,
+       "histories": 27
+      },
+      "bm25+embeddings": {
+       "difference": 2.716823406478579,
+       "low": 0.21052631578947367,
+       "high": 5.383022774327122,
+       "histories_better": 16,
+       "histories_worse": 5,
+       "histories": 27
+      },
+      "bm25+embeddings+neighbors": {
+       "difference": 4.597701149425287,
+       "low": 1.4583333333333333,
+       "high": 7.941483803552769,
+       "histories_better": 18,
+       "histories_worse": 5,
+       "histories": 27
+      },
+      "bm25+embeddings, user only": {
+       "difference": 13.16614420062696,
+       "low": 10.432033719704952,
+       "high": 15.811518324607329,
+       "histories_better": 27,
+       "histories_worse": 0,
+       "histories": 27
+      },
+      "dialogue": {
+       "difference": 11.703239289446186,
+       "low": 8.472803347280335,
+       "high": 15.09433962264151,
+       "histories_better": 27,
+       "histories_worse": 0,
+       "histories": 27
+      },
+      "conversations v1": {
+       "difference": 2.8213166144200628,
+       "low": 0.9404388714733543,
+       "high": 4.588112617309697,
+       "histories_better": 19,
+       "histories_worse": 3,
+       "histories": 27
+      },
+      "conversations+embeddings": {
+       "difference": -4.179728317659352,
+       "low": -6.407563025210084,
+       "high": -2.5,
+       "histories_better": 0,
+       "histories_worse": 22,
+       "histories": 27
+      }
+     },
+     "conversations+embeddings": {
+      "bm25": {
+       "difference": 15.360501567398119,
+       "low": 11.342351716961499,
+       "high": 19.87513007284079,
+       "histories_better": 27,
+       "histories_worse": 0,
+       "histories": 27
+      },
+      "bm25+neighbors": {
+       "difference": 15.882967607105538,
+       "low": 11.449579831932773,
+       "high": 20.668058455114824,
+       "histories_better": 27,
+       "histories_worse": 0,
+       "histories": 27
+      },
+      "embeddings": {
+       "difference": 9.299895506792058,
+       "low": 5.59662090813094,
+       "high": 12.957157784743991,
+       "histories_better": 24,
+       "histories_worse": 1,
+       "histories": 27
+      },
+      "embeddings+neighbors": {
+       "difference": 10.240334378265413,
+       "low": 7.127882599580713,
+       "high": 13.264248704663212,
+       "histories_better": 25,
+       "histories_worse": 1,
+       "histories": 27
+      },
+      "bm25+embeddings": {
+       "difference": 6.896551724137931,
+       "low": 4.088050314465409,
+       "high": 9.844559585492227,
+       "histories_better": 23,
+       "histories_worse": 2,
+       "histories": 27
+      },
+      "bm25+embeddings+neighbors": {
+       "difference": 8.77742946708464,
+       "low": 4.9214659685863875,
+       "high": 12.8125,
+       "histories_better": 20,
+       "histories_worse": 1,
+       "histories": 27
+      },
+      "bm25+embeddings, user only": {
+       "difference": 17.34587251828631,
+       "low": 14.764397905759163,
+       "high": 19.791666666666668,
+       "histories_better": 27,
+       "histories_worse": 0,
+       "histories": 27
+      },
+      "dialogue": {
+       "difference": 15.882967607105538,
+       "low": 11.949685534591195,
+       "high": 20.729166666666668,
+       "histories_better": 27,
+       "histories_worse": 0,
+       "histories": 27
+      },
+      "conversations v1": {
+       "difference": 7.001044932079415,
+       "low": 4.40251572327044,
+       "high": 9.427966101694915,
+       "histories_better": 24,
+       "histories_worse": 1,
+       "histories": 27
+      },
+      "conversations": {
+       "difference": 4.179728317659352,
+       "low": 2.5,
+       "high": 6.407563025210084,
+       "histories_better": 22,
+       "histories_worse": 0,
+       "histories": 27
+      }
+     }
+    }
+   },
+   "6 messages, 6000 bytes": {
+    "possible": 100.0,
+    "recall": {
+     "bm25": 55.067920585161964,
+     "bm25+neighbors": 49.529780564263326,
+     "embeddings": 59.770114942528735,
+     "embeddings+neighbors": 52.97805642633229,
+     "bm25+embeddings": 60.50156739811912,
+     "bm25+embeddings+neighbors": 55.69487983281087,
+     "bm25+embeddings, user only": 53.082549634273775,
+     "dialogue": 53.082549634273775,
+     "conversations v1": 58.62068965517241,
+     "conversations": 65.30825496342737,
+     "conversations+embeddings": 69.6969696969697
+    },
+    "by_kind": {
+     "assistant_facts": {
+      "bm25": 87.66233766233766,
+      "bm25+neighbors": 80.51948051948052,
+      "embeddings": 85.71428571428571,
+      "embeddings+neighbors": 80.51948051948052,
+      "bm25+embeddings": 91.55844155844156,
+      "bm25+embeddings+neighbors": 87.66233766233766,
+      "bm25+embeddings, user only": 0.0,
+      "dialogue": 83.11688311688312,
+      "conversations v1": 87.66233766233766,
+      "conversations": 93.50649350649351,
+      "conversations+embeddings": 95.45454545454545
+     },
+     "changing": {
+      "bm25": 55.69620253164557,
+      "bm25+neighbors": 47.151898734177216,
+      "embeddings": 63.29113924050633,
+      "embeddings+neighbors": 51.58227848101266,
+      "bm25+embeddings": 62.34177215189873,
+      "bm25+embeddings+neighbors": 53.79746835443038,
+      "bm25+embeddings, user only": 71.51898734177215,
+      "dialogue": 53.164556962025316,
+      "conversations v1": 59.81012658227848,
+      "conversations": 68.67088607594937,
+      "conversations+embeddings": 73.73417721518987
+     },
+     "implicit_connection": {
+      "bm25": 16.265060240963855,
+      "bm25+neighbors": 17.46987951807229,
+      "embeddings": 20.481927710843372,
+      "embeddings+neighbors": 23.49397590361446,
+      "bm25+embeddings": 19.27710843373494,
+      "bm25+embeddings+neighbors": 22.89156626506024,
+      "bm25+embeddings, user only": 25.301204819277107,
+      "dialogue": 16.867469879518072,
+      "conversations v1": 24.698795180722893,
+      "conversations": 27.710843373493976,
+      "conversations+embeddings": 31.325301204819276
+     },
+     "preference": {
+      "bm25": 31.48148148148148,
+      "bm25+neighbors": 26.54320987654321,
+      "embeddings": 46.2962962962963,
+      "embeddings+neighbors": 35.80246913580247,
+      "bm25+embeddings": 39.50617283950617,
+      "bm25+embeddings+neighbors": 34.5679012345679,
+      "bm25+embeddings, user only": 56.79012345679013,
+      "dialogue": 28.395061728395063,
+      "conversations v1": 31.48148148148148,
+      "conversations": 46.91358024691358,
+      "conversations+embeddings": 56.79012345679013
+     },
+     "user": {
+      "bm25": 86.79245283018868,
+      "bm25+neighbors": 81.13207547169812,
+      "embeddings": 82.38993710691824,
+      "embeddings+neighbors": 77.35849056603773,
+      "bm25+embeddings": 91.19496855345912,
+      "bm25+embeddings+neighbors": 84.27672955974843,
+      "bm25+embeddings, user only": 93.08176100628931,
+      "dialogue": 86.79245283018868,
+      "conversations v1": 91.19496855345912,
+      "conversations": 89.30817610062893,
+      "conversations+embeddings": 89.937106918239
+     }
+    },
+    "minus": {
+     "conversations": {
+      "bm25": {
+       "difference": 10.240334378265413,
+       "low": 7.651991614255765,
+       "high": 12.9979035639413,
+       "histories_better": 27,
+       "histories_worse": 0,
+       "histories": 27
+      },
+      "bm25+neighbors": {
+       "difference": 15.778474399164054,
+       "low": 12.108559498956158,
+       "high": 19.537815126050422,
+       "histories_better": 27,
+       "histories_worse": 0,
+       "histories": 27
+      },
+      "embeddings": {
+       "difference": 5.538140020898641,
+       "low": 1.7819706498951782,
+       "high": 9.453781512605042,
+       "histories_better": 19,
+       "histories_worse": 5,
+       "histories": 27
+      },
+      "embeddings+neighbors": {
+       "difference": 12.33019853709509,
+       "low": 7.916666666666667,
+       "high": 17.139852786540484,
+       "histories_better": 24,
+       "histories_worse": 2,
+       "histories": 27
+      },
+      "bm25+embeddings": {
+       "difference": 4.806687565308255,
+       "low": 1.7745302713987474,
+       "high": 7.8838174273858925,
+       "histories_better": 20,
+       "histories_worse": 3,
+       "histories": 27
+      },
+      "bm25+embeddings+neighbors": {
+       "difference": 9.61337513061651,
+       "low": 5.492227979274611,
+       "high": 13.598326359832637,
+       "histories_better": 23,
+       "histories_worse": 2,
+       "histories": 27
+      },
+      "bm25+embeddings, user only": {
+       "difference": 12.225705329153605,
+       "low": 8.891213389121338,
+       "high": 15.448851774530272,
+       "histories_better": 26,
+       "histories_worse": 0,
+       "histories": 27
+      },
+      "dialogue": {
+       "difference": 12.225705329153605,
+       "low": 9.740932642487047,
+       "high": 14.748953974895397,
+       "histories_better": 27,
+       "histories_worse": 0,
+       "histories": 27
+      },
+      "conversations v1": {
+       "difference": 6.687565308254963,
+       "low": 4.52155625657203,
+       "high": 8.86339937434828,
+       "histories_better": 23,
+       "histories_worse": 0,
+       "histories": 27
+      },
+      "conversations+embeddings": {
+       "difference": -4.38871473354232,
+       "low": -6.729758149316509,
+       "high": -2.303664921465969,
+       "histories_better": 1,
+       "histories_worse": 21,
+       "histories": 27
+      }
+     },
+     "conversations+embeddings": {
+      "bm25": {
+       "difference": 14.629049111807733,
+       "low": 11.678832116788321,
+       "high": 17.95142555438226,
+       "histories_better": 27,
+       "histories_worse": 0,
+       "histories": 27
+      },
+      "bm25+neighbors": {
+       "difference": 20.167189132706373,
+       "low": 15.987460815047022,
+       "high": 24.449108079748164,
+       "histories_better": 27,
+       "histories_worse": 0,
+       "histories": 27
+      },
+      "embeddings": {
+       "difference": 9.926854754440962,
+       "low": 7.4501573976915,
+       "high": 12.89308176100629,
+       "histories_better": 27,
+       "histories_worse": 0,
+       "histories": 27
+      },
+      "embeddings+neighbors": {
+       "difference": 16.718913270637408,
+       "low": 13.020833333333334,
+       "high": 20.837696335078533,
+       "histories_better": 27,
+       "histories_worse": 0,
+       "histories": 27
+      },
+      "bm25+embeddings": {
+       "difference": 9.195402298850574,
+       "low": 6.421052631578948,
+       "high": 12.041884816753926,
+       "histories_better": 25,
+       "histories_worse": 0,
+       "histories": 27
+      },
+      "bm25+embeddings+neighbors": {
+       "difference": 14.00208986415883,
+       "low": 9.793814432989691,
+       "high": 18.200836820083683,
+       "histories_better": 24,
+       "histories_worse": 0,
+       "histories": 27
+      },
+      "bm25+embeddings, user only": {
+       "difference": 16.614420062695924,
+       "low": 13.778705636743215,
+       "high": 19.351464435146443,
+       "histories_better": 27,
+       "histories_worse": 0,
+       "histories": 27
+      },
+      "dialogue": {
+       "difference": 16.614420062695924,
+       "low": 13.771839671120247,
+       "high": 19.769874476987447,
+       "histories_better": 27,
+       "histories_worse": 0,
+       "histories": 27
+      },
+      "conversations v1": {
+       "difference": 11.076280041797283,
+       "low": 8.718487394957982,
+       "high": 14.018691588785046,
+       "histories_better": 27,
+       "histories_worse": 0,
+       "histories": 27
+      },
+      "conversations": {
+       "difference": 4.38871473354232,
+       "low": 2.303664921465969,
+       "high": 6.729758149316509,
+       "histories_better": 21,
+       "histories_worse": 1,
+       "histories": 27
+      }
+     }
+    }
+   },
+   "40 messages, 24000 bytes": {
+    "possible": 100.0,
+    "recall": {
+     "bm25": 72.20480668756531,
+     "bm25+neighbors": 72.41379310344827,
+     "embeddings": 78.99686520376176,
+     "embeddings+neighbors": 77.4294670846395,
+     "bm25+embeddings": 80.87774294670847,
+     "bm25+embeddings+neighbors": 78.99686520376176,
+     "bm25+embeddings, user only": 70.42842215256009,
+     "dialogue": 72.20480668756531,
+     "conversations v1": 80.66875653082549,
+     "conversations": 83.17659352142111,
+     "conversations+embeddings": 87.56530825496343
+    },
+    "by_kind": {
+     "assistant_facts": {
+      "bm25": 97.40259740259741,
+      "bm25+neighbors": 96.1038961038961,
+      "embeddings": 94.8051948051948,
+      "embeddings+neighbors": 93.50649350649351,
+      "bm25+embeddings": 98.7012987012987,
+      "bm25+embeddings+neighbors": 98.05194805194805,
+      "bm25+embeddings, user only": 0.0,
+      "dialogue": 93.50649350649351,
+      "conversations v1": 98.05194805194805,
+      "conversations": 99.35064935064935,
+      "conversations+embeddings": 100.0
+     },
+     "changing": {
+      "bm25": 76.58227848101266,
+      "bm25+neighbors": 79.11392405063292,
+      "embeddings": 86.70886075949367,
+      "embeddings+neighbors": 84.49367088607595,
+      "bm25+embeddings": 87.9746835443038,
+      "bm25+embeddings+neighbors": 83.86075949367088,
+      "bm25+embeddings, user only": 93.0379746835443,
+      "dialogue": 79.11392405063292,
+      "conversations v1": 87.0253164556962,
+      "conversations": 87.9746835443038,
+      "conversations+embeddings": 92.0886075949367
+     },
+     "implicit_connection": {
+      "bm25": 33.13253012048193,
+      "bm25+neighbors": 36.74698795180723,
+      "embeddings": 37.95180722891566,
+      "embeddings+neighbors": 43.373493975903614,
+      "bm25+embeddings": 40.36144578313253,
+      "bm25+embeddings+neighbors": 43.373493975903614,
+      "bm25+embeddings, user only": 49.397590361445786,
+      "dialogue": 36.74698795180723,
+      "conversations v1": 46.98795180722892,
+      "conversations": 53.01204819277108,
+      "conversations+embeddings": 57.83132530120482
+     },
+     "preference": {
+      "bm25": 57.407407407407405,
+      "bm25+neighbors": 53.08641975308642,
+      "embeddings": 75.92592592592592,
+      "embeddings+neighbors": 68.51851851851852,
+      "bm25+embeddings": 75.30864197530865,
+      "bm25+embeddings+neighbors": 70.37037037037037,
+      "bm25+embeddings, user only": 87.03703703703704,
+      "dialogue": 53.08641975308642,
+      "conversations v1": 70.98765432098766,
+      "conversations": 76.54320987654322,
+      "conversations+embeddings": 88.27160493827161
+     },
+     "user": {
+      "bm25": 94.96855345911949,
+      "bm25+neighbors": 93.08176100628931,
+      "embeddings": 94.33962264150944,
+      "embeddings+neighbors": 92.45283018867924,
+      "bm25+embeddings": 97.48427672955975,
+      "bm25+embeddings+neighbors": 96.85534591194968,
+      "bm25+embeddings, user only": 98.74213836477988,
+      "dialogue": 94.33962264150944,
+      "conversations v1": 96.22641509433963,
+      "conversations": 96.22641509433963,
+      "conversations+embeddings": 96.85534591194968
+     }
+    },
+    "minus": {
+     "conversations": {
+      "bm25": {
+       "difference": 10.9717868338558,
+       "low": 7.684319833852544,
+       "high": 14.44906444906445,
+       "histories_better": 26,
+       "histories_worse": 0,
+       "histories": 27
+      },
+      "bm25+neighbors": {
+       "difference": 10.762800417972832,
+       "low": 6.918238993710692,
+       "high": 14.880332986472425,
+       "histories_better": 24,
+       "histories_worse": 1,
+       "histories": 27
+      },
+      "embeddings": {
+       "difference": 4.179728317659352,
+       "low": 0.8456659619450317,
+       "high": 7.238883143743537,
+       "histories_better": 18,
+       "histories_worse": 6,
+       "histories": 27
+      },
+      "embeddings+neighbors": {
+       "difference": 5.747126436781609,
+       "low": 2.4442082890541976,
+       "high": 8.93970893970894,
+       "histories_better": 18,
+       "histories_worse": 2,
+       "histories": 27
+      },
+      "bm25+embeddings": {
+       "difference": 2.2988505747126435,
+       "low": -0.423728813559322,
+       "high": 5.093555093555094,
+       "histories_better": 15,
+       "histories_worse": 6,
+       "histories": 27
+      },
+      "bm25+embeddings+neighbors": {
+       "difference": 4.179728317659352,
+       "low": 1.154249737670514,
+       "high": 7.395833333333333,
+       "histories_better": 17,
+       "histories_worse": 4,
+       "histories": 27
+      },
+      "bm25+embeddings, user only": {
+       "difference": 12.748171368861025,
+       "low": 9.768907563025211,
+       "high": 15.718717683557394,
+       "histories_better": 26,
+       "histories_worse": 0,
+       "histories": 27
+      },
+      "dialogue": {
+       "difference": 10.9717868338558,
+       "low": 7.804370447450572,
+       "high": 14.420062695924765,
+       "histories_better": 27,
+       "histories_worse": 0,
+       "histories": 27
+      },
+      "conversations v1": {
+       "difference": 2.5078369905956115,
+       "low": 0.8438818565400844,
+       "high": 4.092339979013641,
+       "histories_better": 17,
+       "histories_worse": 3,
+       "histories": 27
+      },
+      "conversations+embeddings": {
+       "difference": -4.38871473354232,
+       "low": -6.461864406779661,
+       "high": -2.502606882168926,
+       "histories_better": 1,
+       "histories_worse": 21,
+       "histories": 27
+      }
+     },
+     "conversations+embeddings": {
+      "bm25": {
+       "difference": 15.360501567398119,
+       "low": 11.455108359133128,
+       "high": 19.626168224299064,
+       "histories_better": 27,
+       "histories_worse": 0,
+       "histories": 27
+      },
+      "bm25+neighbors": {
+       "difference": 15.151515151515152,
+       "low": 11.122661122661123,
+       "high": 19.70495258166491,
+       "histories_better": 27,
+       "histories_worse": 0,
+       "histories": 27
+      },
+      "embeddings": {
+       "difference": 8.568443051201672,
+       "low": 5.152471083070452,
+       "high": 12.016718913270637,
+       "histories_better": 24,
+       "histories_worse": 1,
+       "histories": 27
+      },
+      "embeddings+neighbors": {
+       "difference": 10.135841170323928,
+       "low": 7.060063224446786,
+       "high": 13.298429319371728,
+       "histories_better": 26,
+       "histories_worse": 1,
+       "histories": 27
+      },
+      "bm25+embeddings": {
+       "difference": 6.687565308254963,
+       "low": 3.8784067085953877,
+       "high": 9.707724425887266,
+       "histories_better": 21,
+       "histories_worse": 1,
+       "histories": 27
+      },
+      "bm25+embeddings+neighbors": {
+       "difference": 8.568443051201672,
+       "low": 4.895833333333333,
+       "high": 12.642487046632125,
+       "histories_better": 22,
+       "histories_worse": 2,
+       "histories": 27
+      },
+      "bm25+embeddings, user only": {
+       "difference": 17.136886102403345,
+       "low": 14.752370916754478,
+       "high": 19.502074688796682,
+       "histories_better": 27,
+       "histories_worse": 0,
+       "histories": 27
+      },
+      "dialogue": {
+       "difference": 15.360501567398119,
+       "low": 11.721991701244812,
+       "high": 19.916579770594367,
+       "histories_better": 27,
+       "histories_worse": 0,
+       "histories": 27
+      },
+      "conversations v1": {
+       "difference": 6.896551724137931,
+       "low": 4.592901878914405,
+       "high": 9.08141962421712,
+       "histories_better": 24,
+       "histories_worse": 1,
+       "histories": 27
+      },
+      "conversations": {
+       "difference": 4.38871473354232,
+       "low": 2.502606882168926,
+       "high": 6.461864406779661,
+       "histories_better": 21,
+       "histories_worse": 1,
+       "histories": 27
+      }
+     }
+    }
+   }
+  },
+  "conversation_ranking": {
+   "bm25": {
+    "any@1": 72.00504413619167,
+    "any@5": 88.02017654476671,
+    "nDCG@10": 81.2611141693656
+   },
+   "conversations": {
+    "any@1": 76.54476670870113,
+    "any@5": 90.92055485498109,
+    "nDCG@10": 84.47416592090504
+   }
+  }
+ },
+ "beam": {
+  "histories": 55,
+  "questions": 984,
+  "evidence_messages": 3774,
+  "messages": 43790,
+  "excluded_questions": 6,
+  "budgets": {
+   "40 messages, 6000 bytes": {
+    "possible": 82.40593534711182,
+    "recall": {
+     "bm25": 23.529411764705884,
+     "bm25+neighbors": 21.515633280339163,
+     "embeddings": 28.325384207737148,
+     "embeddings+neighbors": 25.013248542660307,
+     "bm25+embeddings": 28.325384207737148,
+     "bm25+embeddings+neighbors": 26.046634870164283,
+     "bm25+embeddings, user only": 38.47376788553259,
+     "dialogue": 22.28404875463699,
+     "conversations v1": 33.30683624801272,
+     "conversations": 37.652358240593536,
+     "conversations+embeddings": 40.2755696873344
+    },
+    "by_kind": {
+     "contradiction_resolution": {
+      "bm25": 68.0327868852459,
+      "bm25+neighbors": 66.80327868852459,
+      "embeddings": 71.72131147540983,
+      "embeddings+neighbors": 69.67213114754098,
+      "bm25+embeddings": 74.59016393442623,
+      "bm25+embeddings+neighbors": 73.36065573770492,
+      "bm25+embeddings, user only": 86.88524590163935,
+      "dialogue": 70.08196721311475,
+      "conversations v1": 84.01639344262296,
+      "conversations": 87.70491803278688,
+      "conversations+embeddings": 88.52459016393442
+     },
+     "event_ordering": {
+      "bm25": 3.7037037037037037,
+      "bm25+neighbors": 4.320987654320987,
+      "embeddings": 7.671957671957672,
+      "embeddings+neighbors": 6.4373897707231045,
+      "bm25+embeddings": 6.172839506172839,
+      "bm25+embeddings+neighbors": 7.760141093474426,
+      "bm25+embeddings, user only": 18.78306878306878,
+      "dialogue": 4.056437389770723,
+      "conversations v1": 9.611992945326278,
+      "conversations": 18.871252204585538,
+      "conversations+embeddings": 20.811287477954146
+     },
+     "information_extraction": {
+      "bm25": 39.61038961038961,
+      "bm25+neighbors": 40.25974025974026,
+      "embeddings": 53.246753246753244,
+      "embeddings+neighbors": 44.8051948051948,
+      "bm25+embeddings": 50.0,
+      "bm25+embeddings+neighbors": 46.753246753246756,
+      "bm25+embeddings, user only": 56.493506493506494,
+      "dialogue": 40.25974025974026,
+      "conversations v1": 53.246753246753244,
+      "conversations": 52.5974025974026,
+      "conversations+embeddings": 59.74025974025974
+     },
+     "instruction_following": {
+      "bm25": 27.92207792207792,
+      "bm25+neighbors": 20.77922077922078,
+      "embeddings": 50.64935064935065,
+      "embeddings+neighbors": 40.90909090909091,
+      "bm25+embeddings": 41.55844155844156,
+      "bm25+embeddings+neighbors": 37.66233766233766,
+      "bm25+embeddings, user only": 61.03896103896104,
+      "dialogue": 18.83116883116883,
+      "conversations v1": 50.0,
+      "conversations": 53.246753246753244,
+      "conversations+embeddings": 66.88311688311688
+     },
+     "knowledge_update": {
+      "bm25": 69.54732510288066,
+      "bm25+neighbors": 60.49382716049383,
+      "embeddings": 74.89711934156378,
+      "embeddings+neighbors": 66.66666666666667,
+      "bm25+embeddings": 76.95473251028807,
+      "bm25+embeddings+neighbors": 67.90123456790124,
+      "bm25+embeddings, user only": 86.0082304526749,
+      "dialogue": 63.78600823045267,
+      "conversations v1": 81.06995884773663,
+      "conversations": 83.1275720164609,
+      "conversations+embeddings": 86.41975308641975
+     },
+     "multi_session_reasoning": {
+      "bm25": 40.470588235294116,
+      "bm25+neighbors": 34.11764705882353,
+      "embeddings": 40.705882352941174,
+      "embeddings+neighbors": 38.35294117647059,
+      "bm25+embeddings": 44.94117647058823,
+      "bm25+embeddings+neighbors": 36.94117647058823,
+      "bm25+embeddings, user only": 55.76470588235294,
+      "dialogue": 35.76470588235294,
+      "conversations v1": 53.1764705882353,
+      "conversations": 54.8235294117647,
+      "conversations+embeddings": 58.35294117647059
+     },
+     "preference_following": {
+      "bm25": 30.49645390070922,
+      "bm25+neighbors": 26.24113475177305,
+      "embeddings": 53.90070921985816,
+      "embeddings+neighbors": 44.680851063829785,
+      "bm25+embeddings": 48.93617021276596,
+      "bm25+embeddings+neighbors": 40.42553191489362,
+      "bm25+embeddings, user only": 72.34042553191489,
+      "dialogue": 29.78723404255319,
+      "conversations v1": 65.2482269503546,
+      "conversations": 68.79432624113475,
+      "conversations+embeddings": 78.01418439716312
+     },
+     "summarization": {
+      "bm25": 3.213610586011342,
+      "bm25+neighbors": 3.8752362948960304,
+      "embeddings": 5.482041587901701,
+      "embeddings+neighbors": 4.536862003780718,
+      "bm25+embeddings": 5.5765595463138,
+      "bm25+embeddings+neighbors": 5.293005671077505,
+      "bm25+embeddings, user only": 8.41209829867675,
+      "dialogue": 3.9697542533081287,
+      "conversations v1": 6.143667296786389,
+      "conversations": 8.128544423440454,
+      "conversations+embeddings": 8.790170132325143
+     },
+     "temporal_reasoning": {
+      "bm25": 71.49321266968326,
+      "bm25+neighbors": 61.53846153846154,
+      "embeddings": 71.49321266968326,
+      "embeddings+neighbors": 60.18099547511312,
+      "bm25+embeddings": 76.92307692307692,
+      "bm25+embeddings+neighbors": 68.32579185520362,
+      "bm25+embeddings, user only": 94.57013574660634,
+      "dialogue": 64.25339366515837,
+      "conversations v1": 92.3076923076923,
+      "conversations": 95.92760180995475,
+      "conversations+embeddings": 95.92760180995475
+     }
+    },
+    "minus": {
+     "conversations": {
+      "bm25": {
+       "difference": 14.122946475887652,
+       "low": 11.403508771929825,
+       "high": 17.195694176097156,
+       "histories_better": 55,
+       "histories_worse": 0,
+       "histories": 55
+      },
+      "bm25+neighbors": {
+       "difference": 16.136724960254373,
+       "low": 12.994350282485875,
+       "high": 19.73908111174135,
+       "histories_better": 54,
+       "histories_worse": 1,
+       "histories": 55
+      },
+      "embeddings": {
+       "difference": 9.326974032856386,
+       "low": 6.563807531380753,
+       "high": 12.255434782608695,
+       "histories_better": 49,
+       "histories_worse": 5,
+       "histories": 55
+      },
+      "embeddings+neighbors": {
+       "difference": 12.639109697933227,
+       "low": 9.908735332464145,
+       "high": 15.505132360886007,
+       "histories_better": 52,
+       "histories_worse": 1,
+       "histories": 55
+      },
+      "bm25+embeddings": {
+       "difference": 9.326974032856386,
+       "low": 6.9847127042699,
+       "high": 11.810803246571508,
+       "histories_better": 52,
+       "histories_worse": 1,
+       "histories": 55
+      },
+      "bm25+embeddings+neighbors": {
+       "difference": 11.605723370429253,
+       "low": 9.090909090909092,
+       "high": 14.532019704433498,
+       "histories_better": 55,
+       "histories_worse": 0,
+       "histories": 55
+      },
+      "bm25+embeddings, user only": {
+       "difference": -0.8214096449390567,
+       "low": -2.4771838331160363,
+       "high": 0.8280982295830954,
+       "histories_better": 21,
+       "histories_worse": 26,
+       "histories": 55
+      },
+      "dialogue": {
+       "difference": 15.368309485956544,
+       "low": 12.27193201699575,
+       "high": 18.959212376933895,
+       "histories_better": 55,
+       "histories_worse": 0,
+       "histories": 55
+      },
+      "conversations v1": {
+       "difference": 4.345521992580816,
+       "low": 2.6175213675213675,
+       "high": 6.107075598601022,
+       "histories_better": 46,
+       "histories_worse": 7,
+       "histories": 55
+      },
+      "conversations+embeddings": {
+       "difference": -2.6232114467408585,
+       "low": -3.74870734229576,
+       "high": -1.5384615384615385,
+       "histories_better": 6,
+       "histories_worse": 39,
+       "histories": 55
+      }
+     },
+     "conversations+embeddings": {
+      "bm25": {
+       "difference": 16.746157922628512,
+       "low": 13.928571428571429,
+       "high": 19.830103530661003,
+       "histories_better": 55,
+       "histories_worse": 0,
+       "histories": 55
+      },
+      "bm25+neighbors": {
+       "difference": 18.75993640699523,
+       "low": 15.642310735953574,
+       "high": 22.365245374094933,
+       "histories_better": 54,
+       "histories_worse": 1,
+       "histories": 55
+      },
+      "embeddings": {
+       "difference": 11.950185479597245,
+       "low": 9.435951502372166,
+       "high": 14.600926178153092,
+       "histories_better": 51,
+       "histories_worse": 1,
+       "histories": 55
+      },
+      "embeddings+neighbors": {
+       "difference": 15.262321144674086,
+       "low": 12.810228127350213,
+       "high": 17.903225806451612,
+       "histories_better": 55,
+       "histories_worse": 0,
+       "histories": 55
+      },
+      "bm25+embeddings": {
+       "difference": 11.950185479597245,
+       "low": 9.650495565988523,
+       "high": 14.365256124721604,
+       "histories_better": 54,
+       "histories_worse": 1,
+       "histories": 55
+      },
+      "bm25+embeddings+neighbors": {
+       "difference": 14.228934817170112,
+       "low": 11.807580174927114,
+       "high": 16.991490529783146,
+       "histories_better": 55,
+       "histories_worse": 0,
+       "histories": 55
+      },
+      "bm25+embeddings, user only": {
+       "difference": 1.8018018018018018,
+       "low": 0.15906680805938495,
+       "high": 3.5230352303523036,
+       "histories_better": 37,
+       "histories_worse": 13,
+       "histories": 55
+      },
+      "dialogue": {
+       "difference": 17.991520932697405,
+       "low": 14.921269682579355,
+       "high": 21.52676221117286,
+       "histories_better": 55,
+       "histories_worse": 0,
+       "histories": 55
+      },
+      "conversations v1": {
+       "difference": 6.968733439321674,
+       "low": 5.312016503352243,
+       "high": 8.58977789670859,
+       "histories_better": 50,
+       "histories_worse": 4,
+       "histories": 55
+      },
+      "conversations": {
+       "difference": 2.6232114467408585,
+       "low": 1.5384615384615385,
+       "high": 3.74870734229576,
+       "histories_better": 39,
+       "histories_worse": 6,
+       "histories": 55
+      }
+     }
+    }
+   },
+   "6 messages, 6000 bytes": {
+    "possible": 66.13672496025437,
+    "recall": {
+     "bm25": 21.83359830418654,
+     "bm25+neighbors": 17.91202967673556,
+     "embeddings": 23.39692633810281,
+     "embeddings+neighbors": 20.66772655007949,
+     "bm25+embeddings": 25.41070482246953,
+     "bm25+embeddings+neighbors": 21.542130365659776,
+     "bm25+embeddings, user only": 27.556968733439323,
+     "dialogue": 19.104398516163222,
+     "conversations v1": 25.86115527291998,
+     "conversations": 26.86804451510334,
+     "conversations+embeddings": 28.749337572866985
+    },
+    "by_kind": {
+     "contradiction_resolution": {
+      "bm25": 66.39344262295081,
+      "bm25+neighbors": 58.19672131147541,
+      "embeddings": 68.44262295081967,
+      "embeddings+neighbors": 63.114754098360656,
+      "bm25+embeddings": 70.49180327868852,
+      "bm25+embeddings+neighbors": 66.80327868852459,
+      "bm25+embeddings, user only": 77.04918032786885,
+      "dialogue": 64.75409836065573,
+      "conversations v1": 73.77049180327869,
+      "conversations": 77.8688524590164,
+      "conversations+embeddings": 79.09836065573771
+     },
+     "event_ordering": {
+      "bm25": 3.2627865961199296,
+      "bm25+neighbors": 2.821869488536155,
+      "embeddings": 3.9682539682539684,
+      "embeddings+neighbors": 3.7918871252204585,
+      "bm25+embeddings": 4.144620811287478,
+      "bm25+embeddings+neighbors": 4.409171075837743,
+      "bm25+embeddings, user only": 6.261022927689594,
+      "dialogue": 2.7336860670194003,
+      "conversations v1": 5.64373897707231,
+      "conversations": 6.172839506172839,
+      "conversations+embeddings": 7.583774250440917
+     },
+     "information_extraction": {
+      "bm25": 38.311688311688314,
+      "bm25+neighbors": 36.36363636363637,
+      "embeddings": 46.103896103896105,
+      "embeddings+neighbors": 40.90909090909091,
+      "bm25+embeddings": 47.4025974025974,
+      "bm25+embeddings+neighbors": 42.20779220779221,
+      "bm25+embeddings, user only": 46.103896103896105,
+      "dialogue": 37.01298701298701,
+      "conversations v1": 44.8051948051948,
+      "conversations": 45.45454545454545,
+      "conversations+embeddings": 47.4025974025974
+     },
+     "instruction_following": {
+      "bm25": 20.12987012987013,
+      "bm25+neighbors": 14.285714285714286,
+      "embeddings": 33.116883116883116,
+      "embeddings+neighbors": 31.16883116883117,
+      "bm25+embeddings": 31.818181818181817,
+      "bm25+embeddings+neighbors": 27.92207792207792,
+      "bm25+embeddings, user only": 31.818181818181817,
+      "dialogue": 11.688311688311689,
+      "conversations v1": 30.51948051948052,
+      "conversations": 29.22077922077922,
+      "conversations+embeddings": 41.55844155844156
+     },
+     "knowledge_update": {
+      "bm25": 62.55144032921811,
+      "bm25+neighbors": 48.97119341563786,
+      "embeddings": 68.72427983539094,
+      "embeddings+neighbors": 60.08230452674897,
+      "bm25+embeddings": 71.19341563786008,
+      "bm25+embeddings+neighbors": 60.08230452674897,
+      "bm25+embeddings, user only": 76.95473251028807,
+      "dialogue": 54.32098765432099,
+      "conversations v1": 70.78189300411523,
+      "conversations": 73.66255144032922,
+      "conversations+embeddings": 75.30864197530865
+     },
+     "multi_session_reasoning": {
+      "bm25": 37.1764705882353,
+      "bm25+neighbors": 29.647058823529413,
+      "embeddings": 34.588235294117645,
+      "embeddings+neighbors": 30.58823529411765,
+      "bm25+embeddings": 40.0,
+      "bm25+embeddings+neighbors": 31.764705882352942,
+      "bm25+embeddings, user only": 42.35294117647059,
+      "dialogue": 29.41176470588235,
+      "conversations v1": 40.94117647058823,
+      "conversations": 42.8235294117647,
+      "conversations+embeddings": 44.23529411764706
+     },
+     "preference_following": {
+      "bm25": 27.659574468085108,
+      "bm25+neighbors": 20.56737588652482,
+      "embeddings": 45.39007092198582,
+      "embeddings+neighbors": 34.751773049645394,
+      "bm25+embeddings": 42.5531914893617,
+      "bm25+embeddings+neighbors": 32.6241134751773,
+      "bm25+embeddings, user only": 53.90070921985816,
+      "dialogue": 28.368794326241133,
+      "conversations v1": 41.843971631205676,
+      "conversations": 41.843971631205676,
+      "conversations+embeddings": 55.319148936170215
+     },
+     "summarization": {
+      "bm25": 3.213610586011342,
+      "bm25+neighbors": 3.213610586011342,
+      "embeddings": 3.402646502835539,
+      "embeddings+neighbors": 3.0245746691871456,
+      "bm25+embeddings": 4.725897920604915,
+      "bm25+embeddings+neighbors": 4.064272211720227,
+      "bm25+embeddings, user only": 3.213610586011342,
+      "dialogue": 3.0245746691871456,
+      "conversations v1": 3.6862003780718338,
+      "conversations": 3.497164461247637,
+      "conversations+embeddings": 3.3081285444234405
+     },
+     "temporal_reasoning": {
+      "bm25": 68.77828054298642,
+      "bm25+neighbors": 52.48868778280543,
+      "embeddings": 61.085972850678736,
+      "embeddings+neighbors": 52.036199095022624,
+      "bm25+embeddings": 74.6606334841629,
+      "bm25+embeddings+neighbors": 55.203619909502265,
+      "bm25+embeddings, user only": 83.2579185520362,
+      "dialogue": 57.918552036199095,
+      "conversations v1": 77.82805429864253,
+      "conversations": 82.3529411764706,
+      "conversations+embeddings": 83.710407239819
+     }
+    },
+    "minus": {
+     "conversations": {
+      "bm25": {
+       "difference": 5.0344462109168,
+       "low": 3.4789644012944985,
+       "high": 6.7164179104477615,
+       "histories_better": 46,
+       "histories_worse": 3,
+       "histories": 55
+      },
+      "bm25+neighbors": {
+       "difference": 8.95601483836778,
+       "low": 6.936708860759493,
+       "high": 11.123227917121048,
+       "histories_better": 52,
+       "histories_worse": 2,
+       "histories": 55
+      },
+      "embeddings": {
+       "difference": 3.47111817700053,
+       "low": 1.5645717316361707,
+       "high": 5.4640307523338825,
+       "histories_better": 37,
+       "histories_worse": 10,
+       "histories": 55
+      },
+      "embeddings+neighbors": {
+       "difference": 6.200317965023848,
+       "low": 4.0310077519379846,
+       "high": 8.419689119170984,
+       "histories_better": 48,
+       "histories_worse": 6,
+       "histories": 55
+      },
+      "bm25+embeddings": {
+       "difference": 1.4573396926338102,
+       "low": -0.10964912280701754,
+       "high": 3.0454042081949058,
+       "histories_better": 30,
+       "histories_worse": 15,
+       "histories": 55
+      },
+      "bm25+embeddings+neighbors": {
+       "difference": 5.325914149443562,
+       "low": 3.3247422680412373,
+       "high": 7.483176312247645,
+       "histories_better": 45,
+       "histories_worse": 9,
+       "histories": 55
+      },
+      "bm25+embeddings, user only": {
+       "difference": -0.688924218335983,
+       "low": -2.065450643776824,
+       "high": 0.7343299239444008,
+       "histories_better": 18,
+       "histories_worse": 29,
+       "histories": 55
+      },
+      "dialogue": {
+       "difference": 7.763645998940117,
+       "low": 5.715045188729399,
+       "high": 10.081521739130435,
+       "histories_better": 51,
+       "histories_worse": 3,
+       "histories": 55
+      },
+      "conversations v1": {
+       "difference": 1.0068892421833597,
+       "low": -0.05228758169934641,
+       "high": 2.0537124802527646,
+       "histories_better": 30,
+       "histories_worse": 13,
+       "histories": 55
+      },
+      "conversations+embeddings": {
+       "difference": -1.881293057763646,
+       "low": -2.973874374652585,
+       "high": -0.7520746887966805,
+       "histories_better": 9,
+       "histories_worse": 34,
+       "histories": 55
+      }
+     },
+     "conversations+embeddings": {
+      "bm25": {
+       "difference": 6.915739268680445,
+       "low": 5.206698063840921,
+       "high": 8.876404494382022,
+       "histories_better": 52,
+       "histories_worse": 2,
+       "histories": 55
+      },
+      "bm25+neighbors": {
+       "difference": 10.837307896131426,
+       "low": 8.731707317073171,
+       "high": 13.278736472652822,
+       "histories_better": 54,
+       "histories_worse": 0,
+       "histories": 55
+      },
+      "embeddings": {
+       "difference": 5.352411234764176,
+       "low": 3.5554385040821703,
+       "high": 7.219101123595506,
+       "histories_better": 44,
+       "histories_worse": 5,
+       "histories": 55
+      },
+      "embeddings+neighbors": {
+       "difference": 8.081611022787493,
+       "low": 6.0440985732814525,
+       "high": 10.194174757281553,
+       "histories_better": 52,
+       "histories_worse": 3,
+       "histories": 55
+      },
+      "bm25+embeddings": {
+       "difference": 3.338632750397456,
+       "low": 1.7045454545454546,
+       "high": 4.923325262308313,
+       "histories_better": 41,
+       "histories_worse": 8,
+       "histories": 55
+      },
+      "bm25+embeddings+neighbors": {
+       "difference": 7.207207207207207,
+       "low": 5.269699229430773,
+       "high": 9.38037865748709,
+       "histories_better": 50,
+       "histories_worse": 2,
+       "histories": 55
+      },
+      "bm25+embeddings, user only": {
+       "difference": 1.192368839427663,
+       "low": -0.16150740242261102,
+       "high": 2.5895316804407713,
+       "histories_better": 30,
+       "histories_worse": 14,
+       "histories": 55
+      },
+      "dialogue": {
+       "difference": 9.644939056703763,
+       "low": 7.427677873338546,
+       "high": 12.326869806094184,
+       "histories_better": 54,
+       "histories_worse": 1,
+       "histories": 55
+      },
+      "conversations v1": {
+       "difference": 2.888182299947006,
+       "low": 1.7241379310344827,
+       "high": 4.1042706600110925,
+       "histories_better": 40,
+       "histories_worse": 8,
+       "histories": 55
+      },
+      "conversations": {
+       "difference": 1.881293057763646,
+       "low": 0.7520746887966805,
+       "high": 2.973874374652585,
+       "histories_better": 34,
+       "histories_worse": 9,
+       "histories": 55
+      }
+     }
+    }
+   },
+   "40 messages, 24000 bytes": {
+    "possible": 95.09803921568627,
+    "recall": {
+     "bm25": 27.133015368309486,
+     "bm25+neighbors": 28.82882882882883,
+     "embeddings": 35.10863804981452,
+     "embeddings+neighbors": 31.372549019607842,
+     "bm25+embeddings": 32.405935347111814,
+     "bm25+embeddings+neighbors": 34.181240063593,
+     "bm25+embeddings, user only": 44.54160042395336,
+     "dialogue": 27.37148913619502,
+     "conversations v1": 40.06359300476947,
+     "conversations": 43.72019077901431,
+     "conversations+embeddings": 45.8664546899841
+    },
+    "by_kind": {
+     "contradiction_resolution": {
+      "bm25": 77.8688524590164,
+      "bm25+neighbors": 77.04918032786885,
+      "embeddings": 81.55737704918033,
+      "embeddings+neighbors": 78.68852459016394,
+      "bm25+embeddings": 82.78688524590164,
+      "bm25+embeddings+neighbors": 81.9672131147541,
+      "bm25+embeddings, user only": 90.57377049180327,
+      "dialogue": 75.40983606557377,
+      "conversations v1": 90.1639344262295,
+      "conversations": 91.39344262295081,
+      "conversations+embeddings": 91.39344262295081
+     },
+     "event_ordering": {
+      "bm25": 3.439153439153439,
+      "bm25+neighbors": 7.671957671957672,
+      "embeddings": 13.492063492063492,
+      "embeddings+neighbors": 8.641975308641975,
+      "bm25+embeddings": 6.349206349206349,
+      "bm25+embeddings+neighbors": 11.640211640211641,
+      "bm25+embeddings, user only": 27.160493827160494,
+      "dialogue": 6.172839506172839,
+      "conversations v1": 16.402116402116402,
+      "conversations": 25.925925925925927,
+      "conversations+embeddings": 28.571428571428573
+     },
+     "information_extraction": {
+      "bm25": 50.0,
+      "bm25+neighbors": 53.246753246753244,
+      "embeddings": 61.03896103896104,
+      "embeddings+neighbors": 57.79220779220779,
+      "bm25+embeddings": 58.44155844155844,
+      "bm25+embeddings+neighbors": 61.688311688311686,
+      "bm25+embeddings, user only": 64.93506493506493,
+      "dialogue": 49.35064935064935,
+      "conversations v1": 62.98701298701299,
+      "conversations": 62.98701298701299,
+      "conversations+embeddings": 67.53246753246754
+     },
+     "instruction_following": {
+      "bm25": 30.51948051948052,
+      "bm25+neighbors": 31.16883116883117,
+      "embeddings": 59.09090909090909,
+      "embeddings+neighbors": 50.64935064935065,
+      "bm25+embeddings": 45.45454545454545,
+      "bm25+embeddings+neighbors": 46.103896103896105,
+      "bm25+embeddings, user only": 66.88311688311688,
+      "dialogue": 22.07792207792208,
+      "conversations v1": 55.84415584415584,
+      "conversations": 61.688311688311686,
+      "conversations+embeddings": 74.02597402597402
+     },
+     "knowledge_update": {
+      "bm25": 72.42798353909465,
+      "bm25+neighbors": 69.54732510288066,
+      "embeddings": 80.65843621399176,
+      "embeddings+neighbors": 77.36625514403292,
+      "bm25+embeddings": 81.48148148148148,
+      "bm25+embeddings+neighbors": 75.7201646090535,
+      "bm25+embeddings, user only": 88.06584362139918,
+      "dialogue": 70.78189300411523,
+      "conversations v1": 86.0082304526749,
+      "conversations": 87.24279835390946,
+      "conversations+embeddings": 89.30041152263375
+     },
+     "multi_session_reasoning": {
+      "bm25": 45.88235294117647,
+      "bm25+neighbors": 46.35294117647059,
+      "embeddings": 51.76470588235294,
+      "embeddings+neighbors": 48.0,
+      "bm25+embeddings": 52.0,
+      "bm25+embeddings+neighbors": 53.88235294117647,
+      "bm25+embeddings, user only": 63.529411764705884,
+      "dialogue": 46.35294117647059,
+      "conversations v1": 63.76470588235294,
+      "conversations": 65.88235294117646,
+      "conversations+embeddings": 64.23529411764706
+     },
+     "preference_following": {
+      "bm25": 33.333333333333336,
+      "bm25+neighbors": 38.297872340425535,
+      "embeddings": 60.283687943262414,
+      "embeddings+neighbors": 60.283687943262414,
+      "bm25+embeddings": 57.4468085106383,
+      "bm25+embeddings+neighbors": 58.156028368794324,
+      "bm25+embeddings, user only": 80.1418439716312,
+      "dialogue": 36.87943262411348,
+      "conversations v1": 74.46808510638297,
+      "conversations": 75.177304964539,
+      "conversations+embeddings": 83.68794326241135
+     },
+     "summarization": {
+      "bm25": 7.750472589792061,
+      "bm25+neighbors": 8.979206049149338,
+      "embeddings": 10.207939508506616,
+      "embeddings+neighbors": 9.073724007561436,
+      "bm25+embeddings": 9.45179584120983,
+      "bm25+embeddings+neighbors": 10.491493383742911,
+      "bm25+embeddings, user only": 13.232514177693762,
+      "dialogue": 8.223062381852552,
+      "conversations v1": 12.098298676748582,
+      "conversations": 12.287334593572778,
+      "conversations+embeddings": 13.516068052930057
+     },
+     "temporal_reasoning": {
+      "bm25": 77.37556561085972,
+      "bm25+neighbors": 76.01809954751131,
+      "embeddings": 80.99547511312217,
+      "embeddings+neighbors": 69.68325791855203,
+      "bm25+embeddings": 85.52036199095022,
+      "bm25+embeddings+neighbors": 84.16289592760181,
+      "bm25+embeddings, user only": 95.92760180995475,
+      "dialogue": 72.85067873303167,
+      "conversations v1": 95.02262443438914,
+      "conversations": 96.38009049773756,
+      "conversations+embeddings": 97.28506787330316
+     }
+    },
+    "minus": {
+     "conversations": {
+      "bm25": {
+       "difference": 16.587175410704823,
+       "low": 13.789501175241577,
+       "high": 19.630735813195763,
+       "histories_better": 55,
+       "histories_worse": 0,
+       "histories": 55
+      },
+      "bm25+neighbors": {
+       "difference": 14.89136195018548,
+       "low": 11.937533086289042,
+       "high": 17.9472798653954,
+       "histories_better": 53,
+       "histories_worse": 2,
+       "histories": 55
+      },
+      "embeddings": {
+       "difference": 8.611552729199788,
+       "low": 6.034255599472991,
+       "high": 11.30482157450286,
+       "histories_better": 49,
+       "histories_worse": 5,
+       "histories": 55
+      },
+      "embeddings+neighbors": {
+       "difference": 12.347641759406466,
+       "low": 9.8145285935085,
+       "high": 14.96232508073197,
+       "histories_better": 53,
+       "histories_worse": 2,
+       "histories": 55
+      },
+      "bm25+embeddings": {
+       "difference": 11.31425543190249,
+       "low": 8.715832903558535,
+       "high": 13.97547266223812,
+       "histories_better": 51,
+       "histories_worse": 3,
+       "histories": 55
+      },
+      "bm25+embeddings+neighbors": {
+       "difference": 9.538950715421304,
+       "low": 6.865747830525779,
+       "high": 12.283594394064304,
+       "histories_better": 49,
+       "histories_worse": 4,
+       "histories": 55
+      },
+      "bm25+embeddings, user only": {
+       "difference": -0.8214096449390567,
+       "low": -2.6122448979591835,
+       "high": 1.0512483574244416,
+       "histories_better": 18,
+       "histories_worse": 31,
+       "histories": 55
+      },
+      "dialogue": {
+       "difference": 16.34870164281929,
+       "low": 13.317696116757883,
+       "high": 19.749466950959487,
+       "histories_better": 54,
+       "histories_worse": 0,
+       "histories": 55
+      },
+      "conversations v1": {
+       "difference": 3.6565977742448332,
+       "low": 2.086858432036097,
+       "high": 5.363984674329502,
+       "histories_better": 40,
+       "histories_worse": 10,
+       "histories": 55
+      },
+      "conversations+embeddings": {
+       "difference": -2.146263910969793,
+       "low": -3.301622831561276,
+       "high": -0.9988584474885844,
+       "histories_better": 9,
+       "histories_worse": 40,
+       "histories": 55
+      }
+     },
+     "conversations+embeddings": {
+      "bm25": {
+       "difference": 18.733439321674616,
+       "low": 15.939470365699874,
+       "high": 21.773288439955106,
+       "histories_better": 55,
+       "histories_worse": 0,
+       "histories": 55
+      },
+      "bm25+neighbors": {
+       "difference": 17.037625861155274,
+       "low": 14.264074728603887,
+       "high": 19.952556668423828,
+       "histories_better": 54,
+       "histories_worse": 1,
+       "histories": 55
+      },
+      "embeddings": {
+       "difference": 10.757816640169581,
+       "low": 8.14503415659485,
+       "high": 13.511304821574504,
+       "histories_better": 50,
+       "histories_worse": 3,
+       "histories": 55
+      },
+      "embeddings+neighbors": {
+       "difference": 14.49390567037626,
+       "low": 12.120438887471293,
+       "high": 17.01839826839827,
+       "histories_better": 54,
+       "histories_worse": 0,
+       "histories": 55
+      },
+      "bm25+embeddings": {
+       "difference": 13.460519342872285,
+       "low": 10.946662943311924,
+       "high": 16.034303534303536,
+       "histories_better": 54,
+       "histories_worse": 0,
+       "histories": 55
+      },
+      "bm25+embeddings+neighbors": {
+       "difference": 11.685214626391097,
+       "low": 9.262250942380183,
+       "high": 14.218141346688926,
+       "histories_better": 50,
+       "histories_worse": 1,
+       "histories": 55
+      },
+      "bm25+embeddings, user only": {
+       "difference": 1.3248542660307365,
+       "low": -0.15991471215351813,
+       "high": 2.975206611570248,
+       "histories_better": 27,
+       "histories_worse": 20,
+       "histories": 55
+      },
+      "dialogue": {
+       "difference": 18.494965553789083,
+       "low": 15.601503759398497,
+       "high": 21.7890520694259,
+       "histories_better": 55,
+       "histories_worse": 0,
+       "histories": 55
+      },
+      "conversations v1": {
+       "difference": 5.802861685214626,
+       "low": 3.9334741288278776,
+       "high": 7.89401802786124,
+       "histories_better": 46,
+       "histories_worse": 3,
+       "histories": 55
+      },
+      "conversations": {
+       "difference": 2.146263910969793,
+       "low": 0.9988584474885844,
+       "high": 3.301622831561276,
+       "histories_better": 40,
+       "histories_worse": 9,
+       "histories": 55
+      }
+     }
+    }
+   }
+  },
+  "conversation_ranking": {
+   "bm25": {
+    "any@1": 51.21951219512195,
+    "any@5": 92.3780487804878,
+    "nDCG@10": 75.13082488035276
+   },
+   "conversations": {
+    "any@1": 66.869918699187,
+    "any@5": 95.1219512195122,
+    "nDCG@10": 83.51816929850949
+   }
+  }
+ }
+}

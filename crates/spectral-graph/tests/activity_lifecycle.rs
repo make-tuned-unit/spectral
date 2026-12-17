@@ -380,3 +380,120 @@ fn backfill_declarative_density_is_refused_on_a_read_only_brain() {
         Err(spectral_graph::error::Error::ReadOnly(_))
     ));
 }
+
+#[test]
+fn recognition_tracks_redacted_activity_across_updates_and_retention() {
+    let tmp = TempDir::new().unwrap();
+    let brain = open(&tmp);
+    let now = Utc::now();
+    let old = episode("old", "org.example.editor", now - Duration::hours(2));
+    let mut current = episode("latest", "org.example.editor", now);
+    current.url = Some("https://example.org/?token=not-a-real-token".into());
+    let stats = brain
+        .ingest_activity(&[old.clone(), current.clone()])
+        .unwrap();
+    assert_eq!(stats.episodes_redacted, 1);
+    assert_eq!((stats.episodes_inserted, stats.episodes_updated), (2, 0));
+    let replay = brain
+        .ingest_activity(std::slice::from_ref(&current))
+        .unwrap();
+    assert_eq!((replay.episodes_inserted, replay.episodes_updated), (0, 0));
+    let prior = brain
+        .encounter(&old.to_content(), Visibility::Private, 0)
+        .unwrap();
+    assert!(prior.recognition.is_some());
+    let old_id = prior.history.unwrap().prior.id;
+    let stored = brain
+        .list_wing_memories("activity", 0.0)
+        .unwrap()
+        .into_iter()
+        .find(|m| m.key == current.id)
+        .unwrap();
+    assert!(!stored.content.contains("not-a-real-token"));
+    let seen = brain
+        .encounter(&stored.content, Visibility::Private, 0)
+        .unwrap();
+    assert!(seen.recognition.is_some());
+    assert!(brain
+        .encounter(&stored.content, Visibility::Public, 0)
+        .unwrap()
+        .history
+        .is_none());
+
+    current.excerpt = Some("The operator reconciled receipts from the morning shipment".into());
+    let update = brain.ingest_activity(&[current]).unwrap();
+    assert_eq!((update.episodes_inserted, update.episodes_updated), (0, 1));
+    assert_eq!(
+        brain
+            .derivation_health(10)
+            .unwrap()
+            .missing_recognition_enrollment,
+        0
+    );
+    assert_eq!(brain.prune_activity_keep_recent(1).unwrap(), 1);
+    assert!(!brain.recognition_residue(&old_id).unwrap());
+    assert!(brain.recognition_residue(&stored.id).unwrap());
+    assert_eq!(
+        brain
+            .prune_activity_older_than(now + Duration::hours(1))
+            .unwrap(),
+        1
+    );
+    assert!(!brain.recognition_residue(&stored.id).unwrap());
+}
+
+#[test]
+fn private_activity_cannot_overwrite_a_public_memory_with_the_same_key() {
+    let tmp = TempDir::new().unwrap();
+    let brain = open(&tmp);
+    let note = "Team policy for travel reimbursements approved in May";
+    brain.remember("shared", note, Visibility::Public).unwrap();
+    let event = episode("shared", "org.example.editor", Utc::now());
+    assert!(brain.ingest_activity(std::slice::from_ref(&event)).is_err());
+    let public = brain.get_memory_by_key("shared").unwrap().unwrap();
+    assert_eq!(public.content, note);
+    assert!(brain
+        .encounter(&event.to_content(), Visibility::Public, 0)
+        .unwrap()
+        .history
+        .is_none());
+}
+
+#[test]
+fn interrupted_activity_pruning_is_detectable_and_repairable() {
+    let tmp = TempDir::new().unwrap();
+    let brain = open(&tmp);
+    let first = episode("first", "org.example.editor", Utc::now());
+    let text = first.to_content();
+    brain
+        .ingest_activity(&[first, episode("second", "org.example.editor", Utc::now())])
+        .unwrap();
+    let index = rusqlite::Connection::open(tmp.path().join("recognition.db")).unwrap();
+    // Abort the second deletion. The whole fingerprint batch should roll back.
+    index
+        .execute_batch(
+            "CREATE TRIGGER stop_prune BEFORE DELETE ON recognition_enrolled
+             WHEN (SELECT COUNT(*) FROM recognition_enrolled) = 1
+             BEGIN SELECT RAISE(ABORT, 'stop prune'); END;",
+        )
+        .unwrap();
+    assert!(brain.prune_activity_keep_recent(0).is_err());
+    assert_eq!(activity_count(&brain), 0);
+    assert_eq!(
+        brain
+            .derivation_health(10)
+            .unwrap()
+            .orphaned_recognition_entries,
+        2
+    );
+    let seen = brain.encounter(&text, Visibility::Private, 1).unwrap();
+    assert!(seen.history.is_none());
+    assert_eq!(
+        seen.recognition.unwrap().verdict,
+        spectral_recognition::Verdict::Novel
+    );
+    index.execute_batch("DROP TRIGGER stop_prune").unwrap();
+    let repair = brain.repair_derivations(10).unwrap();
+    assert_eq!(repair.orphaned_enrollments_pruned, 2);
+    assert!(brain.derivation_health(10).unwrap().is_healthy());
+}

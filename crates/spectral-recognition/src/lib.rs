@@ -18,9 +18,8 @@
 //!    detected. Catches copy-paste re-encounters.
 //! 4. **Scoring** — matched features are weighted by log-inverse corpus
 //!    frequency (REM: rare matches are strong evidence of "old"), summed
-//!    into per-trace odds; MINERVA 2's cubed echo aggregates vote shares
-//!    into a corpus-level familiarity scalar even when no single trace
-//!    dominates. Novelty = 1 − familiarity.
+//!    into per-trace scores. Familiarity takes the stronger of the top
+//!    trace’s weighted coverage and shingle containment. Novelty = 1 − familiarity.
 //!
 //! No embeddings, no models, no LLM. Every verdict carries the exact
 //! features that produced it.
@@ -38,26 +37,33 @@
 //! enforced on every build, and `cargo tree -p spectral-recognition`
 //! (default features) is the audit: no reqwest, no fastembed, no ort.
 
+mod conflict;
+pub use conflict::RecognitionConflict;
 pub mod eval;
 mod extract;
 pub mod minhash;
+pub mod order;
 mod score;
 mod store;
 pub mod stream;
 
 pub use extract::{
-    extract_landmarks, extract_landmarks_with, fingerprint_stimulus, fingerprint_stimulus_with,
-    normalized_tokens, Landmark, MapIdf, StimulusPrints, TermIdf,
+    content_keys, extract_landmarks, extract_landmarks_with, fingerprint_stimulus,
+    fingerprint_stimulus_with, for_each_content_key, normalized_tokens, Landmark, MapIdf,
+    StimulusPrints, TermIdf,
 };
 pub use minhash::MinHashConfig;
 pub use score::{score_candidates, MinHashMatch, ScoreConfig};
-pub use store::{InMemoryRecognitionStore, RecognitionStore, SqliteRecognitionStore};
+pub use store::{
+    InMemoryRecognitionStore, RecognitionScope, RecognitionStore, SqliteRecognitionStore,
+};
 pub use stream::{
     centroid_of, make_cue, segment_stream, Centroid, CentroidConfig, CentroidTracker, Cue, Segment,
     StreamConfig, StreamEvent, StreamTracker,
 };
 
 use anyhow::Result;
+use std::collections::HashSet;
 
 /// Tunable parameters for the engine. Defaults follow the design doc.
 #[derive(Debug, Clone)]
@@ -137,8 +143,10 @@ pub struct TraceMatch {
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct RecognitionResult {
     pub verdict: Verdict,
-    /// Corpus-level familiarity in [0, 1] (MINERVA-style cubed echo over
-    /// candidate vote shares, normalized).
+    /// A possible change detected when the brain checked the winning text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conflict: Option<RecognitionConflict>,
+    /// Familiarity in [0, 1], combining coverage and shingle containment.
     pub familiarity: f64,
     /// Log-odds that the stimulus is "old" for the best trace (REM-style).
     pub odds_of_old: f64,
@@ -199,7 +207,12 @@ impl<S: RecognitionStore> RecognitionEngine<S> {
         if self.store.is_enrolled(memory_id)? {
             return Ok(());
         }
-        let prints = fingerprint_stimulus_with(content, &self.config, self.term_idf());
+        let mut prints = fingerprint_stimulus_with(content, &self.config, self.term_idf());
+        // A repeated run can win several nonconsecutive windows. It is
+        // still one posting for this memory, as in SQLite's unique index.
+        // Keep every occurrence in the stimulus when probing.
+        prints.gram_hashes.sort_unstable();
+        prints.gram_hashes.dedup();
         self.store.index_memory(memory_id, &prints)?;
         // Shingle-set channel (best-effort — a store without MinHash support
         // or an older read-only index must not break enrollment). Inverted
@@ -286,27 +299,63 @@ impl<S: RecognitionStore> RecognitionEngine<S> {
 
     /// Recognize a stimulus against everything enrolled.
     pub fn recognize(&self, stimulus: &str) -> Result<RecognitionResult> {
-        let prints = fingerprint_stimulus_with(stimulus, &self.config, self.term_idf());
-        let pair_matches = self.store.lookup_pairs(&prints.pair_hashes)?;
-        let gram_matches = self.store.lookup_grams(&prints.gram_hashes)?;
-        let enrolled = self.store.enrolled_count()?;
+        self.recognize_in(stimulus, None)
+    }
 
-        // MinHash channel: sketch the stimulus, find LSH band candidates, and
-        // score each by CONTAINMENT (fraction of the probe's shingles present
-        // in the candidate) — the re-encounter-appropriate similarity, high
-        // even when the probe is a degraded fragment. Best-effort: a lookup
-        // failure (e.g. an older index without MinHash tables) degrades to
-        // pair+gram only.
+    /// Score against a caller-supplied subset of enrolled ids. Scope applies
+    /// to every channel, document frequencies, lead margins and evidence
+    /// *before* ranking. The caller supplies only live, enrolled ids.
+    pub fn recognize_in(
+        &self,
+        stimulus: &str,
+        scope: Option<&HashSet<String>>,
+    ) -> Result<RecognitionResult> {
+        let prints = fingerprint_stimulus_with(stimulus, &self.config, self.term_idf());
+        let mut pair_matches = self.store.lookup_pairs(&prints.pair_hashes)?;
+        let mut gram_matches = self.store.lookup_grams(&prints.gram_hashes)?;
+        let enrolled = if let Some(ids) = scope {
+            for matches in [&mut pair_matches, &mut gram_matches] {
+                let total = matches.len();
+                matches.retain(|m| ids.contains(&m.memory_id));
+                // If no posting was removed the store's document frequencies
+                // already describe this scope.
+                if matches.len() == total {
+                    continue;
+                }
+                // A hash may occur with several labels for the same id.
+                let mut documents = std::collections::HashMap::new();
+                for m in matches.iter() {
+                    documents
+                        .entry(m.hash)
+                        .or_insert_with(HashSet::new)
+                        .insert(m.memory_id.as_str());
+                }
+                let counts: std::collections::HashMap<_, _> = documents
+                    .into_iter()
+                    .map(|(h, ids)| (h, ids.len()))
+                    .collect();
+                for m in matches {
+                    m.doc_frequency = counts[&m.hash];
+                }
+            }
+            ids.len()
+        } else {
+            self.store.enrolled_count()?
+        };
+
+        // Count normalized shingle intersections using the inverted index.
         let minhash_matches = if self.config.minhash.weight > 0.0 {
             let probe_set = minhash::shingle_set(stimulus, self.config.minhash.shingle);
-            match self.store.lookup_minhash(&probe_set) {
-                Ok(cands) => cands
-                    .into_iter()
-                    .map(|(memory_id, cand_set)| MinHashMatch {
-                        similarity: minhash::containment(&probe_set, &cand_set),
-                        memory_id,
-                    })
-                    .collect(),
+            match self.store.shingle_matches(&probe_set) {
+                Ok(mut matches) => {
+                    if let Some(ids) = scope {
+                        matches.retain(|m| ids.contains(&m.memory_id));
+                    }
+                    matches
+                }
+                // Scoped results promise complete evidence. A missing channel
+                // can hide the runner-up and change the selected episode.
+                Err(e) if scope.is_some() => return Err(e),
                 Err(_) => Vec::new(),
             }
         } else {
@@ -326,6 +375,21 @@ impl<S: RecognitionStore> RecognitionEngine<S> {
     }
 }
 
+impl RecognitionEngine<SqliteRecognitionStore> {
+    /// Replace a brain's derived fingerprints when the primary content hash
+    /// changes. All channels, marker and retry cleanup commit together.
+    pub fn enroll_versioned(&mut self, id: &str, content: &str, content_hash: &str) -> Result<()> {
+        if self.store.current(id, content_hash)? {
+            return Ok(());
+        }
+        let prints = fingerprint_stimulus_with(content, &self.config, self.term_idf());
+        let set = (self.config.minhash.weight > 0.0)
+            .then(|| minhash::shingle_set(content, self.config.minhash.shingle));
+        self.store
+            .replace(id, content_hash, &prints, set.as_deref())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -335,6 +399,37 @@ mod tests {
             InMemoryRecognitionStore::default(),
             RecognitionConfig::default(),
         )
+    }
+
+    #[test]
+    fn repeated_windows_count_once_per_enrolled_document_in_both_stores() -> Result<()> {
+        let config = RecognitionConfig {
+            kgram: 2,
+            window: 1,
+            ..Default::default()
+        };
+        let text = "violet harbor green violet harbor";
+        let runs = fingerprint_stimulus(text, &config).gram_hashes;
+        assert_eq!(runs.len(), 4);
+        assert_eq!(runs[0], runs[3]);
+        let mut ram = RecognitionEngine::new(InMemoryRecognitionStore::default(), config.clone());
+        let mut db = RecognitionEngine::new(
+            SqliteRecognitionStore::open(std::path::Path::new(":memory:"))?,
+            config,
+        );
+        for (id, value) in [("double", text), ("single", "violet harbor departure")] {
+            ram.enroll(id, value)?;
+            db.enroll(id, value)?;
+        }
+        let postings = ram.store().lookup_grams(&runs[..1])?;
+        assert_eq!(postings.len(), 2);
+        assert!(postings.iter().all(|m| m.doc_frequency == 2));
+        for probe in [text, "violet harbor"] {
+            let a = ram.recognize(probe)?;
+            let b = db.recognize(probe)?;
+            assert_eq!(serde_json::to_value(a)?, serde_json::to_value(b)?);
+        }
+        Ok(())
     }
 
     const CORPUS: &[(&str, &str)] = &[

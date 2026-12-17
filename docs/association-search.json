@@ -1,0 +1,457 @@
+{
+  "draws": 10000,
+  "sha256": "20e345de10085074ae7f3e8f7b5dd9f5ebea82982c9bc4d3a2ac45cfc82f9abe",
+  "tables": {
+    "nfcorpus-dev": {
+      "any_previous_positive": {
+        "delta": 0.0151915,
+        "groups": 315,
+        "losses": 56,
+        "n": 323,
+        "paired_95pct": [
+          0.0055929,
+          0.0249669
+        ],
+        "ties": 190,
+        "wins": 77
+      },
+      "changed_top10": 224,
+      "expansions": {
+        "literal": 246,
+        "recognition": 245,
+        "shuffled": 245
+      },
+      "gained_positive_top100": 121,
+      "lost_positive_top100": 87,
+      "means": {
+        "direct": {
+          "mrr@10": 0.5268065,
+          "ndcg@10": 0.3203078,
+          "recall@100": 0.2600405
+        },
+        "literal": {
+          "mrr@10": 0.5441578,
+          "ndcg@10": 0.3298433,
+          "recall@100": 0.3052225
+        },
+        "recognition": {
+          "mrr@10": 0.5450238,
+          "ndcg@10": 0.3354524,
+          "recall@100": 0.3076334
+        },
+        "shuffled": {
+          "mrr@10": 0.5213465,
+          "ndcg@10": 0.2878407,
+          "recall@100": 0.2444748
+        }
+      },
+      "members_checked": 0,
+      "new_positive_top10_outside_direct100": 51,
+      "new_questions": {
+        "delta": 0.0149676,
+        "groups": 314,
+        "losses": 54,
+        "n": 320,
+        "paired_95pct": [
+          0.0055981,
+          0.0244297
+        ],
+        "ties": 191,
+        "wins": 75
+      },
+      "no_previous_positive": {
+        "delta": 0.0,
+        "groups": 1,
+        "losses": 0,
+        "n": 1,
+        "paired_95pct": [
+          0.0,
+          0.0
+        ],
+        "ties": 1,
+        "wins": 0
+      },
+      "profiles": {
+        "literal": "1097b496f88626870502810ca3ea72c77033df095e179b38e5647ee842c87c58",
+        "recognition": "a0e40416653011622f856df63f471d93c66199438dcd36218e9f9569192026e7",
+        "shuffled": "6c2d09e982dad093f141795b24a58c98c2632ea95ccd3b970c4fcb2240bdbd89"
+      },
+      "questions": 324,
+      "training": 2590,
+      "versus": {
+        "direct": {
+          "delta": 0.0151446,
+          "groups": 316,
+          "losses": 56,
+          "n": 324,
+          "paired_95pct": [
+            0.0055668,
+            0.0249138
+          ],
+          "ties": 191,
+          "wins": 77
+        },
+        "literal": {
+          "delta": 0.0056091,
+          "groups": 316,
+          "losses": 49,
+          "n": 324,
+          "paired_95pct": [
+            -0.0022803,
+            0.0131945
+          ],
+          "ties": 209,
+          "wins": 66
+        },
+        "shuffled": {
+          "delta": 0.0476117,
+          "groups": 316,
+          "losses": 26,
+          "n": 324,
+          "paired_95pct": [
+            0.0370862,
+            0.0589095
+          ],
+          "ties": 187,
+          "wins": 111
+        }
+      }
+    },
+    "nfcorpus-test": {
+      "any_previous_positive": {
+        "delta": 0.014963,
+        "groups": 317,
+        "losses": 63,
+        "n": 323,
+        "paired_95pct": [
+          0.0059181,
+          0.0244432
+        ],
+        "ties": 188,
+        "wins": 72
+      },
+      "changed_top10": 222,
+      "expansions": {
+        "literal": 247,
+        "recognition": 247,
+        "shuffled": 247
+      },
+      "gained_positive_top100": 125,
+      "lost_positive_top100": 83,
+      "means": {
+        "direct": {
+          "mrr@10": 0.548742,
+          "ndcg@10": 0.3385694,
+          "recall@100": 0.2690051
+        },
+        "literal": {
+          "mrr@10": 0.5576601,
+          "ndcg@10": 0.3484674,
+          "recall@100": 0.3139746
+        },
+        "recognition": {
+          "mrr@10": 0.5622008,
+          "ndcg@10": 0.3535324,
+          "recall@100": 0.3200881
+        },
+        "shuffled": {
+          "mrr@10": 0.5434198,
+          "ndcg@10": 0.3140765,
+          "recall@100": 0.2568001
+        }
+      },
+      "members_checked": 3537,
+      "new_positive_top10_outside_direct100": 48,
+      "new_questions": {
+        "delta": 0.0134645,
+        "groups": 313,
+        "losses": 63,
+        "n": 319,
+        "paired_95pct": [
+          0.0044605,
+          0.022929
+        ],
+        "ties": 187,
+        "wins": 69
+      },
+      "no_previous_positive": {
+        "n": 0
+      },
+      "profiles": {
+        "literal": "1097b496f88626870502810ca3ea72c77033df095e179b38e5647ee842c87c58",
+        "recognition": "a0e40416653011622f856df63f471d93c66199438dcd36218e9f9569192026e7",
+        "shuffled": "6c2d09e982dad093f141795b24a58c98c2632ea95ccd3b970c4fcb2240bdbd89"
+      },
+      "questions": 323,
+      "training": 2590,
+      "versus": {
+        "direct": {
+          "delta": 0.014963,
+          "groups": 317,
+          "losses": 63,
+          "n": 323,
+          "paired_95pct": [
+            0.0059181,
+            0.0244432
+          ],
+          "ties": 188,
+          "wins": 72
+        },
+        "literal": {
+          "delta": 0.005065,
+          "groups": 317,
+          "losses": 70,
+          "n": 323,
+          "paired_95pct": [
+            -0.0018391,
+            0.0123518
+          ],
+          "ties": 197,
+          "wins": 56
+        },
+        "shuffled": {
+          "delta": 0.039456,
+          "groups": 317,
+          "losses": 31,
+          "n": 323,
+          "paired_95pct": [
+            0.028164,
+            0.051135
+          ],
+          "ties": 195,
+          "wins": 97
+        }
+      }
+    },
+    "scifact-dev": {
+      "any_previous_positive": {
+        "delta": 0.0937555,
+        "groups": 9,
+        "losses": 0,
+        "n": 12,
+        "paired_95pct": [
+          0.0186484,
+          0.2120056
+        ],
+        "ties": 8,
+        "wins": 4
+      },
+      "changed_top10": 71,
+      "expansions": {
+        "literal": 214,
+        "recognition": 213,
+        "shuffled": 213
+      },
+      "gained_positive_top100": 0,
+      "lost_positive_top100": 1,
+      "means": {
+        "direct": {
+          "mrr@10": 0.6687022,
+          "ndcg@10": 0.7091176,
+          "recall@100": 0.9583333
+        },
+        "literal": {
+          "mrr@10": 0.6713257,
+          "ndcg@10": 0.7114553,
+          "recall@100": 0.9560185
+        },
+        "recognition": {
+          "mrr@10": 0.6734752,
+          "ndcg@10": 0.712706,
+          "recall@100": 0.9560185
+        },
+        "shuffled": {
+          "mrr@10": 0.6667751,
+          "ndcg@10": 0.7055404,
+          "recall@100": 0.9560185
+        }
+      },
+      "members_checked": 0,
+      "new_positive_top10_outside_direct100": 0,
+      "new_questions": {
+        "delta": 0.0030788,
+        "groups": 132,
+        "losses": 2,
+        "n": 215,
+        "paired_95pct": [
+          -0.0031934,
+          0.0099169
+        ],
+        "ties": 208,
+        "wins": 5
+      },
+      "no_previous_positive": {
+        "delta": -0.0017155,
+        "groups": 124,
+        "losses": 2,
+        "n": 204,
+        "paired_95pct": [
+          -0.005786,
+          0.0004383
+        ],
+        "ties": 200,
+        "wins": 2
+      },
+      "profiles": {
+        "literal": "ed9d7347635028df9b4de23113d5bf0c912a910a6e5bd05111bfe2cf133ff048",
+        "recognition": "fb71f2d41c0dcc9180bdc0350020ef95aa155b621d74b8e171fbd09c7827cc18",
+        "shuffled": "99e79a7cb7905d0c8705549c3ba5c9cd960ade791506c628c790d3e18be98a21"
+      },
+      "questions": 216,
+      "training": 593,
+      "versus": {
+        "direct": {
+          "delta": 0.0035884,
+          "groups": 133,
+          "losses": 2,
+          "n": 216,
+          "paired_95pct": [
+            -0.0025227,
+            0.0106163
+          ],
+          "ties": 208,
+          "wins": 6
+        },
+        "literal": {
+          "delta": 0.0012507,
+          "groups": 133,
+          "losses": 3,
+          "n": 216,
+          "paired_95pct": [
+            -0.0016301,
+            0.0054396
+          ],
+          "ties": 209,
+          "wins": 4
+        },
+        "shuffled": {
+          "delta": 0.0071656,
+          "groups": 133,
+          "losses": 2,
+          "n": 216,
+          "paired_95pct": [
+            -0.0010471,
+            0.0178791
+          ],
+          "ties": 207,
+          "wins": 7
+        }
+      }
+    },
+    "scifact-test": {
+      "any_previous_positive": {
+        "delta": 0.1547684,
+        "groups": 166,
+        "losses": 2,
+        "n": 196,
+        "paired_95pct": [
+          0.11968,
+          0.1923348
+        ],
+        "ties": 119,
+        "wins": 75
+      },
+      "changed_top10": 220,
+      "expansions": {
+        "literal": 296,
+        "recognition": 296,
+        "shuffled": 296
+      },
+      "gained_positive_top100": 11,
+      "lost_positive_top100": 2,
+      "means": {
+        "direct": {
+          "mrr@10": 0.6767434,
+          "ndcg@10": 0.712232,
+          "recall@100": 0.9386667
+        },
+        "literal": {
+          "mrr@10": 0.7852116,
+          "ndcg@10": 0.8104587,
+          "recall@100": 0.967
+        },
+        "recognition": {
+          "mrr@10": 0.7849987,
+          "ndcg@10": 0.8105391,
+          "recall@100": 0.9696667
+        },
+        "shuffled": {
+          "mrr@10": 0.6621786,
+          "ndcg@10": 0.690013,
+          "recall@100": 0.928
+        }
+      },
+      "members_checked": 3300,
+      "new_positive_top10_outside_direct100": 10,
+      "new_questions": {
+        "delta": 0.0968496,
+        "groups": 249,
+        "losses": 8,
+        "n": 298,
+        "paired_95pct": [
+          0.0716022,
+          0.1242963
+        ],
+        "ties": 215,
+        "wins": 75
+      },
+      "no_previous_positive": {
+        "delta": -0.008101,
+        "groups": 84,
+        "losses": 6,
+        "n": 104,
+        "paired_95pct": [
+          -0.0277828,
+          0.0077599
+        ],
+        "ties": 97,
+        "wins": 1
+      },
+      "profiles": {
+        "literal": "db50ea4d5bc66ddf12ec6e4dd437eb1d9152ef0dc253d90f49f52ee81617a5ae",
+        "recognition": "07a389b54a37bccf999eef9f454b5724e4d868ce7309ccb1ecb8c9e8c8eb26b4",
+        "shuffled": "b2f63fd2022acb92ba0e6ed135004ab066b9ea24e80c8c3942abfcdf66eb3c6d"
+      },
+      "questions": 300,
+      "training": 809,
+      "versus": {
+        "direct": {
+          "delta": 0.0983071,
+          "groups": 250,
+          "losses": 8,
+          "n": 300,
+          "paired_95pct": [
+            0.0719197,
+            0.1260353
+          ],
+          "ties": 216,
+          "wins": 76
+        },
+        "literal": {
+          "delta": 8.04e-05,
+          "groups": 250,
+          "losses": 18,
+          "n": 300,
+          "paired_95pct": [
+            -0.011112,
+            0.0110956
+          ],
+          "ties": 260,
+          "wins": 22
+        },
+        "shuffled": {
+          "delta": 0.120526,
+          "groups": 250,
+          "losses": 8,
+          "n": 300,
+          "paired_95pct": [
+            0.090285,
+            0.153397
+          ],
+          "ties": 215,
+          "wins": 77
+        }
+      }
+    }
+  }
+}

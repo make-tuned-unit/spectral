@@ -123,6 +123,15 @@ ungated, and whether those 12% are *better* is unmeasurable without ground
 truth (see R10). Flipping the default is a product call, not a benchmark one.
 Ref: `fingerprint-retirement-2026-08-03.md`, `wing-taxonomy-2026-08-03.md`.
 
+**Update (2026-12-16), partly done:** with the default wing rules now empty,
+every memory a caller does not file lands in `general`. Tier 1 reaches those
+links only when a caller focuses on `general`, and there they lost evidence:
+2.39 [+0.62, +4.09] and 1.87 [+0.60, +3.17] points within 40 messages on
+LoCoMo and REALTALK without them. `BrainConfig::fingerprints = None` now links
+only memories filed by the caller or a rule, so a default brain stores none.
+Links among filed memories are unchanged and still unmeasured. Reclassifying
+a memory's wing does not move its existing links, before or after this change.
+
 ---
 
 ## R7 — No batched write API · DONE (2026-08-05, 4.8–5.1× at the store layer)
@@ -135,6 +144,14 @@ shipped API, disk-backed: sequential 7.8k ev/s → batched 37–39k ev/s
 (**4.77×/5.05×**, two passes). One documented+pinned divergence: no
 intra-batch fingerprint pairing. No `Brain::remember_batch` (deliberate —
 see result doc). Ref: `batched-write-api-result-2026-08-05.md`.
+
+**Update (2026-12-16):** `Brain::remember` now makes one commit per save
+(`SqliteStore::write_remembered`), not four, so the density, signing and
+session commits that result doc gives as the reason for no
+`Brain::remember_batch` are gone. Recognition enrolment still runs after
+the commit. A batch would still lose every item on a crash, and its items
+could not link to or join episodes with each other unless preparation ran
+inside the transaction. It remains unbuilt until a caller needs it.
 
 Original row:
 

@@ -14,13 +14,22 @@ pub fn classify_wing(
     category: &str,
     rules: &[(Regex, String)],
 ) -> String {
+    match_wing(key, content, category, rules).unwrap_or_else(|| "general".to_string())
+}
+
+/// The wing of the first rule that matches, or `None` when the memory would
+/// fall back to `general`.
+pub fn match_wing(
+    key: &str,
+    content: &str,
+    category: &str,
+    rules: &[(Regex, String)],
+) -> Option<String> {
     let blob = format!("{} {} {}", key, content, category).to_lowercase();
-    for (pattern, wing) in rules {
-        if pattern.is_match(&blob) {
-            return wing.clone();
-        }
-    }
-    "general".to_string()
+    rules
+        .iter()
+        .find(|(pattern, _)| pattern.is_match(&blob))
+        .map(|(_, wing)| wing.clone())
 }
 
 /// Classify text into a hall (memory type).

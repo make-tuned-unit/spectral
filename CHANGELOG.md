@@ -7,6 +7,314 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Conversations
+
+- Added [conversation search](docs/CONVERSATION_SEARCH.md), which ranks a
+  message by its own words, its neighbors and its conversation. Use
+  `TurnPlan::with_conversations` for a turn with a receipt or
+  `Brain::recall_conversation` for a lookup. It needs no model. On two
+  held-out sets it found 8.3 and 6.5 points more evidence than Dialogue and
+  showed no measured difference from BM25 combined with embeddings.
+- Conversation search now counts a message for more when it was said by
+  whoever the question is about, or in the first person. Receipts say
+  `conversations-v2`, and `set_speaker_cue(false)` restores the first rule.
+  On two new held-out sets, 27 ConvoMem users and BEAM, it found 82.65% and
+  37.65% of the evidence, against 79.83% and 33.31% for the first rule. On
+  ConvoMem it beat all five embedding methods. On BEAM it tied with BM25 and
+  embeddings over the user's messages only. Callers with an embedding model
+  can pass it to `conversation_index_with`. With MiniLM it found 86.83% and
+  40.28%, ahead of every method on both sets within 40 messages and 6,000
+  bytes. At BEAM's other budgets it tied with the best embedding method.
+- `Brain::turn` now searches conversations when the request's policy is
+  `TurnPolicyVersion::ConversationsV2` or `ConversationsV1`, with no index
+  from the caller. The brain keeps one index for each audience, refreshes it
+  at each turn's `now`, and drops it on `forget` and `vacuum`. It delivers up
+  to 40 messages and 6,000 bytes. On all 1,439 LoCoMo and 661 REALTALK
+  questions it delivered the same messages as `with_conversations` with that
+  budget. The default policy is unchanged. On two BEIR collections saved as
+  notes it found 65.64% and 8.58% of the relevant documents within 6,000
+  bytes, against 67.44% and 7.52% for the default. Neither difference is
+  clear, and these were development splits. The default turn has no byte
+  limit, and its 40 notes, about 61,000 bytes, held 88.55% and 19.25%. On
+  the second collection, nDCG@10 fell from 0.2823 to 0.2118. See
+  `docs/internal/conversations-on-notes-result-2026-12-16.md`. The meaning
+  policies still need `with_conversations` and an index with a model.
+- Added `ConversationIndex::set_date_cue`, off by default and unproven. A
+  message saved on a day or in a month the question names counts for more.
+  Each match has a new `date` part. Receipts say `conversations-dates-v2`,
+  or the matching `-v1` and meaning labels, and plain turns accept
+  `ConversationsDatesV2` and `ConversationsDatesV1`. On LoCoMo's 182
+  questions that name a period it found 7.80 points more evidence within 40
+  messages and 6,000 bytes, with a weight chosen on those questions. A check
+  written beforehand did not confirm it: of 20 such questions on ConvoMem
+  and BEAM it changed one, which lost its evidence. Those sets date their
+  sessions by position, one day each, so they could barely test it. See
+  `docs/internal/conversation-dates-result-2026-12-17.md`.
+
+### Retrieval
+
+- Fixed `Brain::recall` returning too few results, or none, to a `Team`,
+  `Org` or `Public` audience when notes it may not see matched better. The
+  link and topic tiers filled their limit first and filtered afterwards.
+  Every tier now applies the audience in SQL before its limit, as word
+  search already did. `MemoryStore` gains `fingerprint_search_scoped` and
+  `wing_search_scoped`. `spectral_tact::retrieve_scoped` is new, and
+  `retrieve_memories_scoped`, `extractor::search` and
+  `Brain::tact_retrieve_with_k_scoped` now take the audience.
+- Topic search, which runs when a brain has topic rules or the caller names
+  a focus topic, now ranks the topic's notes by whole words with BM25, like
+  word search. It used to count substrings, so "art" matched "start", and it
+  returned notes that had been merged into a summary. Notes that match
+  nothing still follow in order of signal. With LoCoMo and REALTALK filed
+  under one topic, it found 10.1 and 12.9 points more of the evidence within
+  40 messages. The topic cache is gone. At 4,000 notes, a search after a
+  save now costs 33.7 million CPU instructions instead of 114.6 million,
+  about what a cached search used to cost.
+- `Brain::refresh_document_index` brings a document index up to date after
+  saves, edits and deletions. It reads and tokenizes only new and edited
+  memories, recognizing unchanged text by its stored hash and unchanged
+  times by their stored values. Every score equals a new index's, bit for
+  bit, which tests check after random sequences of changes. With 4,000 notes
+  a refresh after one save costs 28.3 million CPU instructions, and the next
+  turn 6.0 million. A turn given the stale index used to build a whole new
+  one, at 1,180 million. It now updates a copy of the stale one, at 223.9
+  million, and still reports that it did not reuse the index. The first
+  TF-IDF search after a refresh works out the cosine norms, which took 18
+  million more. A build costs about the same as before, 1,203 million
+  against 1,197 million. `DocumentIndex::update` does the same for documents
+  you supply, and `DocumentChanges` reports what changed. A failed update
+  leaves the index unsearchable, and the next update starts it again from
+  empty. `DocumentIndex` is now `Clone`.
+- Looking up names in the ontology is faster. Every lookup lowercased every
+  name again, searched them in order for an exact match, and measured the
+  edit distance from each word of the text to every name. A brain now keeps
+  its names lowercased with an exact-match map, and skips any name whose
+  length or letters show it cannot reach a score that would be kept or beat
+  the best so far. Results are unchanged, which a test checks against the
+  old code. A graph recall whose question names nobody cost 128.8 million
+  CPU instructions with 1,000 entities and now costs 1.6 million. With
+  5,000 it cost 690.1 million and now costs 6.3 million.
+- Fixed `Canonicalizer::with_fuzzy_threshold(0.0)` panicking when a word
+  resembled no name at all. Such a word now matches nothing.
+
+### Saving
+
+- `Brain::remember` now saves a note, its links, episode, session,
+  declarative density and signature in one transaction instead of four
+  (five with a session). A failure now leaves none of them rather than a
+  note without its density or signature. `SqliteStore::write_remembered` is
+  new.
+- Saving into a long session no longer slows down. Each save stored a
+  co-retrieval row for every earlier note in the session, so a save into a
+  session of 1,000 cost 368.8 million CPU instructions against 13.7 million
+  into one of 20. Session pairs are now worked out from `memory_sessions`
+  when `related_memories` or `recommend_by_lift` reads them, with the same
+  counts. The same save now costs 30.1 million. Reading is cheaper too: for
+  a note in that session, `recommend` costs 16.4 million instead of 4,226
+  million, and `related_memories` 5.1 million instead of 7.0. In a session
+  of 20, `related_memories` costs 0.42 million instead of 0.33. Opening a
+  brain written by an earlier version removes its stored session rows once.
+  If that brain's last rebuild was limited to some retrieval methods, its
+  stored rows held no session pairs, so the removal undercounts them: run
+  `rebuild_co_retrieval_index` once after upgrading.
+- Fixed episode counts when saves alternate between supplied episode IDs.
+  A supplied ID was joined only if it was the most recently ended episode;
+  otherwise its count went back to 1 and its preview was replaced. Joining
+  is now one SQL statement keyed by ID, so concurrent saves also all count.
+  `MemoryStore::join_episode` and `ingest::prepare_ingest`, which no longer
+  writes, are new.
+- A brain no longer stores constellation links for notes that neither the
+  caller nor a wing rule filed under a topic. Those notes fall back to
+  `general`, and their links were read only when a caller focused on
+  `general`. There, on LoCoMo and REALTALK filed this way, recall found 2.39
+  [+0.62, +4.09] and 1.87 [+0.60, +3.17] points more evidence within 40
+  messages without them. A default brain of 300 notes now holds no links
+  instead of 17,120, and its file is 0.56 MB instead of 4.83 MB. A save into
+  1,000 notes costs 13.5 million CPU instructions instead of 29.3 million.
+  `BrainConfig::fingerprints = Some(true)`, or the new
+  `BrainBuilder::fingerprints(true)`, keeps every link. Without it,
+  `Brain::fingerprint_neighbors` finds nothing for an unfiled note, and the
+  accuracy bench's `SPECTRAL_BFS_HOPS` lever expands over co-retrieval
+  alone. The ingest layer's `IngestConfig::fingerprint_unfiled` controls
+  this and defaults to `true` there.
+- Refreshing a conversation index after one new message costs 47.0 million
+  CPU instructions at 4,000 messages instead of 74.3 million, and 7.8 instead
+  of 11.9 at 500. It reads text only for rows whose stored hash it does not
+  hold, and works out a row's times again only when its time columns change.
+  A fresh index costs 4% more.
+
+### Deletion
+
+- Fixed `Brain::vacuum` returning `Ok` while forgotten text was still on
+  disk. This happened when another connection kept reading for more than
+  five seconds. It now finishes the databases it can and returns the new
+  `Error::VacuumBlocked` naming the rest. Repeat any erasure that ran beside
+  a long-lived reader.
+
+### Recognition across sessions
+
+- Fixed a case where current-session or future copies could change a
+  turn's recognition verdict, its confidence or which earlier uses it found.
+  [Replayed every LoCoMo observation](docs/RECOGNITION_CLOCK.md) against a
+  separate brain containing only earlier sessions.
+- Used the existing hash index to narrow episode lookup. Exact text and
+  all visible steps still determine the evidence, including unresolved runs.
+
+### Cited answers
+
+- Added `Brain::cited_context` to check numbered sources against the
+  delivery ledger and optionally resolve relative dates using each
+  statement's own observation time. Looking up a citation records no use.
+- Added a [paired LoCoMo replay](docs/CALENDAR_ANSWERS.md). One local reader
+  returned 42 exact answers with matching citations using hints, up from
+  13 with the same dated messages across 320 temporal questions.
+
+### Document routing and repeated turns
+
+- Added opt-in `DocumentRanking::for_query` and
+  `TurnPlan::with_routed_documents`. The [exploratory comparison](docs/ENGINE_LIFT.md)
+  covers all 2,029 queries in the original three BEIR collections.
+- Unchanged, fully covered document indexes can skip the corpus rescan.
+  History turns materialize only episodes containing the final observation.
+  The agent example now measures components separately with `--stages`.
+
+### Evidence and feedback in one agent turn
+
+- Added `TurnPlan::deliver_timed` to split one delivery into evidence,
+  recognition, receipt and ledger time. Reviewed turns now read one direct
+  hit and fetch the selected sources together. The
+  [lockstep comparison](docs/TURN_TIMING.md) also found that most slow
+  ledger writes coincide with SQLite checkpoints.
+- Added [`Brain::prepare_turn`](docs/AGENT_TURN.md) to combine recognition,
+  reviewed search, episode comparisons, prior outcomes, conversation and
+  graph evidence. One receipt names the delivered sources. `review_turn`
+  checks a relevance judgment against the stored delivery.
+  `with_reviewed_index` can reuse a caller's index after checking the
+  scope and all visible source revisions.
+- Fixed temporal turns recording a retrieval event before an agent
+  reported an outcome. The verification search in `forget` also avoids
+  logging a hash of deleted content. Standalone top-k search still records
+  its own event.
+- Scoped graph traversal now checks the seed, endpoints, edges and document
+  links at the requested time. Hidden bridges no longer expose neighbors.
+  Repeated assertions at the same visibility preserve the entity's origin.
+
+### Learning from explicit source reviews
+
+- Added `DocumentIndex::review` and `with_reviews` for local relevance
+  judgments tied to the reviewed source text. Inspect the original rank,
+  up to two supporting questions and any qualifying rejection.
+- Added `ReviewedDocuments::compare` to recover sources that fall off the
+  shortlist. The [BEIR follow-up](docs/REVIEWED_SOURCES.md) includes the
+  training protocol, replayable rankings and an offline explorer.
+
+### Source use by situation
+
+- Added [`turn_in_situation` and `situation_outcomes`](docs/SITUATION_OUTCOMES.md).
+  Inspect the current sources that earlier sessions used, rejected or
+  explicitly ignored for an exact sequence of observations. A session
+  reporting both use and rejection counts once and remains visible.
+- Added owner-controlled `unlink_situation`. Existing turns stay unlinked.
+  Editing a source breaks its links even if its old text is later restored.
+
+### Comparing repeated episodes
+
+- Added the read-only `Brain::episode_index` and a [working example](crates/spectral/examples/compare_episodes.rs).
+  Compare what followed a cue alone with what followed a repeated sequence.
+  A conflicting or incomplete episode can supply a precedent without voting.
+- Added [public event-log checks](docs/EPISODES.md) for sequence evidence,
+  coverage and exceptions. Unique sequence recognition, recall and feedback
+  keep their existing behavior.
+
+### Document retrieval and BEIR
+
+- Added `Brain::document_index` for repeated search over visible, currently
+  valid memories. It supports Passage, BM25 and TF-IDF rankings without
+  changing default recall.
+- Added a [BEIR evaluation](docs/BEIR.md) with saved rankings, an offline
+  explorer and a scoring check against NIST trec_eval.
+
+### Dialogue retrieval and public evidence
+
+- Added read-only `Brain::recall_dialogue`. It can include the visible turns
+  before and after a ranked hit within a turn count and byte budget.
+  Existing recall and feedback defaults are unchanged.
+- Added an [evidence replay](docs/EVIDENCE.md) and
+  [offline report](docs/assets/evidence.html) for LoCoMo and QMSum.
+  The replay checks exact source IDs, swapped observations and two BM25
+  controls. The report opens on cases where Dialogue lost evidence.
+
+### Ordered recognition and connections
+
+- `CentroidTracker` indexes routines by topic and updates the session
+  score only when its evidence or timing changes. The
+  [replay](crates/spectral-recognition/examples/centroid_latency.rs)
+  measures both rare topics and topics shared by half the catalog.
+- Connection lookups can now seek to the latest eligible uses of a
+  memory. The first writable open builds the time index. Older read-only
+  databases keep their existing schema. Feedback commits reuse prepared
+  statements and read the reported turn through its occurrence ID.
+  The [benchmark](crates/spectral-graph/examples/connection_latency.rs)
+  reports read, delivery and commit times alongside database size.
+- Added `Brain::recognize_situation`, `TurnResult.completion` and
+  `TurnResult.connections`. An agent can recover one missing historical
+  step and trace a shared memory to multiple observed cues. The
+  [situation example](crates/spectral/examples/situation.rs) exercises both.
+- Co-use lookups follow the memory and turn indexes even on databases
+  without SQLite planner statistics. Situation lookups skip feedback
+  from the supplied active session.
+- Added read-only `recognize_sequence` and ordered evidence on turns. Repeated
+  use of the same two visible content versions now appears in `used_together`.
+- Feedback now checks each used memory against the version delivered to the
+  agent. A delayed report cannot reinforce a replacement under the same key.
+- Scoped recognition reuses frequent matches across four visibility levels
+  within one cache budget. It preserves visible frequencies, ties and the
+  runner-up. A verified single write updates the affected positions. Other
+  changes rebuild eligibility. The `scoped_latency` example checks evidence
+  in both `--compare` and `--mixed` modes.
+- Writable opens index both ends of constellation links for edits and
+  deletion. A link with the same hall at both ends now needs only one hall
+  index entry. Hash lookups still check the wing. Metadata updates skip
+  full-text reindexing.
+- SQLite ingestion reads peer IDs, halls and timestamps from the recency
+  index, borrows prepared writes and finds the newest episode by index.
+  Added a paired `peer_lookup` benchmark and graph verification with
+  `scoped_latency --verify-links`.
+- `spectral-ingest` now builds without default features for applications
+  providing their own store. SQLite-backed replication and federation
+  remain enabled in the default configuration.
+- Writable opens remove three duplicate hash indexes from `recognition.db`.
+  The primary keys serve those searches. The indexes by memory ID remain.
+- Candidate identity now requires the winner's own evidence. Changed decisions,
+  values and role order can veto an identity claim. Edited content gets its
+  own observation time and episode. Method-filtered rebuilds omit session pairs.
+- The ambient path tracker requires a fresh match to start, renew or
+  transfer a lock. When equally supported paths would exceed the configured
+  limit, it drops the tied group. It also bounds temporary candidate storage.
+- Shared Spectrogram searches filter by visibility before ranking.
+  See the [implementation notes](docs/internal/recognition-implementation-2026-12-15.md)
+  for storage and Rust API changes.
+
+### Encounter history and feedback integrity
+
+- Added `Brain::encounter`, a read-only view of fingerprint evidence,
+  byte-identical copies and later visible memories in the selected episode.
+  It orders records at the precision of their stored timestamps.
+  Try `cargo run -p spectral --example encounter`.
+- Added `Brain::recognize_scoped`. Turn observations now use the same
+  visibility as recall. Existing brains need a [one-time repair](docs/operational-considerations.md#upgrading-an-existing-brain)
+  before using scoped fingerprints. Query-only turns and the original
+  `recognize` call remain available during the upgrade.
+- Replacing a memory now refreshes all its recognition features in a
+  sidecar transaction. Health checks detect stale revisions. Verification
+  looks for residual feature and retry rows even without an enrollment marker.
+- Activity ingestion indexes the redacted text and rejects key collisions
+  outside the private activity wing. Activity retention removes fingerprints.
+  The insert and update counts now exclude identical replays.
+- A feedback retry no longer adds another co-access event. Outcomes,
+  reinforcement and the event commit together. Conflicting replays, duplicate
+  keys and unknown occurrences return errors.
+
 ### Added (hardening pass)
 - `RecallOptions` and `RecallProfile` plus `Brain::recall_with`, a canonical
   integrated recall entry point that requires an explicit visibility boundary.

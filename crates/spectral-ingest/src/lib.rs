@@ -7,9 +7,13 @@
 
 pub mod activity;
 pub mod classifier;
+#[cfg(feature = "sqlite")]
+pub mod document;
+#[cfg(feature = "sqlite")]
 pub mod federation_sync;
 pub mod fingerprint;
 pub mod ingest;
+#[cfg(feature = "sqlite")]
 pub mod replicated_set;
 pub mod signal;
 pub mod signal_scorer;
@@ -207,6 +211,24 @@ pub struct ForgetReceipt {
 
 // ── Fingerprint ─────────────────────────────────────────────────────
 
+/// The only fields needed to generate an edge to an existing memory.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FingerprintPeer {
+    pub id: String,
+    pub hall: Option<String>,
+    pub created_at: Option<String>,
+}
+
+impl From<Memory> for FingerprintPeer {
+    fn from(memory: Memory) -> Self {
+        Self {
+            id: memory.id,
+            hall: memory.hall,
+            created_at: memory.created_at,
+        }
+    }
+}
+
 /// A constellation fingerprint linking two memories.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Fingerprint {
@@ -283,6 +305,42 @@ pub struct Episode {
     pub wing: String,
     /// First ~200 chars of the highest-signal memory in the episode.
     pub summary_preview: Option<String>,
+}
+
+/// One save's place in an episode. Joining creates the episode, or counts
+/// one more memory in it, ends it at `at` and may replace its preview.
+#[derive(Debug, Clone, PartialEq)]
+pub struct EpisodeJoin {
+    pub id: String,
+    /// The wing of a new episode. An existing episode keeps its own.
+    pub wing: String,
+    pub at: String,
+    /// The preview of a new episode, and the candidate for an existing one.
+    pub preview: String,
+    pub signal_score: f64,
+}
+
+impl EpisodeJoin {
+    /// Apply this join to the episode's current record, if it has one.
+    pub fn applied_to(&self, existing: Option<Episode>) -> Episode {
+        let Some(mut episode) = existing else {
+            return Episode {
+                id: self.id.clone(),
+                started_at: self.at.clone(),
+                ended_at: self.at.clone(),
+                memory_count: 1,
+                wing: self.wing.clone(),
+                summary_preview: Some(self.preview.clone()),
+            };
+        };
+        episode.memory_count += 1;
+        episode.ended_at = self.at.clone();
+        let replace = |previous: &String| previous.len() < 10 || self.signal_score > 0.8;
+        if self.signal_score > 0.5 && episode.summary_preview.as_ref().is_some_and(replace) {
+            episode.summary_preview = Some(self.preview.clone());
+        }
+        episode
+    }
 }
 
 // ── Annotation ─────────────────────────────────────────────────────
@@ -429,6 +487,16 @@ pub trait MemoryStore: Send + Sync {
         fingerprints: &[Fingerprint],
     ) -> Pin<Box<dyn Future<Output = anyhow::Result<WriteOutcome>> + Send + '_>>;
 
+    /// Write while the ingest pipeline still owns both inputs. Backends
+    /// can borrow them until completion instead of copying every edge.
+    fn write_borrowed<'a>(
+        &'a self,
+        memory: &'a Memory,
+        fingerprints: &'a [Fingerprint],
+    ) -> Pin<Box<dyn Future<Output = anyhow::Result<WriteOutcome>> + Send + 'a>> {
+        self.write(memory, fingerprints)
+    }
+
     /// Write a batch of memories, amortizing the per-write commit where the
     /// backend supports it (register row R7: per-event commit measured at 21%
     /// of ingest cost).
@@ -460,6 +528,24 @@ pub trait MemoryStore: Send + Sync {
         wing: &str,
         min_signal: f64,
     ) -> Pin<Box<dyn Future<Output = anyhow::Result<Vec<Memory>>> + Send + '_>>;
+
+    /// Project just the peer metadata required for link generation.
+    /// Preserve the backend's own capped and uncapped ordering policies.
+    fn fingerprint_peers(
+        &self,
+        wing: &str,
+        min_signal: f64,
+        limit: Option<usize>,
+    ) -> Pin<Box<dyn Future<Output = anyhow::Result<Vec<FingerprintPeer>>> + Send + '_>> {
+        let wing = wing.to_owned();
+        Box::pin(async move {
+            let memories = match limit {
+                Some(n) => self.list_wing_memories_capped(&wing, min_signal, n).await?,
+                None => self.list_wing_memories(&wing, min_signal).await?,
+            };
+            Ok(memories.into_iter().map(FingerprintPeer::from).collect())
+        })
+    }
 
     /// List all memories with signal_score >= threshold, ordered by signal_score DESC.
     fn list_memories_by_signal(
@@ -519,24 +605,52 @@ pub trait MemoryStore: Send + Sync {
         Box::pin(async { Ok(false) })
     }
 
-    /// Search by fingerprint hashes within a wing.
+    /// Search by fingerprint hashes within a wing, with no visibility boundary.
     fn fingerprint_search(
         &self,
         wing: &str,
         hall: &str,
         hashes: &[String],
         max_results: usize,
+    ) -> Pin<Box<dyn Future<Output = anyhow::Result<Vec<MemoryHit>>> + Send + '_>> {
+        let everyone = spectral_core::visibility::Visibility::Private;
+        self.fingerprint_search_scoped(wing, hall, hashes, max_results, everyone)
+    }
+
+    /// Fingerprint search restricted to labels admissible in `visibility`,
+    /// applied before the limit as in [`fts_search_scoped`](Self::fts_search_scoped).
+    fn fingerprint_search_scoped(
+        &self,
+        wing: &str,
+        hall: &str,
+        hashes: &[String],
+        max_results: usize,
+        visibility: spectral_core::visibility::Visibility,
     ) -> Pin<Box<dyn Future<Output = anyhow::Result<Vec<MemoryHit>>> + Send + '_>>;
 
-    /// Retrieve high-signal memories for a wing with query-term boosting.
+    /// Search one wing by words, with no visibility boundary.
     fn wing_search(
         &self,
         wing: &str,
-        query_terms: &[String],
+        query_words: &[String],
         max_results: usize,
+    ) -> Pin<Box<dyn Future<Output = anyhow::Result<Vec<MemoryHit>>> + Send + '_>> {
+        let everyone = spectral_core::visibility::Visibility::Private;
+        self.wing_search_scoped(wing, query_words, max_results, everyone)
+    }
+
+    /// Rank one wing's memories by their words, exactly as
+    /// [`fts_search_scoped`](Self::fts_search_scoped) ranks the whole store.
+    /// If fewer than `max_results` match, its remaining memories follow in
+    /// order of signal. Consolidated sources never appear.
+    fn wing_search_scoped(
+        &self,
+        wing: &str,
+        query_words: &[String],
+        max_results: usize,
+        visibility: spectral_core::visibility::Visibility,
     ) -> Pin<Box<dyn Future<Output = anyhow::Result<Vec<MemoryHit>>> + Send + '_>>;
 
-    /// Full-text search fallback.
     /// Full-text search with **no** visibility boundary (equivalently a
     /// `Private` context, which admits every label).
     fn fts_search(
@@ -619,8 +733,8 @@ pub trait MemoryStore: Send + Sync {
 
     /// Reinforce many keys in a single transaction (batched auto-reinforce).
     /// Applies the same `MIN(signal_score + strength, 1.0)` nudge as
-    /// [`reinforce_memory`](Self::reinforce_memory) to every key and
-    /// invalidates the affected wing caches. Returns the number of rows updated.
+    /// [`reinforce_memory`](Self::reinforce_memory) to every key. Returns the
+    /// number of rows updated.
     /// Default loops `reinforce_memory`; stores override for one round-trip.
     fn reinforce_batch<'a>(
         &'a self,
@@ -676,15 +790,9 @@ pub trait MemoryStore: Send + Sync {
 
     // ── Activity / retention ──
 
-    /// List memories in a wing created after `since` (ISO-8601), ordered by
-    /// created_at DESC, up to `limit`.
-    /// Like [`list_wing_memories`](Self::list_wing_memories) but returns at
-    /// most `limit` peers, highest-signal first with a deterministic tiebreak.
-    ///
-    /// Used to bound constellation fingerprint fan-out, which is otherwise
-    /// O(wing size) per write. The provided implementation is correct but
-    /// still reads the full wing; backends should override it with a pushed-
-    /// down LIMIT.
+    /// Return at most `limit` eligible peers. SQLite walks the newest
+    /// rows first, breaking ties by descending ID. The default implementation
+    /// truncates the backend's uncapped list in its native order.
     fn list_wing_memories_capped(
         &self,
         wing: &str,
@@ -699,6 +807,7 @@ pub trait MemoryStore: Send + Sync {
         })
     }
 
+    /// List memories in a wing created after `since` (ISO-8601), newest first.
     fn list_wing_memories_since(
         &self,
         wing: &str,
@@ -754,6 +863,20 @@ pub trait MemoryStore: Send + Sync {
         &self,
         episode: &Episode,
     ) -> Pin<Box<dyn Future<Output = anyhow::Result<()>> + Send + '_>>;
+
+    /// Add one save to the episode with this ID, whatever its wing, creating
+    /// it if needed. Stores should do this atomically. The default reads and
+    /// rewrites the record.
+    fn join_episode<'a>(
+        &'a self,
+        join: &'a EpisodeJoin,
+    ) -> Pin<Box<dyn Future<Output = anyhow::Result<()>> + Send + 'a>> {
+        Box::pin(async move {
+            let episodes = self.list_episodes(None, usize::MAX).await?;
+            let existing = episodes.into_iter().find(|e| e.id == join.id);
+            self.write_episode(&join.applied_to(existing)).await
+        })
+    }
 
     /// Find the most recent episode in a wing that ended within the given
     /// time window (ISO-8601 cutoff).
@@ -833,8 +956,8 @@ pub trait MemoryStore: Send + Sync {
         delivery: &TurnDelivery,
     ) -> Pin<Box<dyn Future<Output = anyhow::Result<()>> + Send + '_>>;
 
-    /// Commit outcomes for a recorded turn AND reinforce the `Used` members,
-    /// in ONE transaction.
+    /// Commit outcomes, reinforce used members and log their retrieval
+    /// event in one transaction. Conflicting replays are rejected.
     ///
     /// Atomicity is the point: a partial commit that reinforced without
     /// recording, or recorded without reinforcing, would make the ledger
@@ -1208,8 +1331,11 @@ pub struct TurnDelivery {
     pub session_id: Option<String>,
     pub policy: String,
     pub delivered_at: String,
-    /// (rank, memory_id, memory_key) in delivered order.
-    pub members: Vec<(usize, String, String)>,
+    /// Scope of the delivery itself. A private use of two public facts
+    /// must not disclose their association to a public reader.
+    pub visibility: spectral_core::visibility::Visibility,
+    /// (rank, memory_id, memory_key, content hash) in delivered order.
+    pub members: Vec<(usize, String, String, String)>,
 }
 
 /// Aggregated outcome evidence for one memory, across every turn that

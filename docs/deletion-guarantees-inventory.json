@@ -16,7 +16,10 @@
       "d3d_associative_paths_from_neighbors_exclude_forgotten"
     ],
     "D4": [
-      "d4_physical_bytes_absent_after_forget_and_vacuum"
+      "d4_physical_bytes_absent_after_forget_and_vacuum",
+      "d4_vacuum_reports_a_reader_on_memory",
+      "d4_vacuum_reports_a_reader_on_recognition",
+      "d4_vacuum_reports_a_reader_on_graph"
     ],
     "D5": [
       "d5_federation_tombstone_blocks_resurrection_across_sync_rounds",

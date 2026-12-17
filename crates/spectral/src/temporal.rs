@@ -1,32 +1,9 @@
 //! Deterministic resolution of relative date expressions against an anchor.
 //!
-//! # Why this is in the library
-//!
-//! Conversational memory is full of relative time — "yesterday", "last month",
-//! "the Friday before" — and the absolute date is knowable, because every
-//! memory carries `created_at`. Nothing resolved it. The benchmark harness
-//! computes offsets *between* two dates (session vs question) for display; no
-//! component ever resolved a phrase *inside* content into a date.
-//!
-//! Measured consequence on the LoCoMo held-out runs: a cluster of failures
-//! where all required evidence was retrieved and the actor still did the
-//! arithmetic wrong —
-//!
-//! * context says on 2023-07-03 that a crash happened "yesterday"; the actor
-//!   answered July 3 instead of July 2
-//! * "the Friday before Sunday 2022-01-23" was answered as Jan 14, not Jan 21
-//! * a project "wrapped up last month" said on June 6 was answered as June
-//!
-//! # What this is and is NOT
-//!
-//! A **deterministic primitive**: precompiled regexes plus calendar
-//! arithmetic. No LLM, no inference, no I/O. Same text and anchor, same result.
-//!
-//! It is **not** wired into recall or context assembly, and no accuracy claim
-//! is attached. Retrieval-side improvements have failed to convert to accuracy
-//! three times here (ACR, K=60→80, cascade-`k`), so this ships on *resolution
-//! correctness*, which is directly testable, and any end-to-end use must be
-//! measured separately.
+//! [Brain::cited_context](crate::Brain::cited_context) can add calendar
+//! readings to a numbered source. The date must come from that version of
+//! the statement. An import date or a question timestamp can be misleading.
+//! Calendar readings never change retrieval order, feedback or the source.
 //!
 //! # Coverage is partial, and deliberately so
 //!
@@ -42,9 +19,8 @@
 //! "last Tuesday" on a Sunday can mean 5 days back or 12. Such cases resolve
 //! to the nearest prior occurrence and are flagged [`Certainty::Ambiguous`].
 //! Month and year offsets are also `Ambiguous`: they name a *period*, and the
-//! day-of-month is carried from the anchor by convention — worse, it may be
-//! clamped ("3 months ago" from 31 March lands on 31 December only because
-//! February has no 31st).
+//! day of the month is carried from the anchor by convention. It may be
+//! clamped. One month before 31 March 2024 lands on 29 February 2024.
 //!
 //! # Longest match wins
 //!
@@ -55,7 +31,7 @@
 
 use std::sync::OnceLock;
 
-use chrono::{Datelike, Duration, NaiveDate, Weekday};
+use chrono::{Datelike, Duration, Months, NaiveDate, Weekday};
 use regex::Regex;
 
 /// How confident the resolution is.
@@ -87,7 +63,7 @@ fn re(slot: &'static OnceLock<Regex>, pattern: &str) -> &'static Regex {
     slot.get_or_init(|| Regex::new(pattern).expect("static pattern must compile"))
 }
 
-fn weekday_from(name: &str) -> Option<Weekday> {
+pub(crate) fn weekday_from(name: &str) -> Option<Weekday> {
     Some(match name {
         "monday" | "mon" => Weekday::Mon,
         "tuesday" | "tue" | "tues" => Weekday::Tue,
@@ -103,34 +79,24 @@ fn weekday_from(name: &str) -> Option<Weekday> {
 const WEEKDAY_ALT: &str = "monday|mon|tuesday|tues|tue|wednesday|wed|thursday|thurs|thu|friday|fri|saturday|sat|sunday|sun";
 
 /// Most recent occurrence of `wd` strictly before `anchor`.
-fn previous_weekday(anchor: NaiveDate, wd: Weekday) -> NaiveDate {
-    let mut d = anchor - Duration::days(1);
-    while d.weekday() != wd {
-        d -= Duration::days(1);
-    }
-    d
+fn previous_weekday(anchor: NaiveDate, wd: Weekday) -> Option<NaiveDate> {
+    let delta = (anchor.weekday().num_days_from_monday() + 6 - wd.num_days_from_monday()) % 7 + 1;
+    anchor.checked_sub_signed(Duration::days(delta.into()))
 }
 
 /// First occurrence of `wd` strictly after `anchor`.
-fn next_weekday(anchor: NaiveDate, wd: Weekday) -> NaiveDate {
-    let mut d = anchor + Duration::days(1);
-    while d.weekday() != wd {
-        d += Duration::days(1);
-    }
-    d
+fn next_weekday(anchor: NaiveDate, wd: Weekday) -> Option<NaiveDate> {
+    let delta = (wd.num_days_from_monday() + 6 - anchor.weekday().num_days_from_monday()) % 7 + 1;
+    anchor.checked_add_signed(Duration::days(delta.into()))
 }
 
-/// Shift `anchor` by `months` calendar months, clamping the day of month.
-fn shift_months(anchor: NaiveDate, months: i32) -> NaiveDate {
-    let total = anchor.year() * 12 + (anchor.month0() as i32) + months;
-    let (y, m0) = (total.div_euclid(12), total.rem_euclid(12));
-    let m = (m0 + 1) as u32;
-    let mut day = anchor.day();
-    loop {
-        if let Some(d) = NaiveDate::from_ymd_opt(y, m, day) {
-            return d;
-        }
-        day -= 1;
+/// Calendar months clamp to the last day of the target month.
+fn shift_months(anchor: NaiveDate, months: i32) -> Option<NaiveDate> {
+    let magnitude = Months::new(months.unsigned_abs());
+    if months < 0 {
+        anchor.checked_sub_months(magnitude)
+    } else {
+        anchor.checked_add_months(magnitude)
     }
 }
 
@@ -138,12 +104,13 @@ struct Hit {
     start: usize,
     end: usize,
     phrase: String,
-    resolved: NaiveDate,
+    resolved: Option<NaiveDate>,
     certainty: Certainty,
 }
 
-/// Resolve every modelled relative date expression in `text` against `anchor`
-/// (normally the memory's own `created_at` date).
+/// Resolve every modelled relative date expression in `text` against
+/// `anchor`, the day the statement was made. A revised memory may have
+/// an earlier creation date.
 ///
 /// Results are returned **in order of appearance**, with overlapping matches
 /// resolved longest-first. Unmodelled phrasing yields nothing.
@@ -151,7 +118,7 @@ pub fn resolve_relative_dates(text: &str, anchor: NaiveDate) -> Vec<ResolvedDate
     let t = text.to_lowercase();
     let mut hits: Vec<Hit> = Vec::new();
 
-    let mut add = |m: regex::Match<'_>, resolved: NaiveDate, certainty: Certainty| {
+    let mut add = |m: regex::Match<'_>, resolved: Option<NaiveDate>, certainty: Certainty| {
         hits.push(Hit {
             start: m.start(),
             end: m.end(),
@@ -164,34 +131,54 @@ pub fn resolve_relative_dates(text: &str, anchor: NaiveDate) -> Vec<ResolvedDate
     // ── multi-word day phrases (must out-rank the bare day words) ──
     static R_DBY: OnceLock<Regex> = OnceLock::new();
     for m in re(&R_DBY, r"\b(?:the\s+)?day\s+before\s+yesterday\b").find_iter(&t) {
-        add(m, anchor - Duration::days(2), Certainty::Exact);
+        add(
+            m,
+            anchor.checked_sub_signed(Duration::days(2)),
+            Certainty::Exact,
+        );
     }
     static R_DAT: OnceLock<Regex> = OnceLock::new();
     for m in re(&R_DAT, r"\b(?:the\s+)?day\s+after\s+tomorrow\b").find_iter(&t) {
-        add(m, anchor + Duration::days(2), Certainty::Exact);
+        add(
+            m,
+            anchor.checked_add_signed(Duration::days(2)),
+            Certainty::Exact,
+        );
     }
 
     // ── day words ──────────────────────────────────────────────────
     static R_YEST: OnceLock<Regex> = OnceLock::new();
     for m in re(&R_YEST, r"\byesterday\b").find_iter(&t) {
-        add(m, anchor - Duration::days(1), Certainty::Exact);
+        add(
+            m,
+            anchor.checked_sub_signed(Duration::days(1)),
+            Certainty::Exact,
+        );
     }
     static R_TODAY: OnceLock<Regex> = OnceLock::new();
     for m in re(&R_TODAY, r"\btoday\b").find_iter(&t) {
-        add(m, anchor, Certainty::Exact);
+        add(m, Some(anchor), Certainty::Exact);
     }
     static R_TMRW: OnceLock<Regex> = OnceLock::new();
     for m in re(&R_TMRW, r"\btomorrow\b").find_iter(&t) {
-        add(m, anchor + Duration::days(1), Certainty::Exact);
+        add(
+            m,
+            anchor.checked_add_signed(Duration::days(1)),
+            Certainty::Exact,
+        );
     }
     // "last night" is the previous calendar day; "tonight"/"this evening" today.
     static R_LNIGHT: OnceLock<Regex> = OnceLock::new();
     for m in re(&R_LNIGHT, r"\blast\s+night\b").find_iter(&t) {
-        add(m, anchor - Duration::days(1), Certainty::Exact);
+        add(
+            m,
+            anchor.checked_sub_signed(Duration::days(1)),
+            Certainty::Exact,
+        );
     }
     static R_TONIGHT: OnceLock<Regex> = OnceLock::new();
     for m in re(&R_TONIGHT, r"\b(?:tonight|this\s+evening)\b").find_iter(&t) {
-        add(m, anchor, Certainty::Exact);
+        add(m, Some(anchor), Certainty::Exact);
     }
 
     // ── "N days/weeks/months/years ago" ────────────────────────────
@@ -219,8 +206,14 @@ pub fn resolve_relative_dates(text: &str, anchor: NaiveDate) -> Vec<ResolvedDate
             },
         };
         let (resolved, certainty) = match &c[2] {
-            "day" => (anchor - Duration::days(n), Certainty::Exact),
-            "week" => (anchor - Duration::weeks(n), Certainty::Exact),
+            "day" => (
+                anchor.checked_sub_signed(Duration::days(n)),
+                Certainty::Exact,
+            ),
+            "week" => (
+                anchor.checked_sub_signed(Duration::weeks(n)),
+                Certainty::Exact,
+            ),
             // Month/year offsets name a period and may clamp the day-of-month,
             // so the exact day is a convention, not a fact.
             "month" => (shift_months(anchor, -(n as i32)), Certainty::Ambiguous),
@@ -289,15 +282,15 @@ pub fn resolve_relative_dates(text: &str, anchor: NaiveDate) -> Vec<ResolvedDate
     let period = re(&R_PERIOD, r"\b(last|next|this)\s+(week|month|year)\b");
     for c in period.captures_iter(&t) {
         let resolved = match (&c[1], &c[2]) {
-            ("last", "week") => anchor - Duration::days(7),
-            ("next", "week") => anchor + Duration::days(7),
-            ("this", "week") => anchor,
+            ("last", "week") => anchor.checked_sub_signed(Duration::days(7)),
+            ("next", "week") => anchor.checked_add_signed(Duration::days(7)),
+            ("this", "week") => Some(anchor),
             ("last", "month") => shift_months(anchor, -1),
             ("next", "month") => shift_months(anchor, 1),
-            ("this", "month") => anchor,
+            ("this", "month") => Some(anchor),
             ("last", "year") => shift_months(anchor, -12),
             ("next", "year") => shift_months(anchor, 12),
-            _ => anchor,
+            _ => Some(anchor),
         };
         // Every one of these names a period, not a day.
         add(c.get(0).unwrap(), resolved, Certainty::Ambiguous);
@@ -316,10 +309,14 @@ pub fn resolve_relative_dates(text: &str, anchor: NaiveDate) -> Vec<ResolvedDate
             continue; // overlapped by an earlier, longer match
         }
         covered_to = h.end;
+        // An unrepresentable long phrase still masks shorter matches
+        // inside it. Do not turn an impossible "day before yesterday"
+        // into an otherwise valid reading of "yesterday".
+        let Some(resolved) = h.resolved else { continue };
         out.push(ResolvedDate {
             phrase: h.phrase,
             offset: h.start,
-            resolved: h.resolved,
+            resolved,
             certainty: h.certainty,
         });
     }
@@ -329,6 +326,16 @@ pub fn resolve_relative_dates(text: &str, anchor: NaiveDate) -> Vec<ResolvedDate
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn calendar_limits_omit_impossible_claims_and_their_substrings() {
+        assert!(resolve_relative_dates("last Friday and 999 years ago", NaiveDate::MIN).is_empty());
+        assert!(resolve_relative_dates("next month or tomorrow", NaiveDate::MAX).is_empty());
+        let almost_min = NaiveDate::MIN.succ_opt().unwrap();
+        let found = resolve_relative_dates("day before yesterday, today", almost_min);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].resolved, almost_min);
+    }
 
     fn d(y: i32, m: u32, day: u32) -> NaiveDate {
         NaiveDate::from_ymd_opt(y, m, day).unwrap()

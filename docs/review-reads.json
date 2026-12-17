@@ -1,0 +1,137 @@
+{
+  "sha256": "b336aaa1fb6bd253d2ff98e0a048cef7b61927c1297a0a840e776404025ef667",
+  "tables": {
+    "nfcorpus": {
+      "after": {
+        "build_ms": 9.4938,
+        "deliveries": 646,
+        "faster": 320,
+        "members": 7074,
+        "reused": 320,
+        "times": {
+          "fresh": {
+            "median_ms": 13.0232,
+            "p95_ms": 17.651
+          },
+          "prepared": {
+            "median_ms": 2.01,
+            "p95_ms": 3.7359
+          }
+        },
+        "total_ms": {
+          "fresh": 4303.8208,
+          "prepared_with_build": 682.7541
+        }
+      },
+      "before": {
+        "build_ms": 11.6542,
+        "deliveries": 646,
+        "faster": 265,
+        "members": 7074,
+        "reused": 254,
+        "times": {
+          "fresh": {
+            "median_ms": 12.6843,
+            "p95_ms": 21.3512
+          },
+          "prepared": {
+            "median_ms": 2.5017,
+            "p95_ms": 18.2765
+          }
+        },
+        "total_ms": {
+          "fresh": 4387.1367,
+          "prepared_with_build": 1717.0194
+        }
+      },
+      "eligible": 320,
+      "faster_on_eligible": 239,
+      "formerly_retried": {
+        "keys": 212,
+        "max": 14,
+        "queries": 66,
+        "times": {
+          "after": {
+            "median_ms": 2.3841,
+            "p95_ms": 3.7385
+          },
+          "before": {
+            "median_ms": 15.233,
+            "p95_ms": 22.2608
+          }
+        }
+      },
+      "promoted": {
+        "keys": 1737,
+        "max": 40,
+        "queries": 208
+      }
+    },
+    "scifact": {
+      "after": {
+        "build_ms": 8.7154,
+        "deliveries": 600,
+        "faster": 299,
+        "members": 6600,
+        "reused": 296,
+        "times": {
+          "fresh": {
+            "median_ms": 9.9665,
+            "p95_ms": 15.1279
+          },
+          "prepared": {
+            "median_ms": 2.0727,
+            "p95_ms": 4.1757
+          }
+        },
+        "total_ms": {
+          "fresh": 3204.8486,
+          "prepared_with_build": 679.8244
+        }
+      },
+      "before": {
+        "build_ms": 9.9281,
+        "deliveries": 600,
+        "faster": 293,
+        "members": 6600,
+        "reused": 293,
+        "times": {
+          "fresh": {
+            "median_ms": 13.0876,
+            "p95_ms": 21.1717
+          },
+          "prepared": {
+            "median_ms": 3.2015,
+            "p95_ms": 6.7502
+          }
+        },
+        "total_ms": {
+          "fresh": 4115.538,
+          "prepared_with_build": 1119.5116
+        }
+      },
+      "eligible": 296,
+      "faster_on_eligible": 263,
+      "formerly_retried": {
+        "keys": 3,
+        "max": 1,
+        "queries": 3,
+        "times": {
+          "after": {
+            "median_ms": 2.3455,
+            "p95_ms": 5.2638
+          },
+          "before": {
+            "median_ms": 19.7952,
+            "p95_ms": 22.3993
+          }
+        }
+      },
+      "promoted": {
+        "keys": 18,
+        "max": 2,
+        "queries": 17
+      }
+    }
+  }
+}

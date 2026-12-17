@@ -1,0 +1,764 @@
+{
+  "draws": 10000,
+  "sha256": "96971e89b96b84a680ebf9820703f46c6c0aafde66c48d9458ce287620874095",
+  "tables": {
+    "nfcorpus": {
+      "changed_texts": [],
+      "members": 3003456,
+      "passes": {
+        "after": {
+          "deliveries": 7752,
+          "ledger_by_checkpoint": {
+            "false": {
+              "deliveries": 6837,
+              "max": 271.1702,
+              "median": 2.2692,
+              "p95": 10.745,
+              "p99": 26.3934
+            },
+            "true": {
+              "deliveries": 915,
+              "max": 3135.7156,
+              "median": 17.8543,
+              "p95": 62.642,
+              "p99": 183.8418
+            }
+          },
+          "ledger_total_ms": 53500.469,
+          "ms": {
+            "elapsed": {
+              "max": 3142.521,
+              "median": 7.1323,
+              "p95": 38.6391,
+              "p99": 87.3578
+            },
+            "evidence": {
+              "max": 195.4026,
+              "median": 3.4751,
+              "p95": 16.7432,
+              "p99": 40.3293
+            },
+            "ledger": {
+              "max": 3135.7156,
+              "median": 2.5371,
+              "p95": 24.0297,
+              "p99": 54.4411
+            },
+            "outside": {
+              "max": 3.67,
+              "median": 0.0054,
+              "p95": 0.0159,
+              "p99": 0.049
+            },
+            "receipt": {
+              "max": 18.2385,
+              "median": 0.1806,
+              "p95": 0.4459,
+              "p99": 0.8455
+            },
+            "recognition": {
+              "max": 0.1706,
+              "median": 0.0003,
+              "p95": 0.0006,
+              "p99": 0.001
+            }
+          },
+          "slow_ledger": 90,
+          "slow_with_checkpoint": 69,
+          "slowest_five_percent": {
+            "evidence": 157,
+            "ledger": 231
+          }
+        },
+        "before": {
+          "deliveries": 7752,
+          "ledger_by_checkpoint": {
+            "false": {
+              "deliveries": 6836,
+              "max": 373.6418,
+              "median": 2.2467,
+              "p95": 10.6028,
+              "p99": 24.7836
+            },
+            "true": {
+              "deliveries": 916,
+              "max": 1523.6971,
+              "median": 18.2843,
+              "p95": 72.5722,
+              "p99": 196.2871
+            }
+          },
+          "ledger_total_ms": 51999.0327,
+          "ms": {
+            "elapsed": {
+              "max": 1526.2989,
+              "median": 7.7372,
+              "p95": 41.1083,
+              "p99": 89.64
+            },
+            "evidence": {
+              "max": 221.0143,
+              "median": 4.1191,
+              "p95": 18.2526,
+              "p99": 48.0083
+            },
+            "ledger": {
+              "max": 1523.6971,
+              "median": 2.5137,
+              "p95": 23.8834,
+              "p99": 56.7561
+            },
+            "outside": {
+              "max": 2.5543,
+              "median": 0.0059,
+              "p95": 0.015,
+              "p99": 0.0457
+            },
+            "receipt": {
+              "max": 24.7333,
+              "median": 0.1858,
+              "p95": 0.4453,
+              "p99": 0.8913
+            },
+            "recognition": {
+              "max": 0.1227,
+              "median": 0.0004,
+              "p95": 0.0007,
+              "p99": 0.0013
+            }
+          },
+          "slow_ledger": 105,
+          "slow_with_checkpoint": 80,
+          "slowest_five_percent": {
+            "evidence": 177,
+            "ledger": 210,
+            "receipt": 1
+          }
+        },
+        "noauto": {
+          "deliveries": 7752,
+          "ledger_by_checkpoint": {
+            "false": {
+              "deliveries": 7752,
+              "max": 2391.9229,
+              "median": 2.6839,
+              "p95": 16.0243,
+              "p99": 36.395
+            },
+            "true": {
+              "deliveries": 0
+            }
+          },
+          "ledger_total_ms": 44667.3496,
+          "ms": {
+            "elapsed": {
+              "max": 2476.3627,
+              "median": 7.6136,
+              "p95": 32.3816,
+              "p99": 71.972
+            },
+            "evidence": {
+              "max": 203.4073,
+              "median": 4.0563,
+              "p95": 18.3904,
+              "p99": 44.6934
+            },
+            "ledger": {
+              "max": 2391.9229,
+              "median": 2.6839,
+              "p95": 16.0243,
+              "p99": 36.395
+            },
+            "outside": {
+              "max": 5.4504,
+              "median": 0.0054,
+              "p95": 0.015,
+              "p99": 0.0372
+            },
+            "receipt": {
+              "max": 15.1844,
+              "median": 0.1933,
+              "p95": 0.4477,
+              "p99": 0.8793
+            },
+            "recognition": {
+              "max": 0.1557,
+              "median": 0.0003,
+              "p95": 0.0006,
+              "p99": 0.001
+            }
+          },
+          "slow_ledger": 43,
+          "slow_with_checkpoint": 0,
+          "slowest_five_percent": {
+            "evidence": 270,
+            "ledger": 118
+          }
+        },
+        "worker": {
+          "deliveries": 7752,
+          "ledger_by_checkpoint": {
+            "false": {
+              "deliveries": 6511,
+              "max": 279.7109,
+              "median": 2.3525,
+              "p95": 11.2142,
+              "p99": 30.8627
+            },
+            "true": {
+              "deliveries": 1241,
+              "max": 1716.7424,
+              "median": 8.1747,
+              "p95": 40.8616,
+              "p99": 150.1743
+            }
+          },
+          "ledger_total_ms": 46977.3777,
+          "ms": {
+            "elapsed": {
+              "max": 1725.0833,
+              "median": 7.1297,
+              "p95": 35.1789,
+              "p99": 84.3978
+            },
+            "evidence": {
+              "max": 221.6545,
+              "median": 3.5291,
+              "p95": 16.5237,
+              "p99": 42.9371
+            },
+            "ledger": {
+              "max": 1716.7424,
+              "median": 2.6507,
+              "p95": 18.0745,
+              "p99": 52.7101
+            },
+            "outside": {
+              "max": 3.399,
+              "median": 0.0058,
+              "p95": 0.0161,
+              "p99": 0.0462
+            },
+            "receipt": {
+              "max": 38.8207,
+              "median": 0.1837,
+              "p95": 0.4601,
+              "p99": 0.8841
+            },
+            "recognition": {
+              "max": 0.1671,
+              "median": 0.0003,
+              "p95": 0.0006,
+              "p99": 0.001
+            }
+          },
+          "slow_ledger": 83,
+          "slow_with_checkpoint": 48,
+          "slowest_five_percent": {
+            "evidence": 193,
+            "ledger": 194,
+            "receipt": 1
+          }
+        }
+      },
+      "questions": 323,
+      "rounds": 4,
+      "saved_ms": {
+        "noauto_evidence": {
+          "delta": -0.7508207,
+          "groups": 317,
+          "losses": 244,
+          "median": -0.6721,
+          "paired_95pct": [
+            -0.9096568,
+            -0.5998418
+          ],
+          "questions": 323,
+          "ties": 0,
+          "wins": 79
+        },
+        "noauto_ledger": {
+          "delta": 1.1394633,
+          "groups": 317,
+          "losses": 98,
+          "median": 1.0266,
+          "paired_95pct": [
+            -0.0957578,
+            2.4806319
+          ],
+          "questions": 323,
+          "ties": 0,
+          "wins": 225
+        },
+        "read_change_evidence": {
+          "delta": 0.9794227,
+          "groups": 314,
+          "losses": 64,
+          "median": 0.7466,
+          "paired_95pct": [
+            0.8171367,
+            1.1511438
+          ],
+          "questions": 320,
+          "ties": 0,
+          "wins": 256
+        },
+        "read_change_ledger": {
+          "delta": -0.2141981,
+          "groups": 314,
+          "losses": 158,
+          "median": 0.0207,
+          "paired_95pct": [
+            -1.3232719,
+            0.6813069
+          ],
+          "questions": 320,
+          "ties": 0,
+          "wins": 162
+        },
+        "worker_elapsed": {
+          "delta": 0.6617942,
+          "groups": 317,
+          "losses": 129,
+          "median": 0.5134,
+          "paired_95pct": [
+            -0.373768,
+            1.8659772
+          ],
+          "questions": 323,
+          "ties": 0,
+          "wins": 194
+        },
+        "worker_evidence": {
+          "delta": -0.1739261,
+          "groups": 317,
+          "losses": 168,
+          "median": -0.0375,
+          "paired_95pct": [
+            -0.3221511,
+            -0.0379139
+          ],
+          "questions": 323,
+          "ties": 0,
+          "wins": 155
+        },
+        "worker_ledger": {
+          "delta": 0.8414721,
+          "groups": 317,
+          "losses": 122,
+          "median": 0.7123,
+          "paired_95pct": [
+            -0.1285522,
+            2.0108085
+          ],
+          "questions": 323,
+          "ties": 0,
+          "wins": 201
+        }
+      },
+      "worker": [
+        {
+          "attempts": 366,
+          "coalesced": 0,
+          "incomplete": 2
+        },
+        {
+          "attempts": 366,
+          "coalesced": 0,
+          "incomplete": 3
+        },
+        {
+          "attempts": 366,
+          "coalesced": 0,
+          "incomplete": 1
+        },
+        {
+          "attempts": 366,
+          "coalesced": 0,
+          "incomplete": 0
+        }
+      ]
+    },
+    "scifact": {
+      "changed_texts": [
+        1059,
+        1183,
+        5056
+      ],
+      "members": 2880000,
+      "passes": {
+        "after": {
+          "deliveries": 7200,
+          "ledger_by_checkpoint": {
+            "false": {
+              "deliveries": 6340,
+              "max": 190.1369,
+              "median": 1.934,
+              "p95": 8.0059,
+              "p99": 19.7364
+            },
+            "true": {
+              "deliveries": 860,
+              "max": 1455.3905,
+              "median": 13.2811,
+              "p95": 41.1227,
+              "p99": 107.1645
+            }
+          },
+          "ledger_total_ms": 36860.0856,
+          "ms": {
+            "elapsed": {
+              "max": 1459.8129,
+              "median": 7.8856,
+              "p95": 30.3482,
+              "p99": 65.36
+            },
+            "evidence": {
+              "max": 196.4249,
+              "median": 4.5855,
+              "p95": 15.2771,
+              "p99": 35.9444
+            },
+            "ledger": {
+              "max": 1455.3905,
+              "median": 2.1706,
+              "p95": 17.381,
+              "p99": 39.6233
+            },
+            "outside": {
+              "max": 5.4427,
+              "median": 0.006,
+              "p95": 0.0156,
+              "p99": 0.0381
+            },
+            "receipt": {
+              "max": 9.9201,
+              "median": 0.1801,
+              "p95": 0.4407,
+              "p99": 0.8095
+            },
+            "recognition": {
+              "max": 0.3999,
+              "median": 0.0003,
+              "p95": 0.0006,
+              "p99": 0.001
+            }
+          },
+          "slow_ledger": 47,
+          "slow_with_checkpoint": 31,
+          "slowest_five_percent": {
+            "evidence": 173,
+            "ledger": 187
+          }
+        },
+        "before": {
+          "deliveries": 7200,
+          "ledger_by_checkpoint": {
+            "false": {
+              "deliveries": 6341,
+              "max": 164.7487,
+              "median": 1.8878,
+              "p95": 8.0862,
+              "p99": 21.3869
+            },
+            "true": {
+              "deliveries": 859,
+              "max": 475.4328,
+              "median": 13.5061,
+              "p95": 41.3546,
+              "p99": 90.7827
+            }
+          },
+          "ledger_total_ms": 35252.2629,
+          "ms": {
+            "elapsed": {
+              "max": 481.9608,
+              "median": 8.1237,
+              "p95": 30.9433,
+              "p99": 67.5767
+            },
+            "evidence": {
+              "max": 226.4522,
+              "median": 4.8799,
+              "p95": 16.155,
+              "p99": 39.8228
+            },
+            "ledger": {
+              "max": 475.4328,
+              "median": 2.0975,
+              "p95": 17.7615,
+              "p99": 40.2752
+            },
+            "outside": {
+              "max": 2.3504,
+              "median": 0.0061,
+              "p95": 0.015,
+              "p99": 0.0396
+            },
+            "receipt": {
+              "max": 22.101,
+              "median": 0.1866,
+              "p95": 0.4604,
+              "p99": 0.817
+            },
+            "recognition": {
+              "max": 0.0323,
+              "median": 0.0004,
+              "p95": 0.0007,
+              "p99": 0.0012
+            }
+          },
+          "slow_ledger": 44,
+          "slow_with_checkpoint": 26,
+          "slowest_five_percent": {
+            "evidence": 171,
+            "ledger": 189
+          }
+        },
+        "noauto": {
+          "deliveries": 7200,
+          "ledger_by_checkpoint": {
+            "false": {
+              "deliveries": 7200,
+              "max": 248.0797,
+              "median": 2.2852,
+              "p95": 13.0524,
+              "p99": 30.947
+            },
+            "true": {
+              "deliveries": 0
+            }
+          },
+          "ledger_total_ms": 29216.6626,
+          "ms": {
+            "elapsed": {
+              "max": 335.7086,
+              "median": 8.4015,
+              "p95": 27.7803,
+              "p99": 62.0549
+            },
+            "evidence": {
+              "max": 239.2078,
+              "median": 5.1409,
+              "p95": 17.258,
+              "p99": 41.0574
+            },
+            "ledger": {
+              "max": 248.0797,
+              "median": 2.2852,
+              "p95": 13.0524,
+              "p99": 30.947
+            },
+            "outside": {
+              "max": 4.1585,
+              "median": 0.0052,
+              "p95": 0.0124,
+              "p99": 0.0244
+            },
+            "receipt": {
+              "max": 26.7859,
+              "median": 0.1824,
+              "p95": 0.4481,
+              "p99": 0.9841
+            },
+            "recognition": {
+              "max": 0.1417,
+              "median": 0.0004,
+              "p95": 0.0006,
+              "p99": 0.0011
+            }
+          },
+          "slow_ledger": 29,
+          "slow_with_checkpoint": 0,
+          "slowest_five_percent": {
+            "evidence": 233,
+            "ledger": 124,
+            "receipt": 3
+          }
+        },
+        "worker": {
+          "deliveries": 7200,
+          "ledger_by_checkpoint": {
+            "false": {
+              "deliveries": 6160,
+              "max": 149.3803,
+              "median": 1.925,
+              "p95": 8.4465,
+              "p99": 22.8657
+            },
+            "true": {
+              "deliveries": 1040,
+              "max": 857.0882,
+              "median": 7.0894,
+              "p95": 24.2463,
+              "p99": 46.8522
+            }
+          },
+          "ledger_total_ms": 30054.6131,
+          "ms": {
+            "elapsed": {
+              "max": 925.2832,
+              "median": 7.8466,
+              "p95": 26.0017,
+              "p99": 64.7374
+            },
+            "evidence": {
+              "max": 269.8048,
+              "median": 4.7199,
+              "p95": 15.9175,
+              "p99": 36.9753
+            },
+            "ledger": {
+              "max": 857.0882,
+              "median": 2.1396,
+              "p95": 12.6183,
+              "p99": 29.9216
+            },
+            "outside": {
+              "max": 2.8455,
+              "median": 0.0057,
+              "p95": 0.0145,
+              "p99": 0.0257
+            },
+            "receipt": {
+              "max": 97.5985,
+              "median": 0.1817,
+              "p95": 0.4433,
+              "p99": 0.7804
+            },
+            "recognition": {
+              "max": 1.9823,
+              "median": 0.0003,
+              "p95": 0.0006,
+              "p99": 0.001
+            }
+          },
+          "slow_ledger": 33,
+          "slow_with_checkpoint": 10,
+          "slowest_five_percent": {
+            "evidence": 228,
+            "ledger": 130,
+            "receipt": 2
+          }
+        }
+      },
+      "questions": 300,
+      "rounds": 4,
+      "saved_ms": {
+        "noauto_evidence": {
+          "delta": -0.6468848,
+          "groups": 250,
+          "losses": 205,
+          "median": -0.5786,
+          "paired_95pct": [
+            -0.8414238,
+            -0.4560844
+          ],
+          "questions": 300,
+          "ties": 0,
+          "wins": 95
+        },
+        "noauto_ledger": {
+          "delta": 1.0615865,
+          "groups": 250,
+          "losses": 100,
+          "median": 0.6955,
+          "paired_95pct": [
+            0.609486,
+            1.6735045
+          ],
+          "questions": 300,
+          "ties": 0,
+          "wins": 200
+        },
+        "read_change_evidence": {
+          "delta": 0.3672358,
+          "groups": 247,
+          "losses": 111,
+          "median": 0.2867,
+          "paired_95pct": [
+            0.2057126,
+            0.5340001
+          ],
+          "questions": 296,
+          "ties": 0,
+          "wins": 185
+        },
+        "read_change_ledger": {
+          "delta": -0.2314514,
+          "groups": 247,
+          "losses": 151,
+          "median": -0.0256,
+          "paired_95pct": [
+            -0.6336379,
+            0.0694077
+          ],
+          "questions": 296,
+          "ties": 0,
+          "wins": 145
+        },
+        "worker_elapsed": {
+          "delta": 0.7051547,
+          "groups": 250,
+          "losses": 116,
+          "median": 0.4414,
+          "paired_95pct": [
+            0.2056408,
+            1.3416542
+          ],
+          "questions": 300,
+          "ties": 0,
+          "wins": 184
+        },
+        "worker_evidence": {
+          "delta": -0.2194986,
+          "groups": 250,
+          "losses": 170,
+          "median": -0.1126,
+          "paired_95pct": [
+            -0.3990825,
+            -0.0469045
+          ],
+          "questions": 300,
+          "ties": 0,
+          "wins": 130
+        },
+        "worker_ledger": {
+          "delta": 0.9452045,
+          "groups": 250,
+          "losses": 88,
+          "median": 0.6206,
+          "paired_95pct": [
+            0.4777901,
+            1.5523107
+          ],
+          "questions": 300,
+          "ties": 0,
+          "wins": 212
+        }
+      },
+      "worker": [
+        {
+          "attempts": 351,
+          "coalesced": 0,
+          "incomplete": 2
+        },
+        {
+          "attempts": 351,
+          "coalesced": 0,
+          "incomplete": 3
+        },
+        {
+          "attempts": 351,
+          "coalesced": 0,
+          "incomplete": 1
+        },
+        {
+          "attempts": 351,
+          "coalesced": 0,
+          "incomplete": 1
+        }
+      ]
+    }
+  }
+}

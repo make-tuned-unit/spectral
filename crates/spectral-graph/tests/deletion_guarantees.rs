@@ -10,6 +10,7 @@
 //! `brain_tests.rs::forget_hard_deletes_across_substrates_and_verifies`,
 //! which pins the per-substrate `ForgetReceipt` counts for a single memory.
 
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 
 use chrono::Utc;
@@ -928,6 +929,81 @@ fn d4_physical_bytes_absent_after_forget_and_vacuum() {
         hits.iter().any(|h| h.key == "d4-bystander"),
         "vacuum must not damage other memories"
     );
+}
+
+/// D4: a reader on `database` can keep deleted text in its WAL. `vacuum` must
+/// report that, still erase the other databases, and succeed once it is gone.
+fn vacuum_reports_a_reader_on(database: &'static str) {
+    let tmp = TempDir::new().unwrap();
+    let brain = Brain::open(brain_config(&tmp)).unwrap();
+    brain
+        .remember(
+            "d4-blocked",
+            &format!("cold-storage rotation plan {SENTINEL} moves the archive shards"),
+            Visibility::Private,
+        )
+        .unwrap();
+    // Move the text into the main files so both places have to be cleaned.
+    brain.vacuum().unwrap();
+
+    let reader = rusqlite::Connection::open(tmp.path().join(database)).unwrap();
+    reader.execute_batch("BEGIN").unwrap();
+    reader
+        .query_row("SELECT count(*) FROM sqlite_master", [], |_| Ok(()))
+        .unwrap();
+    assert!(brain.forget("d4-blocked").unwrap().fully_forgotten());
+
+    let names_with_sentinel = || -> BTreeSet<String> {
+        std::fs::read_dir(tmp.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| path.is_file())
+            .filter(|path| {
+                let bytes = std::fs::read(path).unwrap();
+                bytes
+                    .windows(SENTINEL.len())
+                    .any(|w| w == SENTINEL.as_bytes())
+            })
+            .map(|path| path.file_name().unwrap().to_str().unwrap().to_owned())
+            .collect()
+    };
+
+    match brain.vacuum() {
+        Err(spectral_graph::Error::VacuumBlocked { databases }) => {
+            assert_eq!(databases, [database]);
+        }
+        other => panic!("{database} was still being read, got {other:?}"),
+    }
+    let residue = names_with_sentinel();
+    assert!(
+        residue.iter().all(|name| name.starts_with(database)),
+        "the other databases should already be clean; found {residue:?}"
+    );
+    if database != "graph.sqlite" {
+        assert!(
+            !residue.is_empty(),
+            "the blocked database should still hold the text (else this proves nothing)"
+        );
+    }
+
+    drop(reader);
+    brain.vacuum().unwrap();
+    assert_eq!(names_with_sentinel(), BTreeSet::new());
+}
+
+#[test]
+fn d4_vacuum_reports_a_reader_on_memory() {
+    vacuum_reports_a_reader_on("memory.db");
+}
+
+#[test]
+fn d4_vacuum_reports_a_reader_on_recognition() {
+    vacuum_reports_a_reader_on("recognition.db");
+}
+
+#[test]
+fn d4_vacuum_reports_a_reader_on_graph() {
+    vacuum_reports_a_reader_on("graph.sqlite");
 }
 
 // ════════════════════════════════════════════════════════════════════

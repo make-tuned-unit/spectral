@@ -53,10 +53,32 @@ pub fn find_resonant(
     max_results: usize,
     tolerances: &MatchTolerances,
 ) -> Vec<ResonantMatch> {
+    rank(query, candidates, max_results, tolerances, true)
+}
+
+/// Historical novelty values depend on an unscoped wing corpus. Omit that
+/// dimension entirely when comparing stored fingerprints in a shared view.
+pub fn find_resonant_shared(
+    query: &SpectralFingerprint,
+    candidates: &[SpectralFingerprint],
+    max_results: usize,
+    tolerances: &MatchTolerances,
+) -> Vec<ResonantMatch> {
+    rank(query, candidates, max_results, tolerances, false)
+}
+
+fn rank(
+    query: &SpectralFingerprint,
+    candidates: &[SpectralFingerprint],
+    max_results: usize,
+    tolerances: &MatchTolerances,
+    include_novelty: bool,
+) -> Vec<ResonantMatch> {
     let mut matches: Vec<ResonantMatch> = candidates
         .iter()
         .filter(|c| c.memory_id != query.memory_id)
         .filter(|c| c.action_type == query.action_type)
+        .filter(|c| c.decision_polarity * query.decision_polarity >= 0.0)
         .filter_map(|c| {
             let mut matched = Vec::new();
 
@@ -79,12 +101,13 @@ pub fn find_resonant(
             {
                 matched.push("temporal_specificity".to_string());
             }
-            if (c.novelty - query.novelty).abs() <= tolerances.novelty {
+            if include_novelty && (c.novelty - query.novelty).abs() <= tolerances.novelty {
                 matched.push("novelty".to_string());
             }
 
             if matched.len() >= tolerances.min_matching_dimensions {
-                let resonance_score = matched.len() as f64 / 6.0;
+                let resonance_score =
+                    matched.len() as f64 / if include_novelty { 6.0 } else { 5.0 };
                 Some(ResonantMatch {
                     memory_id: c.memory_id.clone(),
                     resonance_score,
@@ -100,6 +123,7 @@ pub fn find_resonant(
         b.resonance_score
             .partial_cmp(&a.resonance_score)
             .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| a.memory_id.cmp(&b.memory_id))
     });
     matches.truncate(max_results);
     matches

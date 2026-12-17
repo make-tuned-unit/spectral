@@ -33,6 +33,15 @@ use spectral_core::visibility::Visibility;
 use spectral_graph::brain::{Brain, BrainConfig};
 use tempfile::TempDir;
 
+/// Filed under the "apollo" wing: a default brain links only filed memories.
+fn apollo() -> spectral_graph::brain::RememberOpts {
+    spectral_graph::brain::RememberOpts {
+        wing: Some("apollo".into()),
+        visibility: Visibility::Private,
+        ..Default::default()
+    }
+}
+
 fn brain_config(tmp: &TempDir) -> BrainConfig {
     BrainConfig {
         data_dir: tmp.path().to_path_buf(),
@@ -181,18 +190,18 @@ fn fingerprint_orphan_detection() {
         // First memory in a wing has zero fingerprints (no peers yet),
         // so there's no orphan risk on the first write.
         brain
-            .remember(
+            .remember_with(
                 "first-memory",
                 "Apollo weather prediction strategy decided",
-                Visibility::Private,
+                apollo(),
             )
             .unwrap();
         // Second memory should generate fingerprints pairing with first.
         brain
-            .remember(
+            .remember_with(
                 "second-memory",
                 "Apollo weather engine has a known bug that crashes",
-                Visibility::Private,
+                apollo(),
             )
             .unwrap();
     }
@@ -206,10 +215,10 @@ fn fingerprint_orphan_detection() {
         // we verify the graceful case: both memories survived, and a
         // third memory can still generate fingerprints pairing with them.
         let r = brain
-            .remember(
+            .remember_with(
                 "third-memory",
                 "Apollo weather accuracy improved after the fix",
-                Visibility::Private,
+                apollo(),
             )
             .unwrap();
 

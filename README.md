@@ -5,8 +5,8 @@
 <h1 align="center">Spectral</h1>
 
 <p align="center">
-  A deterministic, embedding-free memory for AI agents — it recalls what you
-  know, recognizes what it has seen, and adapts through use. Federation-ready.
+  Local memory for agents that can show what they recognized, what followed,
+  and which memories actually helped.
 </p>
 
 <p align="center">
@@ -17,139 +17,352 @@
 
 **Status:** v0.0.1, experimental. APIs will change before 1.0.
 
+[**How Spectral remembers**](docs/VISION.md) ·
+[One agent turn](docs/AGENT_TURN.md) ·
+[Repeated episodes](docs/EPISODES.md) ·
+[Source use by situation](docs/SITUATION_OUTCOMES.md) ·
+[Dialogue evidence](docs/EVIDENCE.md) ·
+[Conversation search](docs/CONVERSATION_SEARCH.md) ·
+[BEIR rankings](docs/BEIR.md) ·
+[Learning from source reviews](docs/REVIEWED_SOURCES.md)
+
+**One alert, two different answers.** In the [working example](crates/spectral/examples/compare_episodes.rs),
+the last alert alone points to a credentials change in four of seven earlier
+runs. Include the steps before the alert and only three runs match. Two show
+a staging lock being cleared. One shows a folder being rebuilt. Spectral can
+cite every one of them, including the exception.
+
+```sh
+cargo run -p spectral --example compare_episodes
+```
+
+**Which notes did the agent use?** In a [second example](docs/SITUATION_OUTCOMES.md),
+staging and storage notes each have two uses and one rejection overall.
+Separate the runs by the steps before the alert and the tie breaks. Both
+ledger runs used the staging notes. Both archive runs used the storage notes.
+Spectral keeps the rejections visible after a restart.
+
+```sh
+cargo run -p spectral --example situation_outcomes
+```
+
+**Put it together.** In [one agent turn](docs/AGENT_TURN.md), follow an
+export failure from two observations to a cited source. Inspect the graph,
+the earlier exception, the note that lost first place and the feedback
+that survives a restart.
+
+```sh
+cargo run -p spectral --example agent_turn
+```
+
 📄 **[One-page overview (PDF)](docs/assets/spectral-onepager.pdf)** — the six
 memory types, the cost story, and the measured proof on a single page. ([HTML
 version](docs/assets/spectral-onepager.html).)
 
-## What Spectral does
+## What happened last time?
 
-AI agents need persistent memory that supports both "what do I know about X?"
-and "how does X relate to Y?" Vector databases answer the first question well.
-They struggle with the second. Retrieving a fact by embedding similarity does
-not give you the two-hop chain of relationships that led to that fact.
+An export stops at row 219. Your agent has seen the same alert twice.
+On Monday someone deleted old archives. On Tuesday someone raised the
+volume quota. Which history should the agent show, and what can it prove?
 
-Spectral gives your agent several complementary kinds of memory behind a single
-`Brain` handle, unified on one embedded **SQLite** file — no embedding model, no
-vector database, no LLM in the recall path, no GPU.
+Spectral is an embedded Rust library. One `Brain` holds a local folder of
+SQLite databases. It can **recognize an observation**, **reconstruct the
+visible episode**, and **learn from the sources an agent actually used**.
+These operations need no embedding model, network service or LLM.
 
-## The kinds of memory your agent gets
+Run [the example](crates/spectral/examples/encounter.rs) in a temporary brain.
 
-One `Brain`, several ways to remember — each deterministic, embedding-free, and
-free to query:
+```sh
+cargo run -p spectral --example encounter
+```
 
-| Kind | Answers | How it works | Cost to query |
-|---|---|---|---|
-| **Recall** | "What do I know about X?" | SQLite FTS5 + BM25, porter-stemmed, signal-score & recency ranked | **$0**, deterministic |
-| **Recognition** | "Have I seen this before — and is it new?" | Landmark fingerprinting → a familiarity/novelty verdict with the exact matched features | **$0**, deterministic |
-| **Relational** | "How does X relate to Y?" | Typed knowledge graph with ontology validation and 2-hop traversal | **$0**, deterministic |
-| **Episodic / temporal** | "What happened around then?" | Session episodes + time-anchored recency ranking and decay | **$0**, deterministic |
-| **Adaptive** | "What matters *now*?" | Use-driven reinforcement, disuse decay, and lift-based anticipation (the feedback loop below) | **$0**, deterministic |
-| **Federated** | "What do *we* collectively know?" | Read-time fan-out across brains, provenance-ranked, visibility-scoped, score-flood resistant (RRF + per-member cap) | **$0**, deterministic |
+```text
+Fingerprint verdict  Familiar
+Visible history      Exact { occurrences: 2 }
+Latest occurrence    tue-alert
+  [quota] Raised the export volume quota to 40 GB.
+  [result] The export completed with 2,840 rows.
+Credited source      quota
+Use events           1
+```
 
-Vector databases answer the first row well and struggle with the rest —
-retrieving a fact by embedding similarity gives you neither the two-hop chain
-that led to it, nor "have I seen this before," nor a memory that adapts to use.
-Spectral covers all six with one embedded dependency. On **LongMemEval-S** it
-handles every memory-question type — single-session (user/assistant/preference),
-multi-session, temporal-reasoning, and knowledge-update (see
-[Results](#results-accuracy)).
+The two alerts share the same fingerprints. The engine can say *familiar*
+without guessing which alert produced today's observation. A separate byte
+comparison proves two visible copies exist. The agent can show what followed
+the latest one, cite the original keys and leave a private note out. The
+example submits the same feedback twice to demonstrate retry behavior.
 
-The rest of this README goes deep on the three that make Spectral distinct:
-recall + recognition, the adaptive feedback loop, and federation.
+## Choose the operation by the question
 
-## Recall *and* recognition
+| Agent's question | Call | What it returns or records |
+|---|---|---|
+| What should I cite, and what evidence can I inspect? | `prepare_turn(&request).with_history().with_graph().deliver()` | One [delivery receipt](docs/AGENT_TURN.md), recognition, earlier outcomes, episode comparisons and graph evidence |
+| What fits these clues, and what else might matter? | `recognize_situation(&steps, visibility, &context, limit)` | Fingerprint verdicts, a possible historical gap and memories repeatedly used with multiple clues |
+| What usually followed this sequence, and when did it differ? | `episode_index(visibility, &context)?.compare(&steps)` | Episode votes for the final cue and the longest repeated ending, with witnesses, conflicts and unfinished runs |
+| Which sources did earlier sessions use or reject in this situation? | `situation_outcomes(&steps, visibility, &context)` | Current sources with separate counts for use, rejection, disagreement and explicit non-use on [opted-in turns](docs/SITUATION_OUTCOMES.md) |
+| Which routine is repeating? | `recognize_sequence(&steps, visibility, &context, limit)` | Earlier visible steps in the same order, with full text, timestamps, sources and what followed |
+| What happened last time? | `encounter(text, visibility, limit)` | Read-only fingerprint evidence, an exact or recognized prior and later visible records from its episode |
+| Have I seen this input? | `recognize_scoped(text, visibility)` | A verdict, ranked traces and matched features |
+| Which messages in past conversations answer this? | `prepare_turn(&request).with_conversations(&index, messages, bytes).deliver()`, or `turn(&request)` with the policy `ConversationsV2` | [Messages ranked](docs/CONVERSATION_SEARCH.md) by their own words, their neighbors and their conversation, each a citable source on the receipt |
+| What did someone say around a matching remark? | `recall_dialogue(query, visibility, &context, max_turns, max_bytes)` | Read-only ranked hits and adjacent visible turns in the same episode, each with its source ID |
+| What do I know about this topic? | `turn(&request)` | Ranked recall hits, optional recognition of separate observations and a durable delivery receipt |
+| Which sources helped? | `record_turn_outcome` | Reinforcement and a co-access event for used sources, with rejection and non-use recorded separately |
+| How are these entities connected? | `recall_graph` | Ontology-validated edges up to two hops away. Callers assert edges or use optional model extraction |
+| What do our brains collectively know? | `FederationCoordinator::fan_out_recall` | Visibility-scoped results with provenance, rank fusion and per-member caps |
 
-Most memory systems only *recall* — "what do I know about X?". Spectral adds a
-second, independent mode: *recognition* — **"have I encountered this before, and
-what happened last time?"**
+### Recognition and history
 
-- **Recall** retrieves what you know: deterministic FTS5 + BM25 over your
-  memories, porter-stemmed, signal-score and recency ranked. No embeddings, no
-  model, sub-millisecond on 1k memories, and ranked on transparent lexical
-  signals (BM25, signal-score, recency) rather than an opaque vector distance.
-- **Recognition** scores *familiarity vs novelty* for a new stimulus with an
-  embedding-free engine. Its measured value is **auditable verdicts** — every
-  familiarity/novelty call carries the exact matched features that produced it —
-  not accuracy: on lexical re-encounter a ~30-line MinHash scores higher (0.998
-  vs 0.941 clean AUC), and on paraphrase/semantic re-encounter every
-  deterministic method loses to embeddings (see
-  [docs/internal/RECOGNITION_BASELINE.md](docs/internal/RECOGNITION_BASELINE.md)).
-  The engine is built from three lineages: **landmark fingerprinting**
-  (a stimulus's statistically salient features — rare stems, numbers,
-  identifiers — scored by IDF; the text analog of spectral peaks above the noise
-  floor, and where the name *Spectral* comes from), **Shazam-style pair hashes**
-  of co-occurring landmarks (robust to reformatting and near-duplicate edits),
-  and **winnowed k-grams** with the MOSS guarantee (any shared verbatim run of
-  *w + k − 1* tokens is detected). Scoring borrows from cognitive psychology —
-  REM's log-inverse-frequency weighting and MINERVA 2's echo aggregation — into a
-  familiarity scalar; **novelty = 1 − familiarity**. No embeddings, no model.
-  It is **not** a paraphrase/semantic matcher — full paraphrases share few
-  landmarks. It powers deduplication and recurrence feedback.
+```rust
+use spectral::{Brain, Visibility};
 
-## A memory that adapts through use
+let brain = Brain::open("./my-brain")?;
+let seen = brain.encounter("Export failed at row 219", Visibility::Team, 3)?;
+if let Some(history) = seen.history {
+    println!("{:?} [{}]", history.basis, history.prior.key);
+    for event in history.following {
+        println!("[{}] {}", event.key, event.content);
+    }
+}
+# Ok::<(), spectral::Error>(())
+```
 
-Spectral is not a static index. Recall feeds a deterministic **ambient feedback
-loop** — the closest thing to "what fires together, wires together" without a
-neural net:
+- **Exact** compares the stimulus with stored bytes. It works for short
+  unspaced text too. The count covers distinct stored rows. Rewriting one key
+  does not create a new occurrence. Use distinct keys, episode IDs and explicit
+  creation times for an event history.
+- **Fingerprint** requires a `Recognized` verdict when no exact copy exists.
+  `Familiar` alone never picks a history. The engine pairs salient landmarks
+  using a technique borrowed from audio fingerprinting, then combines those
+  votes with winnowed text fragments and shingle containment. The returned
+  evidence shows what matched. See the [recognition benchmarks](docs/RECOGNITION_RESULTS.md)
+  for the limits on paraphrase and the comparison with standalone MinHash.
+- **Chronology** compares stored times at full precision. Memory ID breaks
+  ties when selecting the latest copy. Only strictly later records in the
+  same episode appear. New writes record subsecond observation time. Supply
+  `RememberOpts::created_at` for imported events. An edit takes its new
+  observation time and episode while the row retains its original creation
+  time. A later success cannot establish what caused it.
+- **Visibility** applies before scoring, including to frequency statistics,
+  competing traces and evidence. `recognize` remains a full-brain operation for
+  trusted local callers. When visible enrollments are missing or stale,
+  `encounter` can still return exact history with `recognition: None`.
+  [Upgrade and recovery](docs/operational-considerations.md) explains how to
+  refresh existing brains.
 
-- **Use strengthens.** Every recall reinforces the memories it returns (a small
-  signal-score nudge), so what the agent actually uses rises over time. This is a
-  read with a write side effect: the write-back is batched into one transaction
-  by default, and can be moved fully off the recall path with opt-in async
-  write-back (`set_async_writeback`).
-- **Disuse fades.** An opt-in maintenance pass (the Archivist) decays memories
-  left unreinforced past an idle threshold — down-weighting the stale toward a
-  floor, never silently deleting it. Decay is a maintenance operation you invoke,
-  not an automatic background clock.
-- **Context lifts what's relevant now.** A `RecognitionContext` (current focus,
-  recent activity, freshness) re-ranks toward what you're doing right now —
-  penalty-only, so it never hijacks a query that explicitly names something else.
-- **Co-access becomes anticipation.** Retrieval events are mined into lift-based
-  associations, so Spectral surfaces what your current context is *specifically*
-  associated with — suppressing globally-popular memories the way a good
-  recommender avoids pushing bestsellers at everyone.
+### Recognize a situation
 
-All of it is deterministic, local, and free of any model or LLM. See
-[docs/internal](docs/internal) for the recognition/spectrogram design and
-measurements.
+The same final alert can have several explanations. Pass a short window of
+independent observations in order, before saving the current run. Spectral
+can identify an older episode even if a newer one ends with the same text.
 
-## Speed
+```rust
+use spectral::{Brain, RecognitionContext, Visibility};
 
-The numbers: 6.8x faster than neural vector search (BGE-small-en-v1.5) on
-cold queries where the query must be encoded. Sub-millisecond recall on 1,000
-memories. ~2,500 ingests/sec. No GPU, no model weights, no per-query encoding
-cost. See [benchmarks](benches/RESULTS.md) for the full breakdown.
+let brain = Brain::open("./my-brain")?;
+let context = RecognitionContext::empty().with_session("current-run");
+let steps = ["Checked archive manifests", "Copied the nightly backup", "Volume full"];
+if let Some(run) = brain.recognize_sequence(&steps, Visibility::Team, &context, 3)? {
+    for record in run.following {
+        println!("[{}] {}", record.key, record.content);
+    }
+}
+# Ok::<(), spectral::Error>(())
+```
+
+The direct lookup reads only the primary database. It requires 3–16 steps
+with at least three distinct observations and a single consecutive alignment.
+One step can differ in whitespace or ASCII letter case. A tied time, competing
+alignment, active session or exceeded search budget can make it abstain.
+Keep the window within one session. Do not feed retrieved text back as a cue.
+
+### Compare repeated episodes
+
+```rust
+use spectral::{Brain, RecognitionContext, Visibility};
+
+let brain = Brain::open("./my-brain")?;
+let context = RecognitionContext::empty().with_session("today");
+let history = brain.episode_index(Visibility::Team, &context)?;
+let steps = ["Opened the monthly ledger", "Wrote a draft to staging", "Export stopped at row 219"];
+if let Some(comparison) = history.compare(&steps) {
+    if let Some(prior) = comparison.sequence {
+        println!("{} steps across {} episodes", prior.matched_steps, prior.episodes());
+        for branch in &prior.branches {
+            println!("{} episodes followed by {}", branch.witnesses.len(), branch.content);
+        }
+    }
+}
+# Ok::<(), spectral::Error>(())
+```
+
+Use independent observations from one live session. `cue` covers the last
+observation. `sequence` covers the longest ending shared by at least two
+earlier episodes. Check `matched_steps` to see how much matched.
+A majority needs at least two votes and more than half of all matching
+episodes. Inspect `conflicts` and `unfinished` even when there is a majority.
+The snapshot is read-only. Rebuild it after changes and keep it within
+its original session, clearance and clock. [See the replay and limits](docs/EPISODES.md).
+
+### Connect incomplete clues
+
+You picked Juniper up from the sitter, boarded a ferry and arrived at the
+vet. All three things have happened before, on two different trips. The order
+points to one. That trip included a check-in at the terminal. A packing note
+from other conversations says where the carrier is kept.
+
+Run [the complete example](crates/spectral/examples/situation.rs) with
+`cargo run --release -p spectral --example situation`. It creates a temporary
+brain and uses actual turn feedback to learn the packing connection.
+
+Use read-only `brain.recognize_situation(&steps, visibility, &context, 3)`
+or supply observations to `turn`. Both return the following evidence.
+
+- `recognition` reports each clue independently. The example's three
+  verdicts stay `Familiar` even after the order identifies the trip.
+- `sequence` holds a unique consecutive match. If none fits, `completion`
+  can show one historical step between two clues. All observed steps must
+  match exactly. A second possible gap or competing run prevents completion.
+  The check-in belongs to the earlier trip. Whether it happened today is open.
+- `connections` shows memories repeatedly used with at least two distinct
+  observed cues. Each route in `via` gives the observation index, source ID
+  and number of qualifying turns. The carrier note helped with the sitter
+  and ferry independently, even though the final clinic cue has no link to it.
+- `used_together` shows direct companions of the last identified cue.
+
+Only committed uses of visible, current versions count. Reconstructed
+steps and connected memories never supply additional votes. They stay
+outside ranked hits and earn no automatic credit.
+
+A possible reversal, changed numeric value or role swap can lower a lexical
+match to `Familiar` with a `conflict` reason. Check the actual source before
+assuming an earlier decision is still in force.
+
+Keep the brain open to reuse matching features across all four visibility
+levels. The scorer counts only current, visible memories. To time rotating
+levels and the first read after each insert and edit, run
+`cargo run --release -p spectral-graph --example scoped_latency -- 2000 100 --mixed`.
+Use `--compare` in place of `--mixed` for paired recognition engine timings.
+Both modes check the full returned evidence against the general scorer.
+Add `--verify-links` to compare a digest of the synthetic graph across builds.
+To time the peer reads used when saving long memories, run
+`cargo run --release -p spectral-graph --example peer_lookup`.
+See the [recognition implementation and measurements](docs/internal/recognition-implementation-2026-12-15.md#scoped-recognition-performance).
+
+### Learn from a turn
+
+Pass questions to recall and observations to recognition. A pasted log line
+and a request for advice are different inputs.
+
+To connect feedback to a particular sequence of observations, supply a
+session ID and use [`turn_in_situation`](docs/SITUATION_OUTCOMES.md).
+Ordinary `turn` calls keep the observations separate from the feedback ledger.
+
+```rust
+use spectral::{Brain, MemoryOutcome, TurnRequest, Visibility};
+
+let brain = Brain::open("./my-brain")?;
+let turn = brain.turn(
+    &TurnRequest::query("What was the export quota?", Visibility::Team)
+        .with_observations(&["Export failed at row 219"]),
+)?;
+
+// After the agent cites the quota record, report that source.
+if turn.receipt.delivered_key("quota") {
+    brain.record_turn_outcome(&turn.receipt, &[("quota", MemoryOutcome::Used)])?;
+}
+# Ok::<(), spectral::Error>(())
+```
+
+A turn records delivery without reinforcing hits. Only `Used` strengthens a
+memory. `Wrong`, `Ignored` and unreported outcomes remain distinct in
+`memory_outcome_evidence`. An aborted turn can be voided. Recording outcomes,
+reinforcing sources and writing the used-set event share one transaction.
+An identical retry is a no-op. A conflicting retry returns an error.
+If a first commit marks a changed or unverifiable version as `Used`, the
+whole commit rolls back. Retry with only the verified sources.
+
+For agents that cannot report outcomes, the integrated `recall_with` path
+automatically reinforces delivered hits on writable brains. The opt-in
+Archivist can decay idle memories. Lift-based recommendations and the
+co-retrieval index are available separately. Their quality depends on the
+feedback they receive. See the [measured record](docs/MEASURED_RECORD.md).
 
 ## What it costs
 
-The design decision is to make memory operations **structurally free**, not just
-cheap:
+Core recall, recognition and encounter history use local CPU, disk and
+memory. They make zero model calls. Query expansion and graph extraction
+can use a model if configured. For reproducible recall, hold the corpus,
+configuration and time anchor fixed and disable feedback writes.
 
-| | Spectral | Embedding / vector-DB memory |
-|---|---|---|
-| Recall query | **$0** — no model, no API call | an embedding call per query (often + an LLM) |
-| Ingest | **$0** — deterministic classify + index | an embedding call per item |
-| Infrastructure | one embedded SQLite file | a vector-DB service/server + index |
-| Hardware | CPU only — no GPU, no model weights | GPU or a hosted embedding endpoint |
-| Determinism | byte-reproducible | drifts with the model version |
+A brain is a folder of SQLite databases you own (`memory.db`,
+`graph.sqlite`, `recognition.db`). They have no shared transaction. After an
+interrupted write a memory may be recallable before it is recognizable.
+`repair_derivations` reconciles the fingerprint index with primary content.
 
-- **Recall and recognition make zero LLM calls** — `recognition_token_cost` is
-  structurally `0`, so you can *assert* the memory layer adds no per-query model
-  cost, not merely hope it's small.
-- **The one optional cost** is a pre-retrieval query-expansion call (Claude
-  Haiku, ≈ **$0.25 / 1k queries**) that lifts accuracy on paraphrase-heavy
-  questions. It's off unless you enable it; recall without it is fully LLM-free.
-- **Latency:** sub-millisecond recall on 1k memories; ~15–21 ms on
-  LongMemEval-scale haystacks (the adaptive write-back is batched, and optionally
-  moved off the recall path entirely).
-- **Storage:** a folder of SQLite databases you own (`memory.db`,
-  `graph.sqlite`, `recognition.db`) — copy it, back it up, delete it. Note the
-  three databases have no shared transaction, so a crash mid-write can leave a
-  memory recallable but not yet recognizable (`repair_derivations` reconciles).
-  Local-first by construction, so "retain control of all your data" is the
-  default, not a setting.
+## What the benchmarks measure
 
-## Results (accuracy)
+### Did the earlier steps change the answer?
+
+The [public episode replay](docs/EPISODES.md) checks what followed repeated
+sequences and how often the brain withheld a majority. The evaluator
+reconstructs the evidence directly from the logs, including one cited
+successor for each distinct outcome. The sequence majority tied or trailed
+the last-event control on the same answered cases. In a separate follow-up
+check, Spectral could cite an earlier example for **2,396 of the 2,715**
+events that differed from the majority. [Inspect the exceptions](docs/EPISODES.md#can-the-brain-cite-an-exception-after-the-fact).
+
+### How high did relevant documents rank?
+
+The [document retrieval benchmark](docs/BEIR.md) compares three ranking
+methods on the full corpora of three BEIR collections. Passage beat BM25 on
+all three. TF-IDF won ArguAna and the equal-weight mean. Use
+`Brain::document_index` for a visibility-scoped snapshot, and
+`Brain::refresh_document_index` to bring it up to date after changes.
+Passage combines word matches, character fragments and title and
+sentence coverage. TF-IDF performed best on the long counterargument
+queries. The [offline explorer](docs/assets/beir.html) shows where each
+method missed relevant documents.
+
+### Can earlier reviews improve a new source choice?
+
+With explicit relevance judgments from the BEIR training splits, Spectral
+raised nDCG@10 from **0.7114 to 0.8095** on SciFact and **0.3385 to 0.3754**
+on NFCorpus. All 66 SciFact wins involved a previously reviewed relevant
+source. On the other 104 questions there were two losses and no wins.
+This opt-in comparison retains the direct ranks and cites the earlier reviews.
+Try `cargo run -p spectral --example reviewed_documents`, read the
+[results and limitations](docs/REVIEWED_SOURCES.md) or
+[inspect the losses](docs/assets/review.html).
+
+### Did the context contain the evidence?
+
+The [retrieval audit](docs/EVIDENCE.md) checks source IDs before any
+model sees the context. With a ceiling of 40 turns and 6,000 bytes,
+`Brain::recall_dialogue` raised LoCoMo evidence recall from **62.66% to
+70.12%**. It found more evidence on 203 questions and less on 61.
+Multi-hop recall was **49.13%**. The same rule on plain BM25 reached
+**69.93%** overall. The measured gain comes mainly from including nearby
+dialogue. LoCoMo has informed earlier development.
+
+Use the [dialogue API](docs/EVIDENCE.md#using-dialogue-recall) when
+an answer may be in the exchange around a search hit. For a meeting
+summary that needs to cover different passages, Balanced reached 259
+of 286 QMSum passages, compared with 249 for Dialogue.
+
+### Finding evidence in conversations without a model
+
+[Conversation search](docs/CONVERSATION_SEARCH.md) has been tested twice on
+sets it had never seen, under rules written beforehand. Its current rule also
+weighs who said each message. Within 40 messages and 6,000 bytes it found
+**82.7%** of the labeled evidence for 27 new ConvoMem users and **37.7%** in
+BEAM's assistant chats, against 71.0% and 22.3% for Dialogue. The best
+embedding method reached 79.9% and 38.5%. It was clearly ahead on ConvoMem and
+tied on BEAM, where that method searched only the user's messages. Given the
+same small local model, it found 86.8% and 40.3%, ahead of every method
+tested at that budget. Its first rule, tested on REALTALK and another ConvoMem sample, did
+not beat BM25 with embeddings.
+
+### Could a model answer correctly?
 
 On **LongMemEval-S** (500 long-term-memory QA questions), Spectral scores
 **81.5% (401/492)** with a Claude Sonnet 4.6 actor — at a memory-layer
@@ -164,14 +377,10 @@ dataset), so it is not a state-of-the-art claim. The denominator is 492 (8
 transport failures quarantined), and most remaining failures are actor-side
 synthesis, not retrieval misses.
 
-**Held-out generalization.** On **LoCoMo** — a *different* long-term-conversation
-benchmark the retrieval was never tuned on — deterministic recall holds up:
-**session-recall 92.9%** (120 questions), versus 98.6% in-sample — the
-retrieval-stage number behind the **81.5% (401/492)** end-to-end accuracy
-above. A ~6pp drop
-across an entirely different dataset is strong evidence the recall isn't overfit;
-the honest weak spot is multi-hop (multi-session) questions at 78.6%. Reproduce
-it (and everything else) with [BENCHMARKING.md](BENCHMARKING.md).
+The historical LoCoMo result of 92.9% measured session recall on a
+120-question sample. Finding one turn in the right session can leave the
+answer outside the context. The [benchmark history](BENCHMARKING.md)
+explains the separate samples and scoring rules.
 
 Full results, per-category breakdown, and limitations: [docs/RESULTS.md](docs/RESULTS.md).
 
@@ -206,14 +415,12 @@ for hit in &result.merged_hits {
     println!("[{}] {}", hit.key, hit.content);
 }
 
-// Assert typed facts (requires an ontology)
-brain.assert("Alice", "knows", "Bob", 1.0, Visibility::Private)?;
 # Ok::<(), spectral::Error>(())
 ```
 
 ### Reproducing the benchmarked configuration
 
-The accuracy number below comes from a specific retrieval **and rendering**
+The accuracy number above comes from a specific retrieval **and rendering**
 configuration. `spectral::retrieve` executes exactly that configuration in one
 call, so what you run is what was measured:
 
@@ -289,11 +496,11 @@ was a measured null in a powered weak-actor A/B (n=78, McNemar p=0.81) — see
 **spectral-core** provides content-addressed entity IDs, Ed25519 brain
 identity, device IDs, and the four-level visibility system.
 
-**spectral-recognition** is the embedding-free recognition engine (sidecar
-`recognition.db`): landmark fingerprinting, Shazam-style pair hashes, and
-winnowed k-grams scored into a familiarity/novelty verdict. Answers "have I seen
-this before?" — powering deduplication, recurrence feedback, and near-duplicate
-detection, deterministically and with fully explainable verdicts.
+**spectral-recognition** indexes landmarks, Shazam-style pair hashes,
+winnowed k-grams and shingles in `recognition.db`. Scoped reads compare
+enrollment versions with visible primary rows before scoring. Spectral
+takes its name from the analogy between distinctive text features and
+spectral peaks in audio fingerprinting.
 
 **spectral-spectrogram** classifies memories along seven cognitive dimensions
 (entity density, action type, emotional valence, etc.). Opt-in and experimental
@@ -336,7 +543,7 @@ memory actually needs:
 
 - **Visibility boundary enforced coordinator-side** — a member's Private
   memories never cross into a Team/Org/Public context.
-- **Poisoning-resistant merge (Reciprocal Rank Fusion).** A member controls its
+- **Score-flood resistance (Reciprocal Rank Fusion).** A member controls its
   own memories' scores, so ranking on raw score lets one peer flood the top by
   self-asserting max-score, keyword-stuffed entries. RRF ranks on *position*, not
   self-asserted score, and *sums across* members — so a lone assertion can't
@@ -348,11 +555,16 @@ memory actually needs:
 - **Graceful degradation** — one unhealthy member (locked/corrupt DB) is skipped
   and reported, never aborts the whole query.
 
-What is not built yet: write-merge into a shared brain and cross-machine
-transport (sync, conflict resolution). Read-time federation over co-resident
-brains works today.
+For explicit replication, [shared wings](crates/spectral-ingest/src/federation_sync.rs)
+support content-addressed objects and retractions. Use
+`ImportPolicy::RequireSigned` for authenticated imports. Applications supply
+transport, encryption and membership policy. Rank fusion alone cannot authenticate authors.
 
 ## Performance
+
+These are historical measurements of ingest and recall. They predate
+versioned recognition and do not measure scoped recognition or episode history.
+
 
 | Metric | Value |
 |---|---|
@@ -399,7 +611,7 @@ Spectral's cost edge over an *embedding* stack at that corpus's real volume is
 about **$0.04/month** — real as a ratio, trivial as a dollar figure. What
 Spectral adds over the classical stack is elsewhere: full retrieval audit
 trails (matched terms, fingerprint hashes, graph edges — BM25 explains term
-scores only), verified deletion (`forget()` re-probes every substrate), the
+scores only), verified deletion (`forget()` checks recall and recognition), the
 typed multi-hop graph, and visibility-scoped, provenance-ranked federation.
 If you need none of those, MinHash+BM25 is the rational choice.
 
@@ -419,11 +631,11 @@ If you need none of those, MinHash+BM25 is the rational choice.
 
 ## Examples
 
-See [examples/](examples/) for integration patterns:
+Run [encounter](crates/spectral/examples/encounter.rs) for episode history and
+feedback, or [quickstart](crates/spectral/examples/quickstart.rs) for basic
+recall. See [examples/](examples/) for integration patterns.
 - Conversational memory — chat-based agents with persistent context
 - Activity capture — agents that observe and learn from user activity
-
-For runnable code, see `crates/spectral/examples/quickstart.rs`.
 
 ## Roadmap
 
@@ -433,10 +645,11 @@ For runnable code, see `crates/spectral/examples/quickstart.rs`.
 - ✅ Crash recovery and concurrency tested ([#8](https://github.com/make-tuned-unit/spectral/pull/8))
 - ✅ Benchmarked vs TF-IDF and neural vectors ([#9](https://github.com/make-tuned-unit/spectral/pull/9), [#10](https://github.com/make-tuned-unit/spectral/pull/10))
 - ✅ Performance optimizations from production audit ([#13](https://github.com/make-tuned-unit/spectral/pull/13))
-- ⚠️ Cognitive Spectrogram ([#16](https://github.com/make-tuned-unit/spectral/pull/16)) — repointed to recognition: measured not viable as a recall path (0/500 contexts changed, [ORACLE_TIER0](docs/internal/ORACLE_TIER0.md))
+- ⚠️ Cognitive Spectrogram ([#16](https://github.com/make-tuned-unit/spectral/pull/16)) — experimental [recognition cues](docs/internal/recognition-implementation-2026-12-15.md#controlled-replay). The [retrieval experiment](docs/internal/r38-resonance-enriched-result-2026-08-18.md) reduced evidence recall.
 - ✅ Recognition engine (landmark fingerprinting, familiarity/novelty scoring)
-- ✅ Ambient feedback loop (use-driven reinforce, disuse decay, lift-based anticipation)
-- ✅ Read-time federation (fan-out coordinator: RRF poisoning-resistance, visibility boundary, provenance, graceful degradation)
+- ✅ Scoped encounter history, versioned fingerprints and verified deletion
+- ✅ Outcome-based learning with durable, retry-safe receipts
+- ✅ Read-time federation (fan-out coordinator: RRF score-flood resistance, visibility boundary, provenance, graceful degradation)
 - 📋 Federation write-merge and cross-machine sync (conflict resolution)
 - 📋 brain.db migration tooling
 

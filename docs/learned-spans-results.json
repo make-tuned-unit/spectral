@@ -1,0 +1,5300 @@
+{
+  "baseline_digest": "a752f0059f35624b9303ba0984a4a0d8efbf1664c324a3cb0fca0688bd61c484",
+  "corpus_sha256": "a98f24d4b04ac9f8d9468088febf304bd90eada134537277c1a425e31c0372bc",
+  "draws": 10000,
+  "episodes": 8,
+  "orders": {
+    "balanced": {
+      "metrics": {
+        "hybrid": {
+          "by_reader_response": {
+            "abstained": {
+              "different_span": 0,
+              "gains": 0,
+              "losses": 0,
+              "model_used": 0,
+              "requests": 191,
+              "unlisted_quotes": 0
+            },
+            "speaker": {
+              "different_span": 16,
+              "gains": 6,
+              "losses": 1,
+              "model_used": 30,
+              "requests": 44,
+              "unlisted_quotes": 23
+            },
+            "statement": {
+              "different_span": 356,
+              "gains": 55,
+              "losses": 31,
+              "model_used": 465,
+              "requests": 834,
+              "unlisted_quotes": 438
+            },
+            "unfinished": {
+              "different_span": 2,
+              "gains": 0,
+              "losses": 0,
+              "model_used": 2,
+              "requests": 12,
+              "unlisted_quotes": 2
+            },
+            "unmatched": {
+              "different_span": 61,
+              "gains": 15,
+              "losses": 0,
+              "model_used": 61,
+              "requests": 115,
+              "unlisted_quotes": 32
+            }
+          },
+          "exact": 213,
+          "exact_match": 17.73522065,
+          "f1": 24.79725521,
+          "hit": 519,
+          "mean_tokens": 132.83,
+          "questions": 1201,
+          "responses": {
+            "abstained": 191,
+            "empty": 5,
+            "speaker": 93,
+            "statement": 848,
+            "unfinished": 10,
+            "unmatched": 54
+          },
+          "same_source_exact": 211,
+          "unlisted_quotes": 495
+        },
+        "literal": {
+          "by_reader_response": {
+            "abstained": {
+              "different_span": 191,
+              "gains": 15,
+              "losses": 0,
+              "model_used": 191,
+              "requests": 191,
+              "unlisted_quotes": 153
+            },
+            "speaker": {
+              "different_span": 31,
+              "gains": 8,
+              "losses": 1,
+              "model_used": 44,
+              "requests": 44,
+              "unlisted_quotes": 23
+            },
+            "statement": {
+              "different_span": 711,
+              "gains": 84,
+              "losses": 63,
+              "model_used": 834,
+              "requests": 834,
+              "unlisted_quotes": 438
+            },
+            "unfinished": {
+              "different_span": 12,
+              "gains": 0,
+              "losses": 0,
+              "model_used": 12,
+              "requests": 12,
+              "unlisted_quotes": 6
+            },
+            "unmatched": {
+              "different_span": 115,
+              "gains": 21,
+              "losses": 0,
+              "model_used": 115,
+              "requests": 115,
+              "unlisted_quotes": 57
+            }
+          },
+          "exact": 233,
+          "exact_match": 19.40049958,
+          "f1": 26.28155442,
+          "hit": 519,
+          "mean_tokens": 0,
+          "questions": 1201,
+          "responses": {
+            "empty": 5,
+            "speaker": 96,
+            "statement": 1100
+          },
+          "same_source_exact": 232,
+          "unlisted_quotes": 677
+        },
+        "literal_hybrid": {
+          "by_reader_response": {
+            "abstained": {
+              "different_span": 0,
+              "gains": 0,
+              "losses": 0,
+              "model_used": 0,
+              "requests": 191,
+              "unlisted_quotes": 0
+            },
+            "speaker": {
+              "different_span": 10,
+              "gains": 4,
+              "losses": 0,
+              "model_used": 23,
+              "requests": 44,
+              "unlisted_quotes": 23
+            },
+            "statement": {
+              "different_span": 358,
+              "gains": 53,
+              "losses": 27,
+              "model_used": 467,
+              "requests": 834,
+              "unlisted_quotes": 438
+            },
+            "unfinished": {
+              "different_span": 2,
+              "gains": 0,
+              "losses": 0,
+              "model_used": 2,
+              "requests": 12,
+              "unlisted_quotes": 2
+            },
+            "unmatched": {
+              "different_span": 58,
+              "gains": 15,
+              "losses": 0,
+              "model_used": 58,
+              "requests": 115,
+              "unlisted_quotes": 28
+            }
+          },
+          "exact": 214,
+          "exact_match": 17.8184846,
+          "f1": 25.07844043,
+          "hit": 519,
+          "mean_tokens": 132.83,
+          "questions": 1201,
+          "responses": {
+            "abstained": 191,
+            "empty": 5,
+            "speaker": 102,
+            "statement": 836,
+            "unfinished": 10,
+            "unmatched": 57
+          },
+          "same_source_exact": 213,
+          "unlisted_quotes": 491
+        },
+        "quoted_only": {
+          "by_reader_response": {
+            "abstained": {
+              "different_span": 0,
+              "gains": 0,
+              "losses": 0,
+              "model_used": 0,
+              "requests": 191,
+              "unlisted_quotes": 0
+            },
+            "speaker": {
+              "different_span": 16,
+              "gains": 6,
+              "losses": 1,
+              "model_used": 30,
+              "requests": 44,
+              "unlisted_quotes": 23
+            },
+            "statement": {
+              "different_span": 356,
+              "gains": 55,
+              "losses": 31,
+              "model_used": 465,
+              "requests": 834,
+              "unlisted_quotes": 438
+            },
+            "unfinished": {
+              "different_span": 0,
+              "gains": 0,
+              "losses": 0,
+              "model_used": 0,
+              "requests": 12,
+              "unlisted_quotes": 0
+            },
+            "unmatched": {
+              "different_span": 0,
+              "gains": 0,
+              "losses": 0,
+              "model_used": 0,
+              "requests": 115,
+              "unlisted_quotes": 0
+            }
+          },
+          "exact": 198,
+          "exact_match": 16.48626145,
+          "f1": 23.15279226,
+          "hit": 519,
+          "mean_tokens": 132.83,
+          "questions": 1201,
+          "responses": {
+            "abstained": 191,
+            "empty": 5,
+            "speaker": 75,
+            "statement": 803,
+            "unfinished": 12,
+            "unmatched": 115
+          },
+          "same_source_exact": 196,
+          "unlisted_quotes": 461
+        },
+        "reader": {
+          "exact": 169,
+          "exact_match": 14.07160699,
+          "f1": 22.54324498,
+          "hit": 519,
+          "mean_tokens": 132.83,
+          "questions": 1201,
+          "responses": {
+            "abstained": 191,
+            "empty": 5,
+            "speaker": 44,
+            "statement": 834,
+            "unfinished": 12,
+            "unmatched": 115
+          },
+          "same_source_exact": 167,
+          "unlisted_quotes": 461
+        },
+        "recognition": {
+          "by_reader_response": {
+            "abstained": {
+              "different_span": 191,
+              "gains": 13,
+              "losses": 0,
+              "model_used": 191,
+              "requests": 191,
+              "unlisted_quotes": 153
+            },
+            "speaker": {
+              "different_span": 30,
+              "gains": 10,
+              "losses": 1,
+              "model_used": 44,
+              "requests": 44,
+              "unlisted_quotes": 23
+            },
+            "statement": {
+              "different_span": 708,
+              "gains": 82,
+              "losses": 64,
+              "model_used": 834,
+              "requests": 834,
+              "unlisted_quotes": 438
+            },
+            "unfinished": {
+              "different_span": 12,
+              "gains": 0,
+              "losses": 0,
+              "model_used": 12,
+              "requests": 12,
+              "unlisted_quotes": 6
+            },
+            "unmatched": {
+              "different_span": 115,
+              "gains": 18,
+              "losses": 0,
+              "model_used": 115,
+              "requests": 115,
+              "unlisted_quotes": 57
+            }
+          },
+          "exact": 227,
+          "exact_match": 18.9009159,
+          "f1": 26.13245902,
+          "hit": 519,
+          "mean_tokens": 0,
+          "questions": 1201,
+          "responses": {
+            "empty": 5,
+            "speaker": 107,
+            "statement": 1089
+          },
+          "same_source_exact": 225,
+          "unlisted_quotes": 677
+        }
+      },
+      "paired": {
+        "literal_hybrid_to_hybrid": {
+          "by_retrieval": {
+            "hit_to_hit": {
+              "after": 213,
+              "before": 214,
+              "n": 519
+            },
+            "miss_to_miss": {
+              "after": 0,
+              "before": 0,
+              "n": 682
+            }
+          },
+          "exact_delta_by_episode": {
+            "s01_e21": 2,
+            "s01_e22": 1,
+            "s02_e21": -1,
+            "s02_e22": -2,
+            "s03_e21": -2,
+            "s03_e22": 3,
+            "s04_e21": 1,
+            "s04_e22": -3
+          },
+          "exact_match": {
+            "difference_pp": -0.08326,
+            "episode_bootstrap_95_pp": [
+              -1.07047,
+              0.8427
+            ]
+          },
+          "f1": {
+            "difference_pp": -0.28119,
+            "episode_bootstrap_95_pp": [
+              -1.15866,
+              0.63643
+            ]
+          },
+          "losses": 22,
+          "shared_requests": 1196,
+          "ties": 1158,
+          "wins": 21
+        },
+        "literal_to_recognition": {
+          "by_retrieval": {
+            "hit_to_hit": {
+              "after": 227,
+              "before": 233,
+              "n": 519
+            },
+            "miss_to_miss": {
+              "after": 0,
+              "before": 0,
+              "n": 682
+            }
+          },
+          "exact_delta_by_episode": {
+            "s01_e21": 0,
+            "s01_e22": -1,
+            "s02_e21": -3,
+            "s02_e22": 1,
+            "s03_e21": 0,
+            "s03_e22": 0,
+            "s04_e21": 0,
+            "s04_e22": -3
+          },
+          "exact_match": {
+            "difference_pp": -0.49958,
+            "episode_bootstrap_95_pp": [
+              -1.20594,
+              0.09132
+            ]
+          },
+          "f1": {
+            "difference_pp": -0.1491,
+            "episode_bootstrap_95_pp": [
+              -0.96413,
+              0.85207
+            ]
+          },
+          "losses": 25,
+          "shared_requests": 1196,
+          "ties": 1157,
+          "wins": 19
+        },
+        "reader_to_hybrid": {
+          "by_retrieval": {
+            "hit_to_hit": {
+              "after": 213,
+              "before": 169,
+              "n": 519
+            },
+            "miss_to_miss": {
+              "after": 0,
+              "before": 0,
+              "n": 682
+            }
+          },
+          "exact_delta_by_episode": {
+            "s01_e21": 2,
+            "s01_e22": 5,
+            "s02_e21": 2,
+            "s02_e22": 5,
+            "s03_e21": 3,
+            "s03_e22": 10,
+            "s04_e21": 16,
+            "s04_e22": 1
+          },
+          "exact_match": {
+            "difference_pp": 3.66361,
+            "episode_bootstrap_95_pp": [
+              1.85529,
+              5.46654
+            ]
+          },
+          "f1": {
+            "difference_pp": 2.25401,
+            "episode_bootstrap_95_pp": [
+              0.69132,
+              3.7648
+            ]
+          },
+          "losses": 32,
+          "shared_requests": 1196,
+          "ties": 1093,
+          "wins": 76
+        },
+        "reader_to_quoted_only": {
+          "by_retrieval": {
+            "hit_to_hit": {
+              "after": 198,
+              "before": 169,
+              "n": 519
+            },
+            "miss_to_miss": {
+              "after": 0,
+              "before": 0,
+              "n": 682
+            }
+          },
+          "exact_delta_by_episode": {
+            "s01_e21": -1,
+            "s01_e22": 4,
+            "s02_e21": 1,
+            "s02_e22": 4,
+            "s03_e21": 1,
+            "s03_e22": 6,
+            "s04_e21": 14,
+            "s04_e22": 0
+          },
+          "exact_match": {
+            "difference_pp": 2.41465,
+            "episode_bootstrap_95_pp": [
+              0.63006,
+              4.20044
+            ]
+          },
+          "f1": {
+            "difference_pp": 0.60955,
+            "episode_bootstrap_95_pp": [
+              -0.7497,
+              1.97158
+            ]
+          },
+          "losses": 32,
+          "shared_requests": 1196,
+          "ties": 1108,
+          "wins": 61
+        },
+        "reader_to_recognition": {
+          "by_retrieval": {
+            "hit_to_hit": {
+              "after": 227,
+              "before": 169,
+              "n": 519
+            },
+            "miss_to_miss": {
+              "after": 0,
+              "before": 0,
+              "n": 682
+            }
+          },
+          "exact_delta_by_episode": {
+            "s01_e21": 4,
+            "s01_e22": 3,
+            "s02_e21": 5,
+            "s02_e22": 5,
+            "s03_e21": 7,
+            "s03_e22": 7,
+            "s04_e21": 22,
+            "s04_e22": 5
+          },
+          "exact_match": {
+            "difference_pp": 4.82931,
+            "episode_bootstrap_95_pp": [
+              3.22034,
+              6.78466
+            ]
+          },
+          "f1": {
+            "difference_pp": 3.58921,
+            "episode_bootstrap_95_pp": [
+              1.63739,
+              5.38312
+            ]
+          },
+          "losses": 65,
+          "shared_requests": 1196,
+          "ties": 1013,
+          "wins": 123
+        }
+      }
+    },
+    "bm25": {
+      "metrics": {
+        "hybrid": {
+          "by_reader_response": {
+            "abstained": {
+              "different_span": 0,
+              "gains": 0,
+              "losses": 0,
+              "model_used": 0,
+              "requests": 161,
+              "unlisted_quotes": 0
+            },
+            "speaker": {
+              "different_span": 18,
+              "gains": 7,
+              "losses": 1,
+              "model_used": 31,
+              "requests": 50,
+              "unlisted_quotes": 23
+            },
+            "statement": {
+              "different_span": 373,
+              "gains": 66,
+              "losses": 34,
+              "model_used": 497,
+              "requests": 851,
+              "unlisted_quotes": 426
+            },
+            "unfinished": {
+              "different_span": 1,
+              "gains": 0,
+              "losses": 0,
+              "model_used": 1,
+              "requests": 9,
+              "unlisted_quotes": 1
+            },
+            "unmatched": {
+              "different_span": 68,
+              "gains": 16,
+              "losses": 0,
+              "model_used": 68,
+              "requests": 125,
+              "unlisted_quotes": 35
+            }
+          },
+          "exact": 236,
+          "exact_match": 19.65029142,
+          "f1": 27.0726196,
+          "hit": 567,
+          "mean_tokens": 131.18,
+          "questions": 1201,
+          "responses": {
+            "abstained": 161,
+            "empty": 5,
+            "speaker": 98,
+            "statement": 872,
+            "unfinished": 8,
+            "unmatched": 57
+          },
+          "same_source_exact": 234,
+          "unlisted_quotes": 485
+        },
+        "literal": {
+          "by_reader_response": {
+            "abstained": {
+              "different_span": 161,
+              "gains": 18,
+              "losses": 0,
+              "model_used": 161,
+              "requests": 161,
+              "unlisted_quotes": 117
+            },
+            "speaker": {
+              "different_span": 38,
+              "gains": 12,
+              "losses": 1,
+              "model_used": 50,
+              "requests": 50,
+              "unlisted_quotes": 23
+            },
+            "statement": {
+              "different_span": 719,
+              "gains": 96,
+              "losses": 72,
+              "model_used": 851,
+              "requests": 851,
+              "unlisted_quotes": 426
+            },
+            "unfinished": {
+              "different_span": 9,
+              "gains": 0,
+              "losses": 0,
+              "model_used": 9,
+              "requests": 9,
+              "unlisted_quotes": 4
+            },
+            "unmatched": {
+              "different_span": 125,
+              "gains": 23,
+              "losses": 0,
+              "model_used": 125,
+              "requests": 125,
+              "unlisted_quotes": 59
+            }
+          },
+          "exact": 258,
+          "exact_match": 21.48209825,
+          "f1": 28.90051476,
+          "hit": 567,
+          "mean_tokens": 0,
+          "questions": 1201,
+          "responses": {
+            "empty": 5,
+            "speaker": 92,
+            "statement": 1104
+          },
+          "same_source_exact": 257,
+          "unlisted_quotes": 629
+        },
+        "literal_hybrid": {
+          "by_reader_response": {
+            "abstained": {
+              "different_span": 0,
+              "gains": 0,
+              "losses": 0,
+              "model_used": 0,
+              "requests": 161,
+              "unlisted_quotes": 0
+            },
+            "speaker": {
+              "different_span": 13,
+              "gains": 6,
+              "losses": 0,
+              "model_used": 25,
+              "requests": 50,
+              "unlisted_quotes": 23
+            },
+            "statement": {
+              "different_span": 380,
+              "gains": 63,
+              "losses": 30,
+              "model_used": 502,
+              "requests": 851,
+              "unlisted_quotes": 426
+            },
+            "unfinished": {
+              "different_span": 1,
+              "gains": 0,
+              "losses": 0,
+              "model_used": 1,
+              "requests": 9,
+              "unlisted_quotes": 1
+            },
+            "unmatched": {
+              "different_span": 63,
+              "gains": 16,
+              "losses": 0,
+              "model_used": 63,
+              "requests": 125,
+              "unlisted_quotes": 30
+            }
+          },
+          "exact": 237,
+          "exact_match": 19.73355537,
+          "f1": 27.27277392,
+          "hit": 567,
+          "mean_tokens": 131.18,
+          "questions": 1201,
+          "responses": {
+            "abstained": 161,
+            "empty": 5,
+            "speaker": 108,
+            "statement": 857,
+            "unfinished": 8,
+            "unmatched": 62
+          },
+          "same_source_exact": 236,
+          "unlisted_quotes": 480
+        },
+        "quoted_only": {
+          "by_reader_response": {
+            "abstained": {
+              "different_span": 0,
+              "gains": 0,
+              "losses": 0,
+              "model_used": 0,
+              "requests": 161,
+              "unlisted_quotes": 0
+            },
+            "speaker": {
+              "different_span": 18,
+              "gains": 7,
+              "losses": 1,
+              "model_used": 31,
+              "requests": 50,
+              "unlisted_quotes": 23
+            },
+            "statement": {
+              "different_span": 373,
+              "gains": 66,
+              "losses": 34,
+              "model_used": 497,
+              "requests": 851,
+              "unlisted_quotes": 426
+            },
+            "unfinished": {
+              "different_span": 0,
+              "gains": 0,
+              "losses": 0,
+              "model_used": 0,
+              "requests": 9,
+              "unlisted_quotes": 0
+            },
+            "unmatched": {
+              "different_span": 0,
+              "gains": 0,
+              "losses": 0,
+              "model_used": 0,
+              "requests": 125,
+              "unlisted_quotes": 0
+            }
+          },
+          "exact": 220,
+          "exact_match": 18.31806828,
+          "f1": 25.3448927,
+          "hit": 567,
+          "mean_tokens": 131.18,
+          "questions": 1201,
+          "responses": {
+            "abstained": 161,
+            "empty": 5,
+            "speaker": 77,
+            "statement": 824,
+            "unfinished": 9,
+            "unmatched": 125
+          },
+          "same_source_exact": 218,
+          "unlisted_quotes": 449
+        },
+        "reader": {
+          "exact": 182,
+          "exact_match": 15.1540383,
+          "f1": 24.4179692,
+          "hit": 567,
+          "mean_tokens": 131.18,
+          "questions": 1201,
+          "responses": {
+            "abstained": 161,
+            "empty": 5,
+            "speaker": 50,
+            "statement": 851,
+            "unfinished": 9,
+            "unmatched": 125
+          },
+          "same_source_exact": 180,
+          "unlisted_quotes": 449
+        },
+        "recognition": {
+          "by_reader_response": {
+            "abstained": {
+              "different_span": 161,
+              "gains": 15,
+              "losses": 0,
+              "model_used": 161,
+              "requests": 161,
+              "unlisted_quotes": 117
+            },
+            "speaker": {
+              "different_span": 37,
+              "gains": 12,
+              "losses": 1,
+              "model_used": 50,
+              "requests": 50,
+              "unlisted_quotes": 23
+            },
+            "statement": {
+              "different_span": 713,
+              "gains": 94,
+              "losses": 73,
+              "model_used": 851,
+              "requests": 851,
+              "unlisted_quotes": 426
+            },
+            "unfinished": {
+              "different_span": 9,
+              "gains": 0,
+              "losses": 0,
+              "model_used": 9,
+              "requests": 9,
+              "unlisted_quotes": 4
+            },
+            "unmatched": {
+              "different_span": 125,
+              "gains": 20,
+              "losses": 0,
+              "model_used": 125,
+              "requests": 125,
+              "unlisted_quotes": 59
+            }
+          },
+          "exact": 249,
+          "exact_match": 20.73272273,
+          "f1": 28.53035527,
+          "hit": 567,
+          "mean_tokens": 0,
+          "questions": 1201,
+          "responses": {
+            "empty": 5,
+            "speaker": 99,
+            "statement": 1097
+          },
+          "same_source_exact": 247,
+          "unlisted_quotes": 629
+        }
+      },
+      "paired": {
+        "literal_hybrid_to_hybrid": {
+          "by_retrieval": {
+            "hit_to_hit": {
+              "after": 236,
+              "before": 237,
+              "n": 567
+            },
+            "miss_to_miss": {
+              "after": 0,
+              "before": 0,
+              "n": 634
+            }
+          },
+          "exact_delta_by_episode": {
+            "s01_e21": 2,
+            "s01_e22": 3,
+            "s02_e21": -1,
+            "s02_e22": -2,
+            "s03_e21": -3,
+            "s03_e22": 3,
+            "s04_e21": 2,
+            "s04_e22": -5
+          },
+          "exact_match": {
+            "difference_pp": -0.08326,
+            "episode_bootstrap_95_pp": [
+              -1.47314,
+              1.13636
+            ]
+          },
+          "f1": {
+            "difference_pp": -0.20015,
+            "episode_bootstrap_95_pp": [
+              -1.3448,
+              0.76752
+            ]
+          },
+          "losses": 24,
+          "shared_requests": 1196,
+          "ties": 1154,
+          "wins": 23
+        },
+        "literal_to_recognition": {
+          "by_retrieval": {
+            "hit_to_hit": {
+              "after": 249,
+              "before": 258,
+              "n": 567
+            },
+            "miss_to_miss": {
+              "after": 0,
+              "before": 0,
+              "n": 634
+            }
+          },
+          "exact_delta_by_episode": {
+            "s01_e21": 0,
+            "s01_e22": 1,
+            "s02_e21": -4,
+            "s02_e22": 1,
+            "s03_e21": -2,
+            "s03_e22": 0,
+            "s04_e21": 0,
+            "s04_e22": -5
+          },
+          "exact_match": {
+            "difference_pp": -0.74938,
+            "episode_bootstrap_95_pp": [
+              -1.80995,
+              0.1692
+            ]
+          },
+          "f1": {
+            "difference_pp": -0.37016,
+            "episode_bootstrap_95_pp": [
+              -1.43759,
+              0.73718
+            ]
+          },
+          "losses": 29,
+          "shared_requests": 1196,
+          "ties": 1152,
+          "wins": 20
+        },
+        "reader_to_hybrid": {
+          "by_retrieval": {
+            "hit_to_hit": {
+              "after": 236,
+              "before": 182,
+              "n": 567
+            },
+            "miss_to_miss": {
+              "after": 0,
+              "before": 0,
+              "n": 634
+            }
+          },
+          "exact_delta_by_episode": {
+            "s01_e21": 3,
+            "s01_e22": 11,
+            "s02_e21": 1,
+            "s02_e22": 5,
+            "s03_e21": 5,
+            "s03_e22": 10,
+            "s04_e21": 19,
+            "s04_e22": 0
+          },
+          "exact_match": {
+            "difference_pp": 4.49625,
+            "episode_bootstrap_95_pp": [
+              2.15356,
+              6.60511
+            ]
+          },
+          "f1": {
+            "difference_pp": 2.65465,
+            "episode_bootstrap_95_pp": [
+              0.91675,
+              4.25019
+            ]
+          },
+          "losses": 35,
+          "shared_requests": 1196,
+          "ties": 1077,
+          "wins": 89
+        },
+        "reader_to_quoted_only": {
+          "by_retrieval": {
+            "hit_to_hit": {
+              "after": 220,
+              "before": 182,
+              "n": 567
+            },
+            "miss_to_miss": {
+              "after": 0,
+              "before": 0,
+              "n": 634
+            }
+          },
+          "exact_delta_by_episode": {
+            "s01_e21": 0,
+            "s01_e22": 10,
+            "s02_e21": 0,
+            "s02_e22": 4,
+            "s03_e21": 3,
+            "s03_e22": 6,
+            "s04_e21": 16,
+            "s04_e22": -1
+          },
+          "exact_match": {
+            "difference_pp": 3.16403,
+            "episode_bootstrap_95_pp": [
+              0.9106,
+              5.25568
+            ]
+          },
+          "f1": {
+            "difference_pp": 0.92692,
+            "episode_bootstrap_95_pp": [
+              -0.49104,
+              2.30687
+            ]
+          },
+          "losses": 35,
+          "shared_requests": 1196,
+          "ties": 1093,
+          "wins": 73
+        },
+        "reader_to_recognition": {
+          "by_retrieval": {
+            "hit_to_hit": {
+              "after": 249,
+              "before": 182,
+              "n": 567
+            },
+            "miss_to_miss": {
+              "after": 0,
+              "before": 0,
+              "n": 634
+            }
+          },
+          "exact_delta_by_episode": {
+            "s01_e21": 4,
+            "s01_e22": 8,
+            "s02_e21": 4,
+            "s02_e22": 3,
+            "s03_e21": 9,
+            "s03_e22": 8,
+            "s04_e21": 25,
+            "s04_e22": 6
+          },
+          "exact_match": {
+            "difference_pp": 5.57868,
+            "episode_bootstrap_95_pp": [
+              3.7234,
+              7.69231
+            ]
+          },
+          "f1": {
+            "difference_pp": 4.11239,
+            "episode_bootstrap_95_pp": [
+              2.36403,
+              5.70191
+            ]
+          },
+          "losses": 74,
+          "shared_requests": 1196,
+          "ties": 986,
+          "wins": 141
+        }
+      }
+    },
+    "bm25_local_idf": {
+      "metrics": {
+        "hybrid": {
+          "by_reader_response": {
+            "abstained": {
+              "different_span": 0,
+              "gains": 0,
+              "losses": 0,
+              "model_used": 0,
+              "requests": 167,
+              "unlisted_quotes": 0
+            },
+            "speaker": {
+              "different_span": 16,
+              "gains": 7,
+              "losses": 1,
+              "model_used": 29,
+              "requests": 48,
+              "unlisted_quotes": 20
+            },
+            "statement": {
+              "different_span": 364,
+              "gains": 73,
+              "losses": 40,
+              "model_used": 485,
+              "requests": 846,
+              "unlisted_quotes": 360
+            },
+            "unfinished": {
+              "different_span": 2,
+              "gains": 1,
+              "losses": 0,
+              "model_used": 2,
+              "requests": 12,
+              "unlisted_quotes": 1
+            },
+            "unmatched": {
+              "different_span": 62,
+              "gains": 17,
+              "losses": 0,
+              "model_used": 62,
+              "requests": 123,
+              "unlisted_quotes": 27
+            }
+          },
+          "exact": 260,
+          "exact_match": 21.64862614,
+          "f1": 30.44607187,
+          "hit": 643,
+          "mean_tokens": 133.65,
+          "questions": 1201,
+          "responses": {
+            "abstained": 167,
+            "empty": 5,
+            "speaker": 80,
+            "statement": 878,
+            "unfinished": 10,
+            "unmatched": 61
+          },
+          "same_source_exact": 257,
+          "unlisted_quotes": 408
+        },
+        "literal": {
+          "by_reader_response": {
+            "abstained": {
+              "different_span": 167,
+              "gains": 18,
+              "losses": 0,
+              "model_used": 167,
+              "requests": 167,
+              "unlisted_quotes": 116
+            },
+            "speaker": {
+              "different_span": 36,
+              "gains": 13,
+              "losses": 1,
+              "model_used": 48,
+              "requests": 48,
+              "unlisted_quotes": 20
+            },
+            "statement": {
+              "different_span": 712,
+              "gains": 106,
+              "losses": 80,
+              "model_used": 846,
+              "requests": 846,
+              "unlisted_quotes": 360
+            },
+            "unfinished": {
+              "different_span": 12,
+              "gains": 1,
+              "losses": 0,
+              "model_used": 12,
+              "requests": 12,
+              "unlisted_quotes": 2
+            },
+            "unmatched": {
+              "different_span": 123,
+              "gains": 25,
+              "losses": 0,
+              "model_used": 123,
+              "requests": 123,
+              "unlisted_quotes": 55
+            }
+          },
+          "exact": 285,
+          "exact_match": 23.73022481,
+          "f1": 32.55812583,
+          "hit": 643,
+          "mean_tokens": 0,
+          "questions": 1201,
+          "responses": {
+            "empty": 5,
+            "speaker": 76,
+            "statement": 1120
+          },
+          "same_source_exact": 283,
+          "unlisted_quotes": 553
+        },
+        "literal_hybrid": {
+          "by_reader_response": {
+            "abstained": {
+              "different_span": 0,
+              "gains": 0,
+              "losses": 0,
+              "model_used": 0,
+              "requests": 167,
+              "unlisted_quotes": 0
+            },
+            "speaker": {
+              "different_span": 12,
+              "gains": 6,
+              "losses": 0,
+              "model_used": 24,
+              "requests": 48,
+              "unlisted_quotes": 20
+            },
+            "statement": {
+              "different_span": 361,
+              "gains": 70,
+              "losses": 36,
+              "model_used": 482,
+              "requests": 846,
+              "unlisted_quotes": 360
+            },
+            "unfinished": {
+              "different_span": 1,
+              "gains": 0,
+              "losses": 0,
+              "model_used": 1,
+              "requests": 12,
+              "unlisted_quotes": 1
+            },
+            "unmatched": {
+              "different_span": 58,
+              "gains": 18,
+              "losses": 0,
+              "model_used": 58,
+              "requests": 123,
+              "unlisted_quotes": 24
+            }
+          },
+          "exact": 261,
+          "exact_match": 21.73189009,
+          "f1": 30.60782791,
+          "hit": 643,
+          "mean_tokens": 133.65,
+          "questions": 1201,
+          "responses": {
+            "abstained": 167,
+            "empty": 5,
+            "speaker": 89,
+            "statement": 864,
+            "unfinished": 11,
+            "unmatched": 65
+          },
+          "same_source_exact": 259,
+          "unlisted_quotes": 405
+        },
+        "quoted_only": {
+          "by_reader_response": {
+            "abstained": {
+              "different_span": 0,
+              "gains": 0,
+              "losses": 0,
+              "model_used": 0,
+              "requests": 167,
+              "unlisted_quotes": 0
+            },
+            "speaker": {
+              "different_span": 16,
+              "gains": 7,
+              "losses": 1,
+              "model_used": 29,
+              "requests": 48,
+              "unlisted_quotes": 20
+            },
+            "statement": {
+              "different_span": 364,
+              "gains": 73,
+              "losses": 40,
+              "model_used": 485,
+              "requests": 846,
+              "unlisted_quotes": 360
+            },
+            "unfinished": {
+              "different_span": 0,
+              "gains": 0,
+              "losses": 0,
+              "model_used": 0,
+              "requests": 12,
+              "unlisted_quotes": 0
+            },
+            "unmatched": {
+              "different_span": 0,
+              "gains": 0,
+              "losses": 0,
+              "model_used": 0,
+              "requests": 123,
+              "unlisted_quotes": 0
+            }
+          },
+          "exact": 242,
+          "exact_match": 20.1498751,
+          "f1": 28.48936912,
+          "hit": 643,
+          "mean_tokens": 133.65,
+          "questions": 1201,
+          "responses": {
+            "abstained": 167,
+            "empty": 5,
+            "speaker": 62,
+            "statement": 832,
+            "unfinished": 12,
+            "unmatched": 123
+          },
+          "same_source_exact": 239,
+          "unlisted_quotes": 380
+        },
+        "reader": {
+          "exact": 203,
+          "exact_match": 16.90258118,
+          "f1": 27.40564196,
+          "hit": 643,
+          "mean_tokens": 133.65,
+          "questions": 1201,
+          "responses": {
+            "abstained": 167,
+            "empty": 5,
+            "speaker": 48,
+            "statement": 846,
+            "unfinished": 12,
+            "unmatched": 123
+          },
+          "same_source_exact": 200,
+          "unlisted_quotes": 380
+        },
+        "recognition": {
+          "by_reader_response": {
+            "abstained": {
+              "different_span": 167,
+              "gains": 17,
+              "losses": 0,
+              "model_used": 167,
+              "requests": 167,
+              "unlisted_quotes": 116
+            },
+            "speaker": {
+              "different_span": 35,
+              "gains": 13,
+              "losses": 1,
+              "model_used": 48,
+              "requests": 48,
+              "unlisted_quotes": 20
+            },
+            "statement": {
+              "different_span": 710,
+              "gains": 107,
+              "losses": 81,
+              "model_used": 846,
+              "requests": 846,
+              "unlisted_quotes": 360
+            },
+            "unfinished": {
+              "different_span": 12,
+              "gains": 1,
+              "losses": 0,
+              "model_used": 12,
+              "requests": 12,
+              "unlisted_quotes": 2
+            },
+            "unmatched": {
+              "different_span": 123,
+              "gains": 21,
+              "losses": 0,
+              "model_used": 123,
+              "requests": 123,
+              "unlisted_quotes": 55
+            }
+          },
+          "exact": 280,
+          "exact_match": 23.31390508,
+          "f1": 32.45415877,
+          "hit": 643,
+          "mean_tokens": 0,
+          "questions": 1201,
+          "responses": {
+            "empty": 5,
+            "speaker": 80,
+            "statement": 1116
+          },
+          "same_source_exact": 276,
+          "unlisted_quotes": 553
+        }
+      },
+      "paired": {
+        "literal_hybrid_to_hybrid": {
+          "by_retrieval": {
+            "hit_to_hit": {
+              "after": 260,
+              "before": 261,
+              "n": 643
+            },
+            "miss_to_miss": {
+              "after": 0,
+              "before": 0,
+              "n": 558
+            }
+          },
+          "exact_delta_by_episode": {
+            "s01_e21": 3,
+            "s01_e22": 3,
+            "s02_e21": -1,
+            "s02_e22": -2,
+            "s03_e21": -4,
+            "s03_e22": 2,
+            "s04_e21": 3,
+            "s04_e22": -5
+          },
+          "exact_match": {
+            "difference_pp": -0.08326,
+            "episode_bootstrap_95_pp": [
+              -1.6309,
+              1.22699
+            ]
+          },
+          "f1": {
+            "difference_pp": -0.16176,
+            "episode_bootstrap_95_pp": [
+              -1.33688,
+              0.83938
+            ]
+          },
+          "losses": 25,
+          "shared_requests": 1196,
+          "ties": 1152,
+          "wins": 24
+        },
+        "literal_to_recognition": {
+          "by_retrieval": {
+            "hit_to_hit": {
+              "after": 280,
+              "before": 285,
+              "n": 643
+            },
+            "miss_to_miss": {
+              "after": 0,
+              "before": 0,
+              "n": 558
+            }
+          },
+          "exact_delta_by_episode": {
+            "s01_e21": -1,
+            "s01_e22": 1,
+            "s02_e21": -3,
+            "s02_e22": 1,
+            "s03_e21": 0,
+            "s03_e22": -1,
+            "s04_e21": 3,
+            "s04_e22": -5
+          },
+          "exact_match": {
+            "difference_pp": -0.41632,
+            "episode_bootstrap_95_pp": [
+              -1.59046,
+              0.56457
+            ]
+          },
+          "f1": {
+            "difference_pp": -0.10397,
+            "episode_bootstrap_95_pp": [
+              -1.12472,
+              0.87245
+            ]
+          },
+          "losses": 32,
+          "shared_requests": 1196,
+          "ties": 1142,
+          "wins": 27
+        },
+        "reader_to_hybrid": {
+          "by_retrieval": {
+            "hit_to_hit": {
+              "after": 260,
+              "before": 203,
+              "n": 643
+            },
+            "miss_to_miss": {
+              "after": 0,
+              "before": 0,
+              "n": 558
+            }
+          },
+          "exact_delta_by_episode": {
+            "s01_e21": 4,
+            "s01_e22": 8,
+            "s02_e21": 2,
+            "s02_e22": 5,
+            "s03_e21": 7,
+            "s03_e22": 8,
+            "s04_e21": 23,
+            "s04_e22": 0
+          },
+          "exact_match": {
+            "difference_pp": 4.74604,
+            "episode_bootstrap_95_pp": [
+              2.47229,
+              7.06476
+            ]
+          },
+          "f1": {
+            "difference_pp": 3.04043,
+            "episode_bootstrap_95_pp": [
+              1.17485,
+              4.69097
+            ]
+          },
+          "losses": 41,
+          "shared_requests": 1196,
+          "ties": 1062,
+          "wins": 98
+        },
+        "reader_to_quoted_only": {
+          "by_retrieval": {
+            "hit_to_hit": {
+              "after": 242,
+              "before": 203,
+              "n": 643
+            },
+            "miss_to_miss": {
+              "after": 0,
+              "before": 0,
+              "n": 558
+            }
+          },
+          "exact_delta_by_episode": {
+            "s01_e21": 0,
+            "s01_e22": 7,
+            "s02_e21": 1,
+            "s02_e22": 4,
+            "s03_e21": 3,
+            "s03_e22": 4,
+            "s04_e21": 21,
+            "s04_e22": -1
+          },
+          "exact_match": {
+            "difference_pp": 3.24729,
+            "episode_bootstrap_95_pp": [
+              0.87789,
+              5.82386
+            ]
+          },
+          "f1": {
+            "difference_pp": 1.08373,
+            "episode_bootstrap_95_pp": [
+              -0.5237,
+              2.75435
+            ]
+          },
+          "losses": 41,
+          "shared_requests": 1196,
+          "ties": 1080,
+          "wins": 80
+        },
+        "reader_to_recognition": {
+          "by_retrieval": {
+            "hit_to_hit": {
+              "after": 280,
+              "before": 203,
+              "n": 643
+            },
+            "miss_to_miss": {
+              "after": 0,
+              "before": 0,
+              "n": 558
+            }
+          },
+          "exact_delta_by_episode": {
+            "s01_e21": 3,
+            "s01_e22": 6,
+            "s02_e21": 7,
+            "s02_e22": 5,
+            "s03_e21": 13,
+            "s03_e22": 7,
+            "s04_e21": 29,
+            "s04_e22": 7
+          },
+          "exact_match": {
+            "difference_pp": 6.41132,
+            "episode_bootstrap_95_pp": [
+              4.13369,
+              8.94188
+            ]
+          },
+          "f1": {
+            "difference_pp": 5.04852,
+            "episode_bootstrap_95_pp": [
+              2.72584,
+              6.97309
+            ]
+          },
+          "losses": 82,
+          "shared_requests": 1196,
+          "ties": 960,
+          "wins": 159
+        }
+      }
+    },
+    "bm25_replies": {
+      "metrics": {
+        "hybrid": {
+          "by_reader_response": {
+            "abstained": {
+              "different_span": 0,
+              "gains": 0,
+              "losses": 0,
+              "model_used": 0,
+              "requests": 210,
+              "unlisted_quotes": 0
+            },
+            "speaker": {
+              "different_span": 14,
+              "gains": 6,
+              "losses": 1,
+              "model_used": 25,
+              "requests": 46,
+              "unlisted_quotes": 21
+            },
+            "statement": {
+              "different_span": 352,
+              "gains": 69,
+              "losses": 34,
+              "model_used": 469,
+              "requests": 807,
+              "unlisted_quotes": 356
+            },
+            "unfinished": {
+              "different_span": 2,
+              "gains": 1,
+              "losses": 0,
+              "model_used": 2,
+              "requests": 12,
+              "unlisted_quotes": 1
+            },
+            "unmatched": {
+              "different_span": 60,
+              "gains": 19,
+              "losses": 0,
+              "model_used": 60,
+              "requests": 121,
+              "unlisted_quotes": 25
+            }
+          },
+          "exact": 253,
+          "exact_match": 21.06577852,
+          "f1": 29.00128542,
+          "hit": 599,
+          "mean_tokens": 133.51,
+          "questions": 1201,
+          "responses": {
+            "abstained": 210,
+            "empty": 5,
+            "speaker": 76,
+            "statement": 839,
+            "unfinished": 10,
+            "unmatched": 61
+          },
+          "same_source_exact": 250,
+          "unlisted_quotes": 403
+        },
+        "literal": {
+          "by_reader_response": {
+            "abstained": {
+              "different_span": 210,
+              "gains": 18,
+              "losses": 0,
+              "model_used": 210,
+              "requests": 210,
+              "unlisted_quotes": 164
+            },
+            "speaker": {
+              "different_span": 35,
+              "gains": 12,
+              "losses": 1,
+              "model_used": 46,
+              "requests": 46,
+              "unlisted_quotes": 21
+            },
+            "statement": {
+              "different_span": 677,
+              "gains": 99,
+              "losses": 74,
+              "model_used": 807,
+              "requests": 807,
+              "unlisted_quotes": 356
+            },
+            "unfinished": {
+              "different_span": 12,
+              "gains": 1,
+              "losses": 0,
+              "model_used": 12,
+              "requests": 12,
+              "unlisted_quotes": 2
+            },
+            "unmatched": {
+              "different_span": 121,
+              "gains": 25,
+              "losses": 0,
+              "model_used": 121,
+              "requests": 121,
+              "unlisted_quotes": 54
+            }
+          },
+          "exact": 273,
+          "exact_match": 22.73105745,
+          "f1": 30.94656458,
+          "hit": 599,
+          "mean_tokens": 0,
+          "questions": 1201,
+          "responses": {
+            "empty": 5,
+            "speaker": 70,
+            "statement": 1126
+          },
+          "same_source_exact": 272,
+          "unlisted_quotes": 597
+        },
+        "literal_hybrid": {
+          "by_reader_response": {
+            "abstained": {
+              "different_span": 0,
+              "gains": 0,
+              "losses": 0,
+              "model_used": 0,
+              "requests": 210,
+              "unlisted_quotes": 0
+            },
+            "speaker": {
+              "different_span": 11,
+              "gains": 5,
+              "losses": 0,
+              "model_used": 22,
+              "requests": 46,
+              "unlisted_quotes": 21
+            },
+            "statement": {
+              "different_span": 348,
+              "gains": 66,
+              "losses": 32,
+              "model_used": 467,
+              "requests": 807,
+              "unlisted_quotes": 356
+            },
+            "unfinished": {
+              "different_span": 2,
+              "gains": 0,
+              "losses": 0,
+              "model_used": 2,
+              "requests": 12,
+              "unlisted_quotes": 1
+            },
+            "unmatched": {
+              "different_span": 55,
+              "gains": 19,
+              "losses": 0,
+              "model_used": 55,
+              "requests": 121,
+              "unlisted_quotes": 22
+            }
+          },
+          "exact": 251,
+          "exact_match": 20.89925062,
+          "f1": 28.97727433,
+          "hit": 599,
+          "mean_tokens": 133.51,
+          "questions": 1201,
+          "responses": {
+            "abstained": 210,
+            "empty": 5,
+            "speaker": 83,
+            "statement": 827,
+            "unfinished": 10,
+            "unmatched": 66
+          },
+          "same_source_exact": 249,
+          "unlisted_quotes": 400
+        },
+        "quoted_only": {
+          "by_reader_response": {
+            "abstained": {
+              "different_span": 0,
+              "gains": 0,
+              "losses": 0,
+              "model_used": 0,
+              "requests": 210,
+              "unlisted_quotes": 0
+            },
+            "speaker": {
+              "different_span": 14,
+              "gains": 6,
+              "losses": 1,
+              "model_used": 25,
+              "requests": 46,
+              "unlisted_quotes": 21
+            },
+            "statement": {
+              "different_span": 352,
+              "gains": 69,
+              "losses": 34,
+              "model_used": 469,
+              "requests": 807,
+              "unlisted_quotes": 356
+            },
+            "unfinished": {
+              "different_span": 0,
+              "gains": 0,
+              "losses": 0,
+              "model_used": 0,
+              "requests": 12,
+              "unlisted_quotes": 0
+            },
+            "unmatched": {
+              "different_span": 0,
+              "gains": 0,
+              "losses": 0,
+              "model_used": 0,
+              "requests": 121,
+              "unlisted_quotes": 0
+            }
+          },
+          "exact": 233,
+          "exact_match": 19.40049958,
+          "f1": 27.01544029,
+          "hit": 599,
+          "mean_tokens": 133.51,
+          "questions": 1201,
+          "responses": {
+            "abstained": 210,
+            "empty": 5,
+            "speaker": 59,
+            "statement": 794,
+            "unfinished": 12,
+            "unmatched": 121
+          },
+          "same_source_exact": 230,
+          "unlisted_quotes": 377
+        },
+        "reader": {
+          "exact": 193,
+          "exact_match": 16.06994172,
+          "f1": 25.89689827,
+          "hit": 599,
+          "mean_tokens": 133.51,
+          "questions": 1201,
+          "responses": {
+            "abstained": 210,
+            "empty": 5,
+            "speaker": 46,
+            "statement": 807,
+            "unfinished": 12,
+            "unmatched": 121
+          },
+          "same_source_exact": 190,
+          "unlisted_quotes": 377
+        },
+        "recognition": {
+          "by_reader_response": {
+            "abstained": {
+              "different_span": 210,
+              "gains": 17,
+              "losses": 0,
+              "model_used": 210,
+              "requests": 210,
+              "unlisted_quotes": 164
+            },
+            "speaker": {
+              "different_span": 35,
+              "gains": 12,
+              "losses": 1,
+              "model_used": 46,
+              "requests": 46,
+              "unlisted_quotes": 21
+            },
+            "statement": {
+              "different_span": 678,
+              "gains": 100,
+              "losses": 75,
+              "model_used": 807,
+              "requests": 807,
+              "unlisted_quotes": 356
+            },
+            "unfinished": {
+              "different_span": 12,
+              "gains": 1,
+              "losses": 0,
+              "model_used": 12,
+              "requests": 12,
+              "unlisted_quotes": 2
+            },
+            "unmatched": {
+              "different_span": 121,
+              "gains": 22,
+              "losses": 0,
+              "model_used": 121,
+              "requests": 121,
+              "unlisted_quotes": 54
+            }
+          },
+          "exact": 269,
+          "exact_match": 22.39800167,
+          "f1": 30.76666872,
+          "hit": 599,
+          "mean_tokens": 0,
+          "questions": 1201,
+          "responses": {
+            "empty": 5,
+            "speaker": 74,
+            "statement": 1122
+          },
+          "same_source_exact": 266,
+          "unlisted_quotes": 597
+        }
+      },
+      "paired": {
+        "literal_hybrid_to_hybrid": {
+          "by_retrieval": {
+            "hit_to_hit": {
+              "after": 253,
+              "before": 251,
+              "n": 599
+            },
+            "miss_to_miss": {
+              "after": 0,
+              "before": 0,
+              "n": 602
+            }
+          },
+          "exact_delta_by_episode": {
+            "s01_e21": 2,
+            "s01_e22": 4,
+            "s02_e21": -1,
+            "s02_e22": -2,
+            "s03_e21": -1,
+            "s03_e22": 2,
+            "s04_e21": 3,
+            "s04_e22": -5
+          },
+          "exact_match": {
+            "difference_pp": 0.16653,
+            "episode_bootstrap_95_pp": [
+              -1.23566,
+              1.34529
+            ]
+          },
+          "f1": {
+            "difference_pp": 0.02401,
+            "episode_bootstrap_95_pp": [
+              -1.09439,
+              0.92616
+            ]
+          },
+          "losses": 21,
+          "shared_requests": 1196,
+          "ties": 1157,
+          "wins": 23
+        },
+        "literal_to_recognition": {
+          "by_retrieval": {
+            "hit_to_hit": {
+              "after": 269,
+              "before": 273,
+              "n": 599
+            },
+            "miss_to_miss": {
+              "after": 0,
+              "before": 0,
+              "n": 602
+            }
+          },
+          "exact_delta_by_episode": {
+            "s01_e21": -1,
+            "s01_e22": 2,
+            "s02_e21": -3,
+            "s02_e22": 1,
+            "s03_e21": 0,
+            "s03_e22": -1,
+            "s04_e21": 3,
+            "s04_e22": -5
+          },
+          "exact_match": {
+            "difference_pp": -0.33306,
+            "episode_bootstrap_95_pp": [
+              -1.54827,
+              0.69124
+            ]
+          },
+          "f1": {
+            "difference_pp": -0.1799,
+            "episode_bootstrap_95_pp": [
+              -1.17018,
+              0.70884
+            ]
+          },
+          "losses": 30,
+          "shared_requests": 1196,
+          "ties": 1145,
+          "wins": 26
+        },
+        "reader_to_hybrid": {
+          "by_retrieval": {
+            "hit_to_hit": {
+              "after": 253,
+              "before": 193,
+              "n": 599
+            },
+            "miss_to_miss": {
+              "after": 0,
+              "before": 0,
+              "n": 602
+            }
+          },
+          "exact_delta_by_episode": {
+            "s01_e21": 5,
+            "s01_e22": 9,
+            "s02_e21": 1,
+            "s02_e22": 6,
+            "s03_e21": 8,
+            "s03_e22": 7,
+            "s04_e21": 22,
+            "s04_e22": 2
+          },
+          "exact_match": {
+            "difference_pp": 4.99584,
+            "episode_bootstrap_95_pp": [
+              2.89593,
+              7.06476
+            ]
+          },
+          "f1": {
+            "difference_pp": 3.10439,
+            "episode_bootstrap_95_pp": [
+              1.44977,
+              4.61531
+            ]
+          },
+          "losses": 35,
+          "shared_requests": 1196,
+          "ties": 1071,
+          "wins": 95
+        },
+        "reader_to_quoted_only": {
+          "by_retrieval": {
+            "hit_to_hit": {
+              "after": 233,
+              "before": 193,
+              "n": 599
+            },
+            "miss_to_miss": {
+              "after": 0,
+              "before": 0,
+              "n": 602
+            }
+          },
+          "exact_delta_by_episode": {
+            "s01_e21": 0,
+            "s01_e22": 8,
+            "s02_e21": 0,
+            "s02_e22": 4,
+            "s03_e21": 4,
+            "s03_e22": 4,
+            "s04_e21": 19,
+            "s04_e22": 1
+          },
+          "exact_match": {
+            "difference_pp": 3.33056,
+            "episode_bootstrap_95_pp": [
+              1.1599,
+              5.56358
+            ]
+          },
+          "f1": {
+            "difference_pp": 1.11854,
+            "episode_bootstrap_95_pp": [
+              -0.28576,
+              2.5675
+            ]
+          },
+          "losses": 35,
+          "shared_requests": 1196,
+          "ties": 1091,
+          "wins": 75
+        },
+        "reader_to_recognition": {
+          "by_retrieval": {
+            "hit_to_hit": {
+              "after": 269,
+              "before": 193,
+              "n": 599
+            },
+            "miss_to_miss": {
+              "after": 0,
+              "before": 0,
+              "n": 602
+            }
+          },
+          "exact_delta_by_episode": {
+            "s01_e21": 2,
+            "s01_e22": 8,
+            "s02_e21": 5,
+            "s02_e22": 6,
+            "s03_e21": 11,
+            "s03_e22": 7,
+            "s04_e21": 28,
+            "s04_e22": 9
+          },
+          "exact_match": {
+            "difference_pp": 6.32806,
+            "episode_bootstrap_95_pp": [
+              3.99619,
+              8.80458
+            ]
+          },
+          "f1": {
+            "difference_pp": 4.86977,
+            "episode_bootstrap_95_pp": [
+              3.50803,
+              6.17444
+            ]
+          },
+          "losses": 76,
+          "shared_requests": 1196,
+          "ties": 973,
+          "wins": 152
+        }
+      }
+    },
+    "bm25_window": {
+      "metrics": {
+        "hybrid": {
+          "by_reader_response": {
+            "abstained": {
+              "different_span": 0,
+              "gains": 0,
+              "losses": 0,
+              "model_used": 0,
+              "requests": 161,
+              "unlisted_quotes": 0
+            },
+            "speaker": {
+              "different_span": 18,
+              "gains": 7,
+              "losses": 1,
+              "model_used": 31,
+              "requests": 50,
+              "unlisted_quotes": 23
+            },
+            "statement": {
+              "different_span": 373,
+              "gains": 66,
+              "losses": 34,
+              "model_used": 497,
+              "requests": 851,
+              "unlisted_quotes": 426
+            },
+            "unfinished": {
+              "different_span": 1,
+              "gains": 0,
+              "losses": 0,
+              "model_used": 1,
+              "requests": 9,
+              "unlisted_quotes": 1
+            },
+            "unmatched": {
+              "different_span": 68,
+              "gains": 16,
+              "losses": 0,
+              "model_used": 68,
+              "requests": 125,
+              "unlisted_quotes": 35
+            }
+          },
+          "exact": 236,
+          "exact_match": 19.65029142,
+          "f1": 27.0726196,
+          "hit": 567,
+          "mean_tokens": 131.18,
+          "questions": 1201,
+          "responses": {
+            "abstained": 161,
+            "empty": 5,
+            "speaker": 98,
+            "statement": 872,
+            "unfinished": 8,
+            "unmatched": 57
+          },
+          "same_source_exact": 234,
+          "unlisted_quotes": 485
+        },
+        "literal": {
+          "by_reader_response": {
+            "abstained": {
+              "different_span": 161,
+              "gains": 18,
+              "losses": 0,
+              "model_used": 161,
+              "requests": 161,
+              "unlisted_quotes": 117
+            },
+            "speaker": {
+              "different_span": 38,
+              "gains": 12,
+              "losses": 1,
+              "model_used": 50,
+              "requests": 50,
+              "unlisted_quotes": 23
+            },
+            "statement": {
+              "different_span": 719,
+              "gains": 96,
+              "losses": 72,
+              "model_used": 851,
+              "requests": 851,
+              "unlisted_quotes": 426
+            },
+            "unfinished": {
+              "different_span": 9,
+              "gains": 0,
+              "losses": 0,
+              "model_used": 9,
+              "requests": 9,
+              "unlisted_quotes": 4
+            },
+            "unmatched": {
+              "different_span": 125,
+              "gains": 23,
+              "losses": 0,
+              "model_used": 125,
+              "requests": 125,
+              "unlisted_quotes": 59
+            }
+          },
+          "exact": 258,
+          "exact_match": 21.48209825,
+          "f1": 28.90051476,
+          "hit": 567,
+          "mean_tokens": 0,
+          "questions": 1201,
+          "responses": {
+            "empty": 5,
+            "speaker": 92,
+            "statement": 1104
+          },
+          "same_source_exact": 257,
+          "unlisted_quotes": 629
+        },
+        "literal_hybrid": {
+          "by_reader_response": {
+            "abstained": {
+              "different_span": 0,
+              "gains": 0,
+              "losses": 0,
+              "model_used": 0,
+              "requests": 161,
+              "unlisted_quotes": 0
+            },
+            "speaker": {
+              "different_span": 13,
+              "gains": 6,
+              "losses": 0,
+              "model_used": 25,
+              "requests": 50,
+              "unlisted_quotes": 23
+            },
+            "statement": {
+              "different_span": 380,
+              "gains": 63,
+              "losses": 30,
+              "model_used": 502,
+              "requests": 851,
+              "unlisted_quotes": 426
+            },
+            "unfinished": {
+              "different_span": 1,
+              "gains": 0,
+              "losses": 0,
+              "model_used": 1,
+              "requests": 9,
+              "unlisted_quotes": 1
+            },
+            "unmatched": {
+              "different_span": 63,
+              "gains": 16,
+              "losses": 0,
+              "model_used": 63,
+              "requests": 125,
+              "unlisted_quotes": 30
+            }
+          },
+          "exact": 237,
+          "exact_match": 19.73355537,
+          "f1": 27.27277392,
+          "hit": 567,
+          "mean_tokens": 131.18,
+          "questions": 1201,
+          "responses": {
+            "abstained": 161,
+            "empty": 5,
+            "speaker": 108,
+            "statement": 857,
+            "unfinished": 8,
+            "unmatched": 62
+          },
+          "same_source_exact": 236,
+          "unlisted_quotes": 480
+        },
+        "quoted_only": {
+          "by_reader_response": {
+            "abstained": {
+              "different_span": 0,
+              "gains": 0,
+              "losses": 0,
+              "model_used": 0,
+              "requests": 161,
+              "unlisted_quotes": 0
+            },
+            "speaker": {
+              "different_span": 18,
+              "gains": 7,
+              "losses": 1,
+              "model_used": 31,
+              "requests": 50,
+              "unlisted_quotes": 23
+            },
+            "statement": {
+              "different_span": 373,
+              "gains": 66,
+              "losses": 34,
+              "model_used": 497,
+              "requests": 851,
+              "unlisted_quotes": 426
+            },
+            "unfinished": {
+              "different_span": 0,
+              "gains": 0,
+              "losses": 0,
+              "model_used": 0,
+              "requests": 9,
+              "unlisted_quotes": 0
+            },
+            "unmatched": {
+              "different_span": 0,
+              "gains": 0,
+              "losses": 0,
+              "model_used": 0,
+              "requests": 125,
+              "unlisted_quotes": 0
+            }
+          },
+          "exact": 220,
+          "exact_match": 18.31806828,
+          "f1": 25.3448927,
+          "hit": 567,
+          "mean_tokens": 131.18,
+          "questions": 1201,
+          "responses": {
+            "abstained": 161,
+            "empty": 5,
+            "speaker": 77,
+            "statement": 824,
+            "unfinished": 9,
+            "unmatched": 125
+          },
+          "same_source_exact": 218,
+          "unlisted_quotes": 449
+        },
+        "reader": {
+          "exact": 182,
+          "exact_match": 15.1540383,
+          "f1": 24.4179692,
+          "hit": 567,
+          "mean_tokens": 131.18,
+          "questions": 1201,
+          "responses": {
+            "abstained": 161,
+            "empty": 5,
+            "speaker": 50,
+            "statement": 851,
+            "unfinished": 9,
+            "unmatched": 125
+          },
+          "same_source_exact": 180,
+          "unlisted_quotes": 449
+        },
+        "recognition": {
+          "by_reader_response": {
+            "abstained": {
+              "different_span": 161,
+              "gains": 15,
+              "losses": 0,
+              "model_used": 161,
+              "requests": 161,
+              "unlisted_quotes": 117
+            },
+            "speaker": {
+              "different_span": 37,
+              "gains": 12,
+              "losses": 1,
+              "model_used": 50,
+              "requests": 50,
+              "unlisted_quotes": 23
+            },
+            "statement": {
+              "different_span": 713,
+              "gains": 94,
+              "losses": 73,
+              "model_used": 851,
+              "requests": 851,
+              "unlisted_quotes": 426
+            },
+            "unfinished": {
+              "different_span": 9,
+              "gains": 0,
+              "losses": 0,
+              "model_used": 9,
+              "requests": 9,
+              "unlisted_quotes": 4
+            },
+            "unmatched": {
+              "different_span": 125,
+              "gains": 20,
+              "losses": 0,
+              "model_used": 125,
+              "requests": 125,
+              "unlisted_quotes": 59
+            }
+          },
+          "exact": 249,
+          "exact_match": 20.73272273,
+          "f1": 28.53035527,
+          "hit": 567,
+          "mean_tokens": 0,
+          "questions": 1201,
+          "responses": {
+            "empty": 5,
+            "speaker": 99,
+            "statement": 1097
+          },
+          "same_source_exact": 247,
+          "unlisted_quotes": 629
+        }
+      },
+      "paired": {
+        "literal_hybrid_to_hybrid": {
+          "by_retrieval": {
+            "hit_to_hit": {
+              "after": 236,
+              "before": 237,
+              "n": 567
+            },
+            "miss_to_miss": {
+              "after": 0,
+              "before": 0,
+              "n": 634
+            }
+          },
+          "exact_delta_by_episode": {
+            "s01_e21": 2,
+            "s01_e22": 3,
+            "s02_e21": -1,
+            "s02_e22": -2,
+            "s03_e21": -3,
+            "s03_e22": 3,
+            "s04_e21": 2,
+            "s04_e22": -5
+          },
+          "exact_match": {
+            "difference_pp": -0.08326,
+            "episode_bootstrap_95_pp": [
+              -1.47314,
+              1.13636
+            ]
+          },
+          "f1": {
+            "difference_pp": -0.20015,
+            "episode_bootstrap_95_pp": [
+              -1.3448,
+              0.76752
+            ]
+          },
+          "losses": 24,
+          "shared_requests": 1196,
+          "ties": 1154,
+          "wins": 23
+        },
+        "literal_to_recognition": {
+          "by_retrieval": {
+            "hit_to_hit": {
+              "after": 249,
+              "before": 258,
+              "n": 567
+            },
+            "miss_to_miss": {
+              "after": 0,
+              "before": 0,
+              "n": 634
+            }
+          },
+          "exact_delta_by_episode": {
+            "s01_e21": 0,
+            "s01_e22": 1,
+            "s02_e21": -4,
+            "s02_e22": 1,
+            "s03_e21": -2,
+            "s03_e22": 0,
+            "s04_e21": 0,
+            "s04_e22": -5
+          },
+          "exact_match": {
+            "difference_pp": -0.74938,
+            "episode_bootstrap_95_pp": [
+              -1.80995,
+              0.1692
+            ]
+          },
+          "f1": {
+            "difference_pp": -0.37016,
+            "episode_bootstrap_95_pp": [
+              -1.43759,
+              0.73718
+            ]
+          },
+          "losses": 29,
+          "shared_requests": 1196,
+          "ties": 1152,
+          "wins": 20
+        },
+        "reader_to_hybrid": {
+          "by_retrieval": {
+            "hit_to_hit": {
+              "after": 236,
+              "before": 182,
+              "n": 567
+            },
+            "miss_to_miss": {
+              "after": 0,
+              "before": 0,
+              "n": 634
+            }
+          },
+          "exact_delta_by_episode": {
+            "s01_e21": 3,
+            "s01_e22": 11,
+            "s02_e21": 1,
+            "s02_e22": 5,
+            "s03_e21": 5,
+            "s03_e22": 10,
+            "s04_e21": 19,
+            "s04_e22": 0
+          },
+          "exact_match": {
+            "difference_pp": 4.49625,
+            "episode_bootstrap_95_pp": [
+              2.15356,
+              6.60511
+            ]
+          },
+          "f1": {
+            "difference_pp": 2.65465,
+            "episode_bootstrap_95_pp": [
+              0.91675,
+              4.25019
+            ]
+          },
+          "losses": 35,
+          "shared_requests": 1196,
+          "ties": 1077,
+          "wins": 89
+        },
+        "reader_to_quoted_only": {
+          "by_retrieval": {
+            "hit_to_hit": {
+              "after": 220,
+              "before": 182,
+              "n": 567
+            },
+            "miss_to_miss": {
+              "after": 0,
+              "before": 0,
+              "n": 634
+            }
+          },
+          "exact_delta_by_episode": {
+            "s01_e21": 0,
+            "s01_e22": 10,
+            "s02_e21": 0,
+            "s02_e22": 4,
+            "s03_e21": 3,
+            "s03_e22": 6,
+            "s04_e21": 16,
+            "s04_e22": -1
+          },
+          "exact_match": {
+            "difference_pp": 3.16403,
+            "episode_bootstrap_95_pp": [
+              0.9106,
+              5.25568
+            ]
+          },
+          "f1": {
+            "difference_pp": 0.92692,
+            "episode_bootstrap_95_pp": [
+              -0.49104,
+              2.30687
+            ]
+          },
+          "losses": 35,
+          "shared_requests": 1196,
+          "ties": 1093,
+          "wins": 73
+        },
+        "reader_to_recognition": {
+          "by_retrieval": {
+            "hit_to_hit": {
+              "after": 249,
+              "before": 182,
+              "n": 567
+            },
+            "miss_to_miss": {
+              "after": 0,
+              "before": 0,
+              "n": 634
+            }
+          },
+          "exact_delta_by_episode": {
+            "s01_e21": 4,
+            "s01_e22": 8,
+            "s02_e21": 4,
+            "s02_e22": 3,
+            "s03_e21": 9,
+            "s03_e22": 8,
+            "s04_e21": 25,
+            "s04_e22": 6
+          },
+          "exact_match": {
+            "difference_pp": 5.57868,
+            "episode_bootstrap_95_pp": [
+              3.7234,
+              7.69231
+            ]
+          },
+          "f1": {
+            "difference_pp": 4.11239,
+            "episode_bootstrap_95_pp": [
+              2.36403,
+              5.70191
+            ]
+          },
+          "losses": 74,
+          "shared_requests": 1196,
+          "ties": 986,
+          "wins": 141
+        }
+      }
+    },
+    "combined": {
+      "metrics": {
+        "hybrid": {
+          "by_reader_response": {
+            "abstained": {
+              "different_span": 0,
+              "gains": 0,
+              "losses": 0,
+              "model_used": 0,
+              "requests": 213,
+              "unlisted_quotes": 0
+            },
+            "speaker": {
+              "different_span": 14,
+              "gains": 6,
+              "losses": 1,
+              "model_used": 24,
+              "requests": 44,
+              "unlisted_quotes": 18
+            },
+            "statement": {
+              "different_span": 348,
+              "gains": 69,
+              "losses": 32,
+              "model_used": 465,
+              "requests": 809,
+              "unlisted_quotes": 355
+            },
+            "unfinished": {
+              "different_span": 2,
+              "gains": 1,
+              "losses": 0,
+              "model_used": 2,
+              "requests": 13,
+              "unlisted_quotes": 1
+            },
+            "unmatched": {
+              "different_span": 58,
+              "gains": 18,
+              "losses": 0,
+              "model_used": 58,
+              "requests": 117,
+              "unlisted_quotes": 23
+            }
+          },
+          "exact": 257,
+          "exact_match": 21.3988343,
+          "f1": 29.37433748,
+          "hit": 601,
+          "mean_tokens": 134.18,
+          "questions": 1201,
+          "responses": {
+            "abstained": 213,
+            "empty": 5,
+            "speaker": 75,
+            "statement": 838,
+            "unfinished": 11,
+            "unmatched": 59
+          },
+          "same_source_exact": 253,
+          "unlisted_quotes": 397
+        },
+        "literal": {
+          "by_reader_response": {
+            "abstained": {
+              "different_span": 213,
+              "gains": 18,
+              "losses": 0,
+              "model_used": 213,
+              "requests": 213,
+              "unlisted_quotes": 167
+            },
+            "speaker": {
+              "different_span": 34,
+              "gains": 12,
+              "losses": 1,
+              "model_used": 44,
+              "requests": 44,
+              "unlisted_quotes": 18
+            },
+            "statement": {
+              "different_span": 675,
+              "gains": 99,
+              "losses": 73,
+              "model_used": 809,
+              "requests": 809,
+              "unlisted_quotes": 355
+            },
+            "unfinished": {
+              "different_span": 13,
+              "gains": 1,
+              "losses": 0,
+              "model_used": 13,
+              "requests": 13,
+              "unlisted_quotes": 4
+            },
+            "unmatched": {
+              "different_span": 117,
+              "gains": 25,
+              "losses": 0,
+              "model_used": 117,
+              "requests": 117,
+              "unlisted_quotes": 51
+            }
+          },
+          "exact": 277,
+          "exact_match": 23.06411324,
+          "f1": 31.36412011,
+          "hit": 601,
+          "mean_tokens": 0,
+          "questions": 1201,
+          "responses": {
+            "empty": 5,
+            "speaker": 68,
+            "statement": 1128
+          },
+          "same_source_exact": 276,
+          "unlisted_quotes": 595
+        },
+        "literal_hybrid": {
+          "by_reader_response": {
+            "abstained": {
+              "different_span": 0,
+              "gains": 0,
+              "losses": 0,
+              "model_used": 0,
+              "requests": 213,
+              "unlisted_quotes": 0
+            },
+            "speaker": {
+              "different_span": 11,
+              "gains": 5,
+              "losses": 0,
+              "model_used": 21,
+              "requests": 44,
+              "unlisted_quotes": 18
+            },
+            "statement": {
+              "different_span": 344,
+              "gains": 65,
+              "losses": 30,
+              "model_used": 467,
+              "requests": 809,
+              "unlisted_quotes": 355
+            },
+            "unfinished": {
+              "different_span": 2,
+              "gains": 0,
+              "losses": 0,
+              "model_used": 2,
+              "requests": 13,
+              "unlisted_quotes": 1
+            },
+            "unmatched": {
+              "different_span": 54,
+              "gains": 19,
+              "losses": 0,
+              "model_used": 54,
+              "requests": 117,
+              "unlisted_quotes": 20
+            }
+          },
+          "exact": 255,
+          "exact_match": 21.23230641,
+          "f1": 29.35838853,
+          "hit": 601,
+          "mean_tokens": 134.18,
+          "questions": 1201,
+          "responses": {
+            "abstained": 213,
+            "empty": 5,
+            "speaker": 81,
+            "statement": 828,
+            "unfinished": 11,
+            "unmatched": 63
+          },
+          "same_source_exact": 252,
+          "unlisted_quotes": 394
+        },
+        "quoted_only": {
+          "by_reader_response": {
+            "abstained": {
+              "different_span": 0,
+              "gains": 0,
+              "losses": 0,
+              "model_used": 0,
+              "requests": 213,
+              "unlisted_quotes": 0
+            },
+            "speaker": {
+              "different_span": 14,
+              "gains": 6,
+              "losses": 1,
+              "model_used": 24,
+              "requests": 44,
+              "unlisted_quotes": 18
+            },
+            "statement": {
+              "different_span": 348,
+              "gains": 69,
+              "losses": 32,
+              "model_used": 465,
+              "requests": 809,
+              "unlisted_quotes": 355
+            },
+            "unfinished": {
+              "different_span": 0,
+              "gains": 0,
+              "losses": 0,
+              "model_used": 0,
+              "requests": 13,
+              "unlisted_quotes": 0
+            },
+            "unmatched": {
+              "different_span": 0,
+              "gains": 0,
+              "losses": 0,
+              "model_used": 0,
+              "requests": 117,
+              "unlisted_quotes": 0
+            }
+          },
+          "exact": 238,
+          "exact_match": 19.81681932,
+          "f1": 27.40514514,
+          "hit": 601,
+          "mean_tokens": 134.18,
+          "questions": 1201,
+          "responses": {
+            "abstained": 213,
+            "empty": 5,
+            "speaker": 59,
+            "statement": 794,
+            "unfinished": 13,
+            "unmatched": 117
+          },
+          "same_source_exact": 234,
+          "unlisted_quotes": 373
+        },
+        "reader": {
+          "exact": 196,
+          "exact_match": 16.31973356,
+          "f1": 26.1558064,
+          "hit": 601,
+          "mean_tokens": 134.18,
+          "questions": 1201,
+          "responses": {
+            "abstained": 213,
+            "empty": 5,
+            "speaker": 44,
+            "statement": 809,
+            "unfinished": 13,
+            "unmatched": 117
+          },
+          "same_source_exact": 192,
+          "unlisted_quotes": 373
+        },
+        "recognition": {
+          "by_reader_response": {
+            "abstained": {
+              "different_span": 213,
+              "gains": 17,
+              "losses": 0,
+              "model_used": 213,
+              "requests": 213,
+              "unlisted_quotes": 167
+            },
+            "speaker": {
+              "different_span": 34,
+              "gains": 12,
+              "losses": 1,
+              "model_used": 44,
+              "requests": 44,
+              "unlisted_quotes": 18
+            },
+            "statement": {
+              "different_span": 679,
+              "gains": 99,
+              "losses": 74,
+              "model_used": 809,
+              "requests": 809,
+              "unlisted_quotes": 355
+            },
+            "unfinished": {
+              "different_span": 13,
+              "gains": 1,
+              "losses": 0,
+              "model_used": 13,
+              "requests": 13,
+              "unlisted_quotes": 4
+            },
+            "unmatched": {
+              "different_span": 117,
+              "gains": 21,
+              "losses": 0,
+              "model_used": 117,
+              "requests": 117,
+              "unlisted_quotes": 51
+            }
+          },
+          "exact": 271,
+          "exact_match": 22.56452956,
+          "f1": 31.05516515,
+          "hit": 601,
+          "mean_tokens": 0,
+          "questions": 1201,
+          "responses": {
+            "empty": 5,
+            "speaker": 72,
+            "statement": 1124
+          },
+          "same_source_exact": 268,
+          "unlisted_quotes": 595
+        }
+      },
+      "paired": {
+        "literal_hybrid_to_hybrid": {
+          "by_retrieval": {
+            "hit_to_hit": {
+              "after": 257,
+              "before": 255,
+              "n": 601
+            },
+            "miss_to_miss": {
+              "after": 0,
+              "before": 0,
+              "n": 600
+            }
+          },
+          "exact_delta_by_episode": {
+            "s01_e21": 2,
+            "s01_e22": 3,
+            "s02_e21": -1,
+            "s02_e22": -2,
+            "s03_e21": -1,
+            "s03_e22": 2,
+            "s04_e21": 3,
+            "s04_e22": -4
+          },
+          "exact_match": {
+            "difference_pp": 0.16653,
+            "episode_bootstrap_95_pp": [
+              -1.04603,
+              1.1713
+            ]
+          },
+          "f1": {
+            "difference_pp": 0.01595,
+            "episode_bootstrap_95_pp": [
+              -1.04425,
+              0.94351
+            ]
+          },
+          "losses": 22,
+          "shared_requests": 1196,
+          "ties": 1155,
+          "wins": 24
+        },
+        "literal_to_recognition": {
+          "by_retrieval": {
+            "hit_to_hit": {
+              "after": 271,
+              "before": 277,
+              "n": 601
+            },
+            "miss_to_miss": {
+              "after": 0,
+              "before": 0,
+              "n": 600
+            }
+          },
+          "exact_delta_by_episode": {
+            "s01_e21": -1,
+            "s01_e22": 0,
+            "s02_e21": -4,
+            "s02_e22": 1,
+            "s03_e21": 0,
+            "s03_e22": -1,
+            "s04_e21": 3,
+            "s04_e22": -4
+          },
+          "exact_match": {
+            "difference_pp": -0.49958,
+            "episode_bootstrap_95_pp": [
+              -1.59925,
+              0.46917
+            ]
+          },
+          "f1": {
+            "difference_pp": -0.30895,
+            "episode_bootstrap_95_pp": [
+              -1.17992,
+              0.5514
+            ]
+          },
+          "losses": 31,
+          "shared_requests": 1196,
+          "ties": 1145,
+          "wins": 25
+        },
+        "reader_to_hybrid": {
+          "by_retrieval": {
+            "hit_to_hit": {
+              "after": 257,
+              "before": 196,
+              "n": 601
+            },
+            "miss_to_miss": {
+              "after": 0,
+              "before": 0,
+              "n": 600
+            }
+          },
+          "exact_delta_by_episode": {
+            "s01_e21": 5,
+            "s01_e22": 9,
+            "s02_e21": 1,
+            "s02_e22": 6,
+            "s03_e21": 7,
+            "s03_e22": 8,
+            "s04_e21": 22,
+            "s04_e22": 3
+          },
+          "exact_match": {
+            "difference_pp": 5.0791,
+            "episode_bootstrap_95_pp": [
+              3.04709,
+              7.10623
+            ]
+          },
+          "f1": {
+            "difference_pp": 3.21853,
+            "episode_bootstrap_95_pp": [
+              1.57426,
+              4.73409
+            ]
+          },
+          "losses": 33,
+          "shared_requests": 1196,
+          "ties": 1074,
+          "wins": 94
+        },
+        "reader_to_quoted_only": {
+          "by_retrieval": {
+            "hit_to_hit": {
+              "after": 238,
+              "before": 196,
+              "n": 601
+            },
+            "miss_to_miss": {
+              "after": 0,
+              "before": 0,
+              "n": 600
+            }
+          },
+          "exact_delta_by_episode": {
+            "s01_e21": 0,
+            "s01_e22": 8,
+            "s02_e21": 0,
+            "s02_e22": 4,
+            "s03_e21": 5,
+            "s03_e22": 4,
+            "s04_e21": 19,
+            "s04_e22": 2
+          },
+          "exact_match": {
+            "difference_pp": 3.49709,
+            "episode_bootstrap_95_pp": [
+              1.34003,
+              5.63961
+            ]
+          },
+          "f1": {
+            "difference_pp": 1.24934,
+            "episode_bootstrap_95_pp": [
+              -0.15222,
+              2.62052
+            ]
+          },
+          "losses": 33,
+          "shared_requests": 1196,
+          "ties": 1093,
+          "wins": 75
+        },
+        "reader_to_recognition": {
+          "by_retrieval": {
+            "hit_to_hit": {
+              "after": 271,
+              "before": 196,
+              "n": 601
+            },
+            "miss_to_miss": {
+              "after": 0,
+              "before": 0,
+              "n": 600
+            }
+          },
+          "exact_delta_by_episode": {
+            "s01_e21": 2,
+            "s01_e22": 7,
+            "s02_e21": 4,
+            "s02_e22": 6,
+            "s03_e21": 11,
+            "s03_e22": 8,
+            "s04_e21": 27,
+            "s04_e22": 10
+          },
+          "exact_match": {
+            "difference_pp": 6.2448,
+            "episode_bootstrap_95_pp": [
+              3.90879,
+              8.6145
+            ]
+          },
+          "f1": {
+            "difference_pp": 4.89936,
+            "episode_bootstrap_95_pp": [
+              3.42785,
+              6.29109
+            ]
+          },
+          "losses": 75,
+          "shared_requests": 1196,
+          "ties": 976,
+          "wins": 150
+        }
+      }
+    },
+    "content": {
+      "metrics": {
+        "hybrid": {
+          "by_reader_response": {
+            "abstained": {
+              "different_span": 0,
+              "gains": 0,
+              "losses": 0,
+              "model_used": 0,
+              "requests": 186,
+              "unlisted_quotes": 0
+            },
+            "speaker": {
+              "different_span": 17,
+              "gains": 7,
+              "losses": 1,
+              "model_used": 29,
+              "requests": 48,
+              "unlisted_quotes": 19
+            },
+            "statement": {
+              "different_span": 357,
+              "gains": 71,
+              "losses": 33,
+              "model_used": 464,
+              "requests": 823,
+              "unlisted_quotes": 367
+            },
+            "unfinished": {
+              "different_span": 2,
+              "gains": 1,
+              "losses": 0,
+              "model_used": 2,
+              "requests": 12,
+              "unlisted_quotes": 1
+            },
+            "unmatched": {
+              "different_span": 63,
+              "gains": 16,
+              "losses": 0,
+              "model_used": 63,
+              "requests": 127,
+              "unlisted_quotes": 27
+            }
+          },
+          "exact": 252,
+          "exact_match": 20.98251457,
+          "f1": 29.09638213,
+          "hit": 608,
+          "mean_tokens": 133.66,
+          "questions": 1201,
+          "responses": {
+            "abstained": 186,
+            "empty": 5,
+            "speaker": 84,
+            "statement": 852,
+            "unfinished": 10,
+            "unmatched": 64
+          },
+          "same_source_exact": 248,
+          "unlisted_quotes": 414
+        },
+        "literal": {
+          "by_reader_response": {
+            "abstained": {
+              "different_span": 186,
+              "gains": 17,
+              "losses": 0,
+              "model_used": 186,
+              "requests": 186,
+              "unlisted_quotes": 140
+            },
+            "speaker": {
+              "different_span": 37,
+              "gains": 13,
+              "losses": 1,
+              "model_used": 48,
+              "requests": 48,
+              "unlisted_quotes": 19
+            },
+            "statement": {
+              "different_span": 698,
+              "gains": 97,
+              "losses": 76,
+              "model_used": 823,
+              "requests": 823,
+              "unlisted_quotes": 367
+            },
+            "unfinished": {
+              "different_span": 12,
+              "gains": 1,
+              "losses": 0,
+              "model_used": 12,
+              "requests": 12,
+              "unlisted_quotes": 4
+            },
+            "unmatched": {
+              "different_span": 127,
+              "gains": 24,
+              "losses": 0,
+              "model_used": 127,
+              "requests": 127,
+              "unlisted_quotes": 58
+            }
+          },
+          "exact": 266,
+          "exact_match": 22.14820983,
+          "f1": 30.69626637,
+          "hit": 608,
+          "mean_tokens": 0,
+          "questions": 1201,
+          "responses": {
+            "empty": 5,
+            "speaker": 77,
+            "statement": 1119
+          },
+          "same_source_exact": 264,
+          "unlisted_quotes": 588
+        },
+        "literal_hybrid": {
+          "by_reader_response": {
+            "abstained": {
+              "different_span": 0,
+              "gains": 0,
+              "losses": 0,
+              "model_used": 0,
+              "requests": 186,
+              "unlisted_quotes": 0
+            },
+            "speaker": {
+              "different_span": 13,
+              "gains": 6,
+              "losses": 0,
+              "model_used": 24,
+              "requests": 48,
+              "unlisted_quotes": 19
+            },
+            "statement": {
+              "different_span": 347,
+              "gains": 67,
+              "losses": 29,
+              "model_used": 460,
+              "requests": 823,
+              "unlisted_quotes": 367
+            },
+            "unfinished": {
+              "different_span": 1,
+              "gains": 0,
+              "losses": 0,
+              "model_used": 1,
+              "requests": 12,
+              "unlisted_quotes": 1
+            },
+            "unmatched": {
+              "different_span": 59,
+              "gains": 17,
+              "losses": 0,
+              "model_used": 59,
+              "requests": 127,
+              "unlisted_quotes": 24
+            }
+          },
+          "exact": 252,
+          "exact_match": 20.98251457,
+          "f1": 29.18225753,
+          "hit": 608,
+          "mean_tokens": 133.66,
+          "questions": 1201,
+          "responses": {
+            "abstained": 186,
+            "empty": 5,
+            "speaker": 92,
+            "statement": 839,
+            "unfinished": 11,
+            "unmatched": 68
+          },
+          "same_source_exact": 249,
+          "unlisted_quotes": 411
+        },
+        "quoted_only": {
+          "by_reader_response": {
+            "abstained": {
+              "different_span": 0,
+              "gains": 0,
+              "losses": 0,
+              "model_used": 0,
+              "requests": 186,
+              "unlisted_quotes": 0
+            },
+            "speaker": {
+              "different_span": 17,
+              "gains": 7,
+              "losses": 1,
+              "model_used": 29,
+              "requests": 48,
+              "unlisted_quotes": 19
+            },
+            "statement": {
+              "different_span": 357,
+              "gains": 71,
+              "losses": 33,
+              "model_used": 464,
+              "requests": 823,
+              "unlisted_quotes": 367
+            },
+            "unfinished": {
+              "different_span": 0,
+              "gains": 0,
+              "losses": 0,
+              "model_used": 0,
+              "requests": 12,
+              "unlisted_quotes": 0
+            },
+            "unmatched": {
+              "different_span": 0,
+              "gains": 0,
+              "losses": 0,
+              "model_used": 0,
+              "requests": 127,
+              "unlisted_quotes": 0
+            }
+          },
+          "exact": 235,
+          "exact_match": 19.56702748,
+          "f1": 27.16049537,
+          "hit": 608,
+          "mean_tokens": 133.66,
+          "questions": 1201,
+          "responses": {
+            "abstained": 186,
+            "empty": 5,
+            "speaker": 65,
+            "statement": 806,
+            "unfinished": 12,
+            "unmatched": 127
+          },
+          "same_source_exact": 231,
+          "unlisted_quotes": 386
+        },
+        "reader": {
+          "exact": 191,
+          "exact_match": 15.90341382,
+          "f1": 25.92220005,
+          "hit": 608,
+          "mean_tokens": 133.66,
+          "questions": 1201,
+          "responses": {
+            "abstained": 186,
+            "empty": 5,
+            "speaker": 48,
+            "statement": 823,
+            "unfinished": 12,
+            "unmatched": 127
+          },
+          "same_source_exact": 187,
+          "unlisted_quotes": 386
+        },
+        "recognition": {
+          "by_reader_response": {
+            "abstained": {
+              "different_span": 186,
+              "gains": 15,
+              "losses": 0,
+              "model_used": 186,
+              "requests": 186,
+              "unlisted_quotes": 140
+            },
+            "speaker": {
+              "different_span": 36,
+              "gains": 13,
+              "losses": 1,
+              "model_used": 48,
+              "requests": 48,
+              "unlisted_quotes": 19
+            },
+            "statement": {
+              "different_span": 701,
+              "gains": 96,
+              "losses": 76,
+              "model_used": 823,
+              "requests": 823,
+              "unlisted_quotes": 367
+            },
+            "unfinished": {
+              "different_span": 12,
+              "gains": 1,
+              "losses": 0,
+              "model_used": 12,
+              "requests": 12,
+              "unlisted_quotes": 4
+            },
+            "unmatched": {
+              "different_span": 127,
+              "gains": 20,
+              "losses": 0,
+              "model_used": 127,
+              "requests": 127,
+              "unlisted_quotes": 58
+            }
+          },
+          "exact": 259,
+          "exact_match": 21.5653622,
+          "f1": 30.44480317,
+          "hit": 608,
+          "mean_tokens": 0,
+          "questions": 1201,
+          "responses": {
+            "empty": 5,
+            "speaker": 81,
+            "statement": 1115
+          },
+          "same_source_exact": 255,
+          "unlisted_quotes": 588
+        }
+      },
+      "paired": {
+        "literal_hybrid_to_hybrid": {
+          "by_retrieval": {
+            "hit_to_hit": {
+              "after": 252,
+              "before": 252,
+              "n": 608
+            },
+            "miss_to_miss": {
+              "after": 0,
+              "before": 0,
+              "n": 593
+            }
+          },
+          "exact_delta_by_episode": {
+            "s01_e21": 3,
+            "s01_e22": 2,
+            "s02_e21": -1,
+            "s02_e22": -2,
+            "s03_e21": -3,
+            "s03_e22": 2,
+            "s04_e21": 3,
+            "s04_e22": -4
+          },
+          "exact_match": {
+            "difference_pp": 0.0,
+            "episode_bootstrap_95_pp": [
+              -1.2987,
+              1.11732
+            ]
+          },
+          "f1": {
+            "difference_pp": -0.08588,
+            "episode_bootstrap_95_pp": [
+              -1.19725,
+              1.0257
+            ]
+          },
+          "losses": 24,
+          "shared_requests": 1196,
+          "ties": 1153,
+          "wins": 24
+        },
+        "literal_to_recognition": {
+          "by_retrieval": {
+            "hit_to_hit": {
+              "after": 259,
+              "before": 266,
+              "n": 608
+            },
+            "miss_to_miss": {
+              "after": 0,
+              "before": 0,
+              "n": 593
+            }
+          },
+          "exact_delta_by_episode": {
+            "s01_e21": 0,
+            "s01_e22": -1,
+            "s02_e21": -4,
+            "s02_e22": 1,
+            "s03_e21": -1,
+            "s03_e22": -1,
+            "s04_e21": 3,
+            "s04_e22": -4
+          },
+          "exact_match": {
+            "difference_pp": -0.58285,
+            "episode_bootstrap_95_pp": [
+              -1.64384,
+              0.39788
+            ]
+          },
+          "f1": {
+            "difference_pp": -0.25146,
+            "episode_bootstrap_95_pp": [
+              -1.18056,
+              0.78892
+            ]
+          },
+          "losses": 31,
+          "shared_requests": 1196,
+          "ties": 1146,
+          "wins": 24
+        },
+        "reader_to_hybrid": {
+          "by_retrieval": {
+            "hit_to_hit": {
+              "after": 252,
+              "before": 191,
+              "n": 608
+            },
+            "miss_to_miss": {
+              "after": 0,
+              "before": 0,
+              "n": 593
+            }
+          },
+          "exact_delta_by_episode": {
+            "s01_e21": 5,
+            "s01_e22": 10,
+            "s02_e21": 1,
+            "s02_e22": 6,
+            "s03_e21": 7,
+            "s03_e22": 9,
+            "s04_e21": 21,
+            "s04_e22": 2
+          },
+          "exact_match": {
+            "difference_pp": 5.0791,
+            "episode_bootstrap_95_pp": [
+              2.94957,
+              7.03883
+            ]
+          },
+          "f1": {
+            "difference_pp": 3.17418,
+            "episode_bootstrap_95_pp": [
+              1.48788,
+              4.62895
+            ]
+          },
+          "losses": 34,
+          "shared_requests": 1196,
+          "ties": 1072,
+          "wins": 95
+        },
+        "reader_to_quoted_only": {
+          "by_retrieval": {
+            "hit_to_hit": {
+              "after": 235,
+              "before": 191,
+              "n": 608
+            },
+            "miss_to_miss": {
+              "after": 0,
+              "before": 0,
+              "n": 593
+            }
+          },
+          "exact_delta_by_episode": {
+            "s01_e21": 1,
+            "s01_e22": 9,
+            "s02_e21": 0,
+            "s02_e22": 4,
+            "s03_e21": 5,
+            "s03_e22": 5,
+            "s04_e21": 19,
+            "s04_e22": 1
+          },
+          "exact_match": {
+            "difference_pp": 3.66361,
+            "episode_bootstrap_95_pp": [
+              1.51803,
+              5.79399
+            ]
+          },
+          "f1": {
+            "difference_pp": 1.2383,
+            "episode_bootstrap_95_pp": [
+              -0.25305,
+              2.65391
+            ]
+          },
+          "losses": 34,
+          "shared_requests": 1196,
+          "ties": 1089,
+          "wins": 78
+        },
+        "reader_to_recognition": {
+          "by_retrieval": {
+            "hit_to_hit": {
+              "after": 259,
+              "before": 191,
+              "n": 608
+            },
+            "miss_to_miss": {
+              "after": 0,
+              "before": 0,
+              "n": 593
+            }
+          },
+          "exact_delta_by_episode": {
+            "s01_e21": 5,
+            "s01_e22": 7,
+            "s02_e21": 4,
+            "s02_e22": 6,
+            "s03_e21": 8,
+            "s03_e22": 4,
+            "s04_e21": 25,
+            "s04_e22": 9
+          },
+          "exact_match": {
+            "difference_pp": 5.66195,
+            "episode_bootstrap_95_pp": [
+              3.7872,
+              7.86517
+            ]
+          },
+          "f1": {
+            "difference_pp": 4.5226,
+            "episode_bootstrap_95_pp": [
+              2.96904,
+              5.92069
+            ]
+          },
+          "losses": 77,
+          "shared_requests": 1196,
+          "ties": 979,
+          "wins": 145
+        }
+      }
+    },
+    "dialogue": {
+      "metrics": {
+        "hybrid": {
+          "by_reader_response": {
+            "abstained": {
+              "different_span": 0,
+              "gains": 0,
+              "losses": 0,
+              "model_used": 0,
+              "requests": 191,
+              "unlisted_quotes": 0
+            },
+            "speaker": {
+              "different_span": 16,
+              "gains": 6,
+              "losses": 1,
+              "model_used": 30,
+              "requests": 44,
+              "unlisted_quotes": 23
+            },
+            "statement": {
+              "different_span": 356,
+              "gains": 55,
+              "losses": 31,
+              "model_used": 465,
+              "requests": 834,
+              "unlisted_quotes": 438
+            },
+            "unfinished": {
+              "different_span": 2,
+              "gains": 0,
+              "losses": 0,
+              "model_used": 2,
+              "requests": 12,
+              "unlisted_quotes": 2
+            },
+            "unmatched": {
+              "different_span": 61,
+              "gains": 15,
+              "losses": 0,
+              "model_used": 61,
+              "requests": 115,
+              "unlisted_quotes": 32
+            }
+          },
+          "exact": 213,
+          "exact_match": 17.73522065,
+          "f1": 24.79725521,
+          "hit": 519,
+          "mean_tokens": 132.83,
+          "questions": 1201,
+          "responses": {
+            "abstained": 191,
+            "empty": 5,
+            "speaker": 93,
+            "statement": 848,
+            "unfinished": 10,
+            "unmatched": 54
+          },
+          "same_source_exact": 211,
+          "unlisted_quotes": 495
+        },
+        "literal": {
+          "by_reader_response": {
+            "abstained": {
+              "different_span": 191,
+              "gains": 15,
+              "losses": 0,
+              "model_used": 191,
+              "requests": 191,
+              "unlisted_quotes": 153
+            },
+            "speaker": {
+              "different_span": 31,
+              "gains": 8,
+              "losses": 1,
+              "model_used": 44,
+              "requests": 44,
+              "unlisted_quotes": 23
+            },
+            "statement": {
+              "different_span": 711,
+              "gains": 84,
+              "losses": 63,
+              "model_used": 834,
+              "requests": 834,
+              "unlisted_quotes": 438
+            },
+            "unfinished": {
+              "different_span": 12,
+              "gains": 0,
+              "losses": 0,
+              "model_used": 12,
+              "requests": 12,
+              "unlisted_quotes": 6
+            },
+            "unmatched": {
+              "different_span": 115,
+              "gains": 21,
+              "losses": 0,
+              "model_used": 115,
+              "requests": 115,
+              "unlisted_quotes": 57
+            }
+          },
+          "exact": 233,
+          "exact_match": 19.40049958,
+          "f1": 26.28155442,
+          "hit": 519,
+          "mean_tokens": 0,
+          "questions": 1201,
+          "responses": {
+            "empty": 5,
+            "speaker": 96,
+            "statement": 1100
+          },
+          "same_source_exact": 232,
+          "unlisted_quotes": 677
+        },
+        "literal_hybrid": {
+          "by_reader_response": {
+            "abstained": {
+              "different_span": 0,
+              "gains": 0,
+              "losses": 0,
+              "model_used": 0,
+              "requests": 191,
+              "unlisted_quotes": 0
+            },
+            "speaker": {
+              "different_span": 10,
+              "gains": 4,
+              "losses": 0,
+              "model_used": 23,
+              "requests": 44,
+              "unlisted_quotes": 23
+            },
+            "statement": {
+              "different_span": 358,
+              "gains": 53,
+              "losses": 27,
+              "model_used": 467,
+              "requests": 834,
+              "unlisted_quotes": 438
+            },
+            "unfinished": {
+              "different_span": 2,
+              "gains": 0,
+              "losses": 0,
+              "model_used": 2,
+              "requests": 12,
+              "unlisted_quotes": 2
+            },
+            "unmatched": {
+              "different_span": 58,
+              "gains": 15,
+              "losses": 0,
+              "model_used": 58,
+              "requests": 115,
+              "unlisted_quotes": 28
+            }
+          },
+          "exact": 214,
+          "exact_match": 17.8184846,
+          "f1": 25.07844043,
+          "hit": 519,
+          "mean_tokens": 132.83,
+          "questions": 1201,
+          "responses": {
+            "abstained": 191,
+            "empty": 5,
+            "speaker": 102,
+            "statement": 836,
+            "unfinished": 10,
+            "unmatched": 57
+          },
+          "same_source_exact": 213,
+          "unlisted_quotes": 491
+        },
+        "quoted_only": {
+          "by_reader_response": {
+            "abstained": {
+              "different_span": 0,
+              "gains": 0,
+              "losses": 0,
+              "model_used": 0,
+              "requests": 191,
+              "unlisted_quotes": 0
+            },
+            "speaker": {
+              "different_span": 16,
+              "gains": 6,
+              "losses": 1,
+              "model_used": 30,
+              "requests": 44,
+              "unlisted_quotes": 23
+            },
+            "statement": {
+              "different_span": 356,
+              "gains": 55,
+              "losses": 31,
+              "model_used": 465,
+              "requests": 834,
+              "unlisted_quotes": 438
+            },
+            "unfinished": {
+              "different_span": 0,
+              "gains": 0,
+              "losses": 0,
+              "model_used": 0,
+              "requests": 12,
+              "unlisted_quotes": 0
+            },
+            "unmatched": {
+              "different_span": 0,
+              "gains": 0,
+              "losses": 0,
+              "model_used": 0,
+              "requests": 115,
+              "unlisted_quotes": 0
+            }
+          },
+          "exact": 198,
+          "exact_match": 16.48626145,
+          "f1": 23.15279226,
+          "hit": 519,
+          "mean_tokens": 132.83,
+          "questions": 1201,
+          "responses": {
+            "abstained": 191,
+            "empty": 5,
+            "speaker": 75,
+            "statement": 803,
+            "unfinished": 12,
+            "unmatched": 115
+          },
+          "same_source_exact": 196,
+          "unlisted_quotes": 461
+        },
+        "reader": {
+          "exact": 169,
+          "exact_match": 14.07160699,
+          "f1": 22.54324498,
+          "hit": 519,
+          "mean_tokens": 132.83,
+          "questions": 1201,
+          "responses": {
+            "abstained": 191,
+            "empty": 5,
+            "speaker": 44,
+            "statement": 834,
+            "unfinished": 12,
+            "unmatched": 115
+          },
+          "same_source_exact": 167,
+          "unlisted_quotes": 461
+        },
+        "recognition": {
+          "by_reader_response": {
+            "abstained": {
+              "different_span": 191,
+              "gains": 13,
+              "losses": 0,
+              "model_used": 191,
+              "requests": 191,
+              "unlisted_quotes": 153
+            },
+            "speaker": {
+              "different_span": 30,
+              "gains": 10,
+              "losses": 1,
+              "model_used": 44,
+              "requests": 44,
+              "unlisted_quotes": 23
+            },
+            "statement": {
+              "different_span": 708,
+              "gains": 82,
+              "losses": 64,
+              "model_used": 834,
+              "requests": 834,
+              "unlisted_quotes": 438
+            },
+            "unfinished": {
+              "different_span": 12,
+              "gains": 0,
+              "losses": 0,
+              "model_used": 12,
+              "requests": 12,
+              "unlisted_quotes": 6
+            },
+            "unmatched": {
+              "different_span": 115,
+              "gains": 18,
+              "losses": 0,
+              "model_used": 115,
+              "requests": 115,
+              "unlisted_quotes": 57
+            }
+          },
+          "exact": 227,
+          "exact_match": 18.9009159,
+          "f1": 26.13245902,
+          "hit": 519,
+          "mean_tokens": 0,
+          "questions": 1201,
+          "responses": {
+            "empty": 5,
+            "speaker": 107,
+            "statement": 1089
+          },
+          "same_source_exact": 225,
+          "unlisted_quotes": 677
+        }
+      },
+      "paired": {
+        "literal_hybrid_to_hybrid": {
+          "by_retrieval": {
+            "hit_to_hit": {
+              "after": 213,
+              "before": 214,
+              "n": 519
+            },
+            "miss_to_miss": {
+              "after": 0,
+              "before": 0,
+              "n": 682
+            }
+          },
+          "exact_delta_by_episode": {
+            "s01_e21": 2,
+            "s01_e22": 1,
+            "s02_e21": -1,
+            "s02_e22": -2,
+            "s03_e21": -2,
+            "s03_e22": 3,
+            "s04_e21": 1,
+            "s04_e22": -3
+          },
+          "exact_match": {
+            "difference_pp": -0.08326,
+            "episode_bootstrap_95_pp": [
+              -1.07047,
+              0.8427
+            ]
+          },
+          "f1": {
+            "difference_pp": -0.28119,
+            "episode_bootstrap_95_pp": [
+              -1.15866,
+              0.63643
+            ]
+          },
+          "losses": 22,
+          "shared_requests": 1196,
+          "ties": 1158,
+          "wins": 21
+        },
+        "literal_to_recognition": {
+          "by_retrieval": {
+            "hit_to_hit": {
+              "after": 227,
+              "before": 233,
+              "n": 519
+            },
+            "miss_to_miss": {
+              "after": 0,
+              "before": 0,
+              "n": 682
+            }
+          },
+          "exact_delta_by_episode": {
+            "s01_e21": 0,
+            "s01_e22": -1,
+            "s02_e21": -3,
+            "s02_e22": 1,
+            "s03_e21": 0,
+            "s03_e22": 0,
+            "s04_e21": 0,
+            "s04_e22": -3
+          },
+          "exact_match": {
+            "difference_pp": -0.49958,
+            "episode_bootstrap_95_pp": [
+              -1.20594,
+              0.09132
+            ]
+          },
+          "f1": {
+            "difference_pp": -0.1491,
+            "episode_bootstrap_95_pp": [
+              -0.96413,
+              0.85207
+            ]
+          },
+          "losses": 25,
+          "shared_requests": 1196,
+          "ties": 1157,
+          "wins": 19
+        },
+        "reader_to_hybrid": {
+          "by_retrieval": {
+            "hit_to_hit": {
+              "after": 213,
+              "before": 169,
+              "n": 519
+            },
+            "miss_to_miss": {
+              "after": 0,
+              "before": 0,
+              "n": 682
+            }
+          },
+          "exact_delta_by_episode": {
+            "s01_e21": 2,
+            "s01_e22": 5,
+            "s02_e21": 2,
+            "s02_e22": 5,
+            "s03_e21": 3,
+            "s03_e22": 10,
+            "s04_e21": 16,
+            "s04_e22": 1
+          },
+          "exact_match": {
+            "difference_pp": 3.66361,
+            "episode_bootstrap_95_pp": [
+              1.85529,
+              5.46654
+            ]
+          },
+          "f1": {
+            "difference_pp": 2.25401,
+            "episode_bootstrap_95_pp": [
+              0.69132,
+              3.7648
+            ]
+          },
+          "losses": 32,
+          "shared_requests": 1196,
+          "ties": 1093,
+          "wins": 76
+        },
+        "reader_to_quoted_only": {
+          "by_retrieval": {
+            "hit_to_hit": {
+              "after": 198,
+              "before": 169,
+              "n": 519
+            },
+            "miss_to_miss": {
+              "after": 0,
+              "before": 0,
+              "n": 682
+            }
+          },
+          "exact_delta_by_episode": {
+            "s01_e21": -1,
+            "s01_e22": 4,
+            "s02_e21": 1,
+            "s02_e22": 4,
+            "s03_e21": 1,
+            "s03_e22": 6,
+            "s04_e21": 14,
+            "s04_e22": 0
+          },
+          "exact_match": {
+            "difference_pp": 2.41465,
+            "episode_bootstrap_95_pp": [
+              0.63006,
+              4.20044
+            ]
+          },
+          "f1": {
+            "difference_pp": 0.60955,
+            "episode_bootstrap_95_pp": [
+              -0.7497,
+              1.97158
+            ]
+          },
+          "losses": 32,
+          "shared_requests": 1196,
+          "ties": 1108,
+          "wins": 61
+        },
+        "reader_to_recognition": {
+          "by_retrieval": {
+            "hit_to_hit": {
+              "after": 227,
+              "before": 169,
+              "n": 519
+            },
+            "miss_to_miss": {
+              "after": 0,
+              "before": 0,
+              "n": 682
+            }
+          },
+          "exact_delta_by_episode": {
+            "s01_e21": 4,
+            "s01_e22": 3,
+            "s02_e21": 5,
+            "s02_e22": 5,
+            "s03_e21": 7,
+            "s03_e22": 7,
+            "s04_e21": 22,
+            "s04_e22": 5
+          },
+          "exact_match": {
+            "difference_pp": 4.82931,
+            "episode_bootstrap_95_pp": [
+              3.22034,
+              6.78466
+            ]
+          },
+          "f1": {
+            "difference_pp": 3.58921,
+            "episode_bootstrap_95_pp": [
+              1.63739,
+              5.38312
+            ]
+          },
+          "losses": 65,
+          "shared_requests": 1196,
+          "ties": 1013,
+          "wins": 123
+        }
+      }
+    },
+    "local_idf": {
+      "metrics": {
+        "hybrid": {
+          "by_reader_response": {
+            "abstained": {
+              "different_span": 0,
+              "gains": 0,
+              "losses": 0,
+              "model_used": 0,
+              "requests": 170,
+              "unlisted_quotes": 0
+            },
+            "speaker": {
+              "different_span": 16,
+              "gains": 7,
+              "losses": 1,
+              "model_used": 28,
+              "requests": 46,
+              "unlisted_quotes": 17
+            },
+            "statement": {
+              "different_span": 362,
+              "gains": 74,
+              "losses": 36,
+              "model_used": 480,
+              "requests": 845,
+              "unlisted_quotes": 357
+            },
+            "unfinished": {
+              "different_span": 2,
+              "gains": 1,
+              "losses": 0,
+              "model_used": 2,
+              "requests": 13,
+              "unlisted_quotes": 1
+            },
+            "unmatched": {
+              "different_span": 59,
+              "gains": 17,
+              "losses": 0,
+              "model_used": 59,
+              "requests": 122,
+              "unlisted_quotes": 25
+            }
+          },
+          "exact": 263,
+          "exact_match": 21.89841799,
+          "f1": 30.70089662,
+          "hit": 647,
+          "mean_tokens": 134.36,
+          "questions": 1201,
+          "responses": {
+            "abstained": 170,
+            "empty": 5,
+            "speaker": 78,
+            "statement": 874,
+            "unfinished": 11,
+            "unmatched": 63
+          },
+          "same_source_exact": 259,
+          "unlisted_quotes": 400
+        },
+        "literal": {
+          "by_reader_response": {
+            "abstained": {
+              "different_span": 170,
+              "gains": 18,
+              "losses": 0,
+              "model_used": 170,
+              "requests": 170,
+              "unlisted_quotes": 118
+            },
+            "speaker": {
+              "different_span": 35,
+              "gains": 13,
+              "losses": 1,
+              "model_used": 46,
+              "requests": 46,
+              "unlisted_quotes": 17
+            },
+            "statement": {
+              "different_span": 714,
+              "gains": 107,
+              "losses": 77,
+              "model_used": 845,
+              "requests": 845,
+              "unlisted_quotes": 357
+            },
+            "unfinished": {
+              "different_span": 13,
+              "gains": 1,
+              "losses": 0,
+              "model_used": 13,
+              "requests": 13,
+              "unlisted_quotes": 2
+            },
+            "unmatched": {
+              "different_span": 122,
+              "gains": 25,
+              "losses": 0,
+              "model_used": 122,
+              "requests": 122,
+              "unlisted_quotes": 55
+            }
+          },
+          "exact": 287,
+          "exact_match": 23.89675271,
+          "f1": 32.89903168,
+          "hit": 647,
+          "mean_tokens": 0,
+          "questions": 1201,
+          "responses": {
+            "empty": 5,
+            "speaker": 74,
+            "statement": 1122
+          },
+          "same_source_exact": 285,
+          "unlisted_quotes": 549
+        },
+        "literal_hybrid": {
+          "by_reader_response": {
+            "abstained": {
+              "different_span": 0,
+              "gains": 0,
+              "losses": 0,
+              "model_used": 0,
+              "requests": 170,
+              "unlisted_quotes": 0
+            },
+            "speaker": {
+              "different_span": 12,
+              "gains": 6,
+              "losses": 0,
+              "model_used": 23,
+              "requests": 46,
+              "unlisted_quotes": 17
+            },
+            "statement": {
+              "different_span": 358,
+              "gains": 70,
+              "losses": 32,
+              "model_used": 477,
+              "requests": 845,
+              "unlisted_quotes": 357
+            },
+            "unfinished": {
+              "different_span": 1,
+              "gains": 0,
+              "losses": 0,
+              "model_used": 1,
+              "requests": 13,
+              "unlisted_quotes": 1
+            },
+            "unmatched": {
+              "different_span": 58,
+              "gains": 18,
+              "losses": 0,
+              "model_used": 58,
+              "requests": 122,
+              "unlisted_quotes": 23
+            }
+          },
+          "exact": 263,
+          "exact_match": 21.89841799,
+          "f1": 30.88105538,
+          "hit": 647,
+          "mean_tokens": 134.36,
+          "questions": 1201,
+          "responses": {
+            "abstained": 170,
+            "empty": 5,
+            "speaker": 87,
+            "statement": 863,
+            "unfinished": 12,
+            "unmatched": 64
+          },
+          "same_source_exact": 260,
+          "unlisted_quotes": 398
+        },
+        "quoted_only": {
+          "by_reader_response": {
+            "abstained": {
+              "different_span": 0,
+              "gains": 0,
+              "losses": 0,
+              "model_used": 0,
+              "requests": 170,
+              "unlisted_quotes": 0
+            },
+            "speaker": {
+              "different_span": 16,
+              "gains": 7,
+              "losses": 1,
+              "model_used": 28,
+              "requests": 46,
+              "unlisted_quotes": 17
+            },
+            "statement": {
+              "different_span": 362,
+              "gains": 74,
+              "losses": 36,
+              "model_used": 480,
+              "requests": 845,
+              "unlisted_quotes": 357
+            },
+            "unfinished": {
+              "different_span": 0,
+              "gains": 0,
+              "losses": 0,
+              "model_used": 0,
+              "requests": 13,
+              "unlisted_quotes": 0
+            },
+            "unmatched": {
+              "different_span": 0,
+              "gains": 0,
+              "losses": 0,
+              "model_used": 0,
+              "requests": 122,
+              "unlisted_quotes": 0
+            }
+          },
+          "exact": 245,
+          "exact_match": 20.39966694,
+          "f1": 28.74419387,
+          "hit": 647,
+          "mean_tokens": 134.36,
+          "questions": 1201,
+          "responses": {
+            "abstained": 170,
+            "empty": 5,
+            "speaker": 60,
+            "statement": 831,
+            "unfinished": 13,
+            "unmatched": 122
+          },
+          "same_source_exact": 241,
+          "unlisted_quotes": 374
+        },
+        "reader": {
+          "exact": 201,
+          "exact_match": 16.73605329,
+          "f1": 27.46969082,
+          "hit": 647,
+          "mean_tokens": 134.36,
+          "questions": 1201,
+          "responses": {
+            "abstained": 170,
+            "empty": 5,
+            "speaker": 46,
+            "statement": 845,
+            "unfinished": 13,
+            "unmatched": 122
+          },
+          "same_source_exact": 197,
+          "unlisted_quotes": 374
+        },
+        "recognition": {
+          "by_reader_response": {
+            "abstained": {
+              "different_span": 170,
+              "gains": 17,
+              "losses": 0,
+              "model_used": 170,
+              "requests": 170,
+              "unlisted_quotes": 118
+            },
+            "speaker": {
+              "different_span": 34,
+              "gains": 13,
+              "losses": 1,
+              "model_used": 46,
+              "requests": 46,
+              "unlisted_quotes": 17
+            },
+            "statement": {
+              "different_span": 712,
+              "gains": 108,
+              "losses": 78,
+              "model_used": 845,
+              "requests": 845,
+              "unlisted_quotes": 357
+            },
+            "unfinished": {
+              "different_span": 13,
+              "gains": 1,
+              "losses": 0,
+              "model_used": 13,
+              "requests": 13,
+              "unlisted_quotes": 2
+            },
+            "unmatched": {
+              "different_span": 122,
+              "gains": 21,
+              "losses": 0,
+              "model_used": 122,
+              "requests": 122,
+              "unlisted_quotes": 55
+            }
+          },
+          "exact": 282,
+          "exact_match": 23.48043297,
+          "f1": 32.77068018,
+          "hit": 647,
+          "mean_tokens": 0,
+          "questions": 1201,
+          "responses": {
+            "empty": 5,
+            "speaker": 77,
+            "statement": 1119
+          },
+          "same_source_exact": 278,
+          "unlisted_quotes": 549
+        }
+      },
+      "paired": {
+        "literal_hybrid_to_hybrid": {
+          "by_retrieval": {
+            "hit_to_hit": {
+              "after": 263,
+              "before": 263,
+              "n": 647
+            },
+            "miss_to_miss": {
+              "after": 0,
+              "before": 0,
+              "n": 554
+            }
+          },
+          "exact_delta_by_episode": {
+            "s01_e21": 3,
+            "s01_e22": 2,
+            "s02_e21": -1,
+            "s02_e22": -2,
+            "s03_e21": -4,
+            "s03_e22": 2,
+            "s04_e21": 4,
+            "s04_e22": -4
+          },
+          "exact_match": {
+            "difference_pp": 0.0,
+            "episode_bootstrap_95_pp": [
+              -1.44435,
+              1.22378
+            ]
+          },
+          "f1": {
+            "difference_pp": -0.18016,
+            "episode_bootstrap_95_pp": [
+              -1.32295,
+              0.81622
+            ]
+          },
+          "losses": 25,
+          "shared_requests": 1196,
+          "ties": 1151,
+          "wins": 25
+        },
+        "literal_to_recognition": {
+          "by_retrieval": {
+            "hit_to_hit": {
+              "after": 282,
+              "before": 287,
+              "n": 647
+            },
+            "miss_to_miss": {
+              "after": 0,
+              "before": 0,
+              "n": 554
+            }
+          },
+          "exact_delta_by_episode": {
+            "s01_e21": -1,
+            "s01_e22": 0,
+            "s02_e21": -3,
+            "s02_e22": 1,
+            "s03_e21": 0,
+            "s03_e22": -1,
+            "s04_e21": 3,
+            "s04_e22": -4
+          },
+          "exact_match": {
+            "difference_pp": -0.41632,
+            "episode_bootstrap_95_pp": [
+              -1.42315,
+              0.48154
+            ]
+          },
+          "f1": {
+            "difference_pp": -0.12835,
+            "episode_bootstrap_95_pp": [
+              -1.05919,
+              0.95134
+            ]
+          },
+          "losses": 32,
+          "shared_requests": 1196,
+          "ties": 1142,
+          "wins": 27
+        },
+        "reader_to_hybrid": {
+          "by_retrieval": {
+            "hit_to_hit": {
+              "after": 263,
+              "before": 201,
+              "n": 647
+            },
+            "miss_to_miss": {
+              "after": 0,
+              "before": 0,
+              "n": 554
+            }
+          },
+          "exact_delta_by_episode": {
+            "s01_e21": 5,
+            "s01_e22": 10,
+            "s02_e21": 2,
+            "s02_e22": 6,
+            "s03_e21": 5,
+            "s03_e22": 9,
+            "s04_e21": 23,
+            "s04_e22": 2
+          },
+          "exact_match": {
+            "difference_pp": 5.16236,
+            "episode_bootstrap_95_pp": [
+              2.92813,
+              7.40181
+            ]
+          },
+          "f1": {
+            "difference_pp": 3.23121,
+            "episode_bootstrap_95_pp": [
+              1.45361,
+              4.89356
+            ]
+          },
+          "losses": 37,
+          "shared_requests": 1196,
+          "ties": 1065,
+          "wins": 99
+        },
+        "reader_to_quoted_only": {
+          "by_retrieval": {
+            "hit_to_hit": {
+              "after": 245,
+              "before": 201,
+              "n": 647
+            },
+            "miss_to_miss": {
+              "after": 0,
+              "before": 0,
+              "n": 554
+            }
+          },
+          "exact_delta_by_episode": {
+            "s01_e21": 1,
+            "s01_e22": 9,
+            "s02_e21": 1,
+            "s02_e22": 4,
+            "s03_e21": 3,
+            "s03_e22": 4,
+            "s04_e21": 21,
+            "s04_e22": 1
+          },
+          "exact_match": {
+            "difference_pp": 3.66361,
+            "episode_bootstrap_95_pp": [
+              1.39494,
+              6.09103
+            ]
+          },
+          "f1": {
+            "difference_pp": 1.2745,
+            "episode_bootstrap_95_pp": [
+              -0.34206,
+              2.89846
+            ]
+          },
+          "losses": 37,
+          "shared_requests": 1196,
+          "ties": 1083,
+          "wins": 81
+        },
+        "reader_to_recognition": {
+          "by_retrieval": {
+            "hit_to_hit": {
+              "after": 282,
+              "before": 201,
+              "n": 647
+            },
+            "miss_to_miss": {
+              "after": 0,
+              "before": 0,
+              "n": 554
+            }
+          },
+          "exact_delta_by_episode": {
+            "s01_e21": 4,
+            "s01_e22": 8,
+            "s02_e21": 7,
+            "s02_e22": 6,
+            "s03_e21": 11,
+            "s03_e22": 8,
+            "s04_e21": 28,
+            "s04_e22": 9
+          },
+          "exact_match": {
+            "difference_pp": 6.74438,
+            "episode_bootstrap_95_pp": [
+              4.7817,
+              8.98293
+            ]
+          },
+          "f1": {
+            "difference_pp": 5.30099,
+            "episode_bootstrap_95_pp": [
+              3.13827,
+              7.05948
+            ]
+          },
+          "losses": 79,
+          "shared_requests": 1196,
+          "ties": 962,
+          "wins": 160
+        }
+      }
+    },
+    "speaker": {
+      "metrics": {
+        "hybrid": {
+          "by_reader_response": {
+            "abstained": {
+              "different_span": 0,
+              "gains": 0,
+              "losses": 0,
+              "model_used": 0,
+              "requests": 223,
+              "unlisted_quotes": 0
+            },
+            "speaker": {
+              "different_span": 13,
+              "gains": 5,
+              "losses": 1,
+              "model_used": 26,
+              "requests": 40,
+              "unlisted_quotes": 22
+            },
+            "statement": {
+              "different_span": 339,
+              "gains": 56,
+              "losses": 31,
+              "model_used": 460,
+              "requests": 808,
+              "unlisted_quotes": 415
+            },
+            "unfinished": {
+              "different_span": 2,
+              "gains": 0,
+              "losses": 0,
+              "model_used": 2,
+              "requests": 13,
+              "unlisted_quotes": 2
+            },
+            "unmatched": {
+              "different_span": 58,
+              "gains": 16,
+              "losses": 0,
+              "model_used": 58,
+              "requests": 112,
+              "unlisted_quotes": 28
+            }
+          },
+          "exact": 211,
+          "exact_match": 17.56869276,
+          "f1": 24.82361674,
+          "hit": 521,
+          "mean_tokens": 133.71,
+          "questions": 1201,
+          "responses": {
+            "abstained": 223,
+            "empty": 5,
+            "speaker": 78,
+            "statement": 830,
+            "unfinished": 11,
+            "unmatched": 54
+          },
+          "same_source_exact": 209,
+          "unlisted_quotes": 467
+        },
+        "literal": {
+          "by_reader_response": {
+            "abstained": {
+              "different_span": 223,
+              "gains": 17,
+              "losses": 0,
+              "model_used": 223,
+              "requests": 223,
+              "unlisted_quotes": 179
+            },
+            "speaker": {
+              "different_span": 27,
+              "gains": 7,
+              "losses": 1,
+              "model_used": 40,
+              "requests": 40,
+              "unlisted_quotes": 22
+            },
+            "statement": {
+              "different_span": 676,
+              "gains": 89,
+              "losses": 63,
+              "model_used": 808,
+              "requests": 808,
+              "unlisted_quotes": 415
+            },
+            "unfinished": {
+              "different_span": 13,
+              "gains": 0,
+              "losses": 0,
+              "model_used": 13,
+              "requests": 13,
+              "unlisted_quotes": 5
+            },
+            "unmatched": {
+              "different_span": 112,
+              "gains": 23,
+              "losses": 0,
+              "model_used": 112,
+              "requests": 112,
+              "unlisted_quotes": 54
+            }
+          },
+          "exact": 238,
+          "exact_match": 19.81681932,
+          "f1": 26.89487394,
+          "hit": 521,
+          "mean_tokens": 0,
+          "questions": 1201,
+          "responses": {
+            "empty": 5,
+            "speaker": 82,
+            "statement": 1114
+          },
+          "same_source_exact": 237,
+          "unlisted_quotes": 675
+        },
+        "literal_hybrid": {
+          "by_reader_response": {
+            "abstained": {
+              "different_span": 0,
+              "gains": 0,
+              "losses": 0,
+              "model_used": 0,
+              "requests": 223,
+              "unlisted_quotes": 0
+            },
+            "speaker": {
+              "different_span": 9,
+              "gains": 3,
+              "losses": 0,
+              "model_used": 22,
+              "requests": 40,
+              "unlisted_quotes": 22
+            },
+            "statement": {
+              "different_span": 342,
+              "gains": 54,
+              "losses": 29,
+              "model_used": 464,
+              "requests": 808,
+              "unlisted_quotes": 415
+            },
+            "unfinished": {
+              "different_span": 3,
+              "gains": 0,
+              "losses": 0,
+              "model_used": 3,
+              "requests": 13,
+              "unlisted_quotes": 2
+            },
+            "unmatched": {
+              "different_span": 54,
+              "gains": 17,
+              "losses": 0,
+              "model_used": 54,
+              "requests": 112,
+              "unlisted_quotes": 24
+            }
+          },
+          "exact": 211,
+          "exact_match": 17.56869276,
+          "f1": 25.11555982,
+          "hit": 521,
+          "mean_tokens": 133.71,
+          "questions": 1201,
+          "responses": {
+            "abstained": 223,
+            "empty": 5,
+            "speaker": 86,
+            "statement": 819,
+            "unfinished": 10,
+            "unmatched": 58
+          },
+          "same_source_exact": 210,
+          "unlisted_quotes": 463
+        },
+        "quoted_only": {
+          "by_reader_response": {
+            "abstained": {
+              "different_span": 0,
+              "gains": 0,
+              "losses": 0,
+              "model_used": 0,
+              "requests": 223,
+              "unlisted_quotes": 0
+            },
+            "speaker": {
+              "different_span": 13,
+              "gains": 5,
+              "losses": 1,
+              "model_used": 26,
+              "requests": 40,
+              "unlisted_quotes": 22
+            },
+            "statement": {
+              "different_span": 339,
+              "gains": 56,
+              "losses": 31,
+              "model_used": 460,
+              "requests": 808,
+              "unlisted_quotes": 415
+            },
+            "unfinished": {
+              "different_span": 0,
+              "gains": 0,
+              "losses": 0,
+              "model_used": 0,
+              "requests": 13,
+              "unlisted_quotes": 0
+            },
+            "unmatched": {
+              "different_span": 0,
+              "gains": 0,
+              "losses": 0,
+              "model_used": 0,
+              "requests": 112,
+              "unlisted_quotes": 0
+            }
+          },
+          "exact": 195,
+          "exact_match": 16.23646961,
+          "f1": 23.12503223,
+          "hit": 521,
+          "mean_tokens": 133.71,
+          "questions": 1201,
+          "responses": {
+            "abstained": 223,
+            "empty": 5,
+            "speaker": 62,
+            "statement": 786,
+            "unfinished": 13,
+            "unmatched": 112
+          },
+          "same_source_exact": 193,
+          "unlisted_quotes": 437
+        },
+        "reader": {
+          "exact": 166,
+          "exact_match": 13.82181515,
+          "f1": 22.29092388,
+          "hit": 521,
+          "mean_tokens": 133.71,
+          "questions": 1201,
+          "responses": {
+            "abstained": 223,
+            "empty": 5,
+            "speaker": 40,
+            "statement": 808,
+            "unfinished": 13,
+            "unmatched": 112
+          },
+          "same_source_exact": 164,
+          "unlisted_quotes": 437
+        },
+        "recognition": {
+          "by_reader_response": {
+            "abstained": {
+              "different_span": 223,
+              "gains": 16,
+              "losses": 0,
+              "model_used": 223,
+              "requests": 223,
+              "unlisted_quotes": 179
+            },
+            "speaker": {
+              "different_span": 27,
+              "gains": 9,
+              "losses": 1,
+              "model_used": 40,
+              "requests": 40,
+              "unlisted_quotes": 22
+            },
+            "statement": {
+              "different_span": 674,
+              "gains": 88,
+              "losses": 65,
+              "model_used": 808,
+              "requests": 808,
+              "unlisted_quotes": 415
+            },
+            "unfinished": {
+              "different_span": 13,
+              "gains": 0,
+              "losses": 0,
+              "model_used": 13,
+              "requests": 13,
+              "unlisted_quotes": 5
+            },
+            "unmatched": {
+              "different_span": 112,
+              "gains": 19,
+              "losses": 0,
+              "model_used": 112,
+              "requests": 112,
+              "unlisted_quotes": 54
+            }
+          },
+          "exact": 232,
+          "exact_match": 19.31723564,
+          "f1": 26.75702874,
+          "hit": 521,
+          "mean_tokens": 0,
+          "questions": 1201,
+          "responses": {
+            "empty": 5,
+            "speaker": 92,
+            "statement": 1104
+          },
+          "same_source_exact": 230,
+          "unlisted_quotes": 675
+        }
+      },
+      "paired": {
+        "literal_hybrid_to_hybrid": {
+          "by_retrieval": {
+            "hit_to_hit": {
+              "after": 211,
+              "before": 211,
+              "n": 521
+            },
+            "miss_to_miss": {
+              "after": 0,
+              "before": 0,
+              "n": 680
+            }
+          },
+          "exact_delta_by_episode": {
+            "s01_e21": 1,
+            "s01_e22": 3,
+            "s02_e21": -1,
+            "s02_e22": -2,
+            "s03_e21": 0,
+            "s03_e22": 2,
+            "s04_e21": 0,
+            "s04_e22": -3
+          },
+          "exact_match": {
+            "difference_pp": 0.0,
+            "episode_bootstrap_95_pp": [
+              -0.91075,
+              0.8489
+            ]
+          },
+          "f1": {
+            "difference_pp": -0.29194,
+            "episode_bootstrap_95_pp": [
+              -1.07954,
+              0.49001
+            ]
+          },
+          "losses": 22,
+          "shared_requests": 1196,
+          "ties": 1157,
+          "wins": 22
+        },
+        "literal_to_recognition": {
+          "by_retrieval": {
+            "hit_to_hit": {
+              "after": 232,
+              "before": 238,
+              "n": 521
+            },
+            "miss_to_miss": {
+              "after": 0,
+              "before": 0,
+              "n": 680
+            }
+          },
+          "exact_delta_by_episode": {
+            "s01_e21": 0,
+            "s01_e22": 0,
+            "s02_e21": -3,
+            "s02_e22": 1,
+            "s03_e21": 1,
+            "s03_e22": -2,
+            "s04_e21": 0,
+            "s04_e22": -3
+          },
+          "exact_match": {
+            "difference_pp": -0.49958,
+            "episode_bootstrap_95_pp": [
+              -1.27898,
+              0.19361
+            ]
+          },
+          "f1": {
+            "difference_pp": -0.13785,
+            "episode_bootstrap_95_pp": [
+              -0.84987,
+              0.76805
+            ]
+          },
+          "losses": 28,
+          "shared_requests": 1196,
+          "ties": 1151,
+          "wins": 22
+        },
+        "reader_to_hybrid": {
+          "by_retrieval": {
+            "hit_to_hit": {
+              "after": 211,
+              "before": 166,
+              "n": 521
+            },
+            "miss_to_miss": {
+              "after": 0,
+              "before": 0,
+              "n": 680
+            }
+          },
+          "exact_delta_by_episode": {
+            "s01_e21": 2,
+            "s01_e22": 6,
+            "s02_e21": 3,
+            "s02_e22": 5,
+            "s03_e21": 5,
+            "s03_e22": 6,
+            "s04_e21": 17,
+            "s04_e22": 1
+          },
+          "exact_match": {
+            "difference_pp": 3.74688,
+            "episode_bootstrap_95_pp": [
+              2.13523,
+              5.41872
+            ]
+          },
+          "f1": {
+            "difference_pp": 2.53269,
+            "episode_bootstrap_95_pp": [
+              1.07764,
+              3.91901
+            ]
+          },
+          "losses": 32,
+          "shared_requests": 1196,
+          "ties": 1092,
+          "wins": 77
+        },
+        "reader_to_quoted_only": {
+          "by_retrieval": {
+            "hit_to_hit": {
+              "after": 195,
+              "before": 166,
+              "n": 521
+            },
+            "miss_to_miss": {
+              "after": 0,
+              "before": 0,
+              "n": 680
+            }
+          },
+          "exact_delta_by_episode": {
+            "s01_e21": -2,
+            "s01_e22": 5,
+            "s02_e21": 2,
+            "s02_e22": 4,
+            "s03_e21": 3,
+            "s03_e22": 3,
+            "s04_e21": 14,
+            "s04_e22": 0
+          },
+          "exact_match": {
+            "difference_pp": 2.41465,
+            "episode_bootstrap_95_pp": [
+              0.63006,
+              4.15929
+            ]
+          },
+          "f1": {
+            "difference_pp": 0.83411,
+            "episode_bootstrap_95_pp": [
+              -0.49773,
+              2.09431
+            ]
+          },
+          "losses": 32,
+          "shared_requests": 1196,
+          "ties": 1108,
+          "wins": 61
+        },
+        "reader_to_recognition": {
+          "by_retrieval": {
+            "hit_to_hit": {
+              "after": 232,
+              "before": 166,
+              "n": 521
+            },
+            "miss_to_miss": {
+              "after": 0,
+              "before": 0,
+              "n": 680
+            }
+          },
+          "exact_delta_by_episode": {
+            "s01_e21": 2,
+            "s01_e22": 4,
+            "s02_e21": 6,
+            "s02_e22": 5,
+            "s03_e21": 12,
+            "s03_e22": 6,
+            "s04_e21": 25,
+            "s04_e22": 6
+          },
+          "exact_match": {
+            "difference_pp": 5.49542,
+            "episode_bootstrap_95_pp": [
+              3.31439,
+              7.74963
+            ]
+          },
+          "f1": {
+            "difference_pp": 4.4661,
+            "episode_bootstrap_95_pp": [
+              2.4475,
+              6.24018
+            ]
+          },
+          "losses": 66,
+          "shared_requests": 1196,
+          "ties": 1003,
+          "wins": 132
+        }
+      }
+    }
+  },
+  "positions_sha256": "446edfddafeb879fcd9144a7d5dfe082452440f09cf6ec376d9b912e738bf9ad",
+  "proposal_digest": "81bdd6b898b05e70de749f184eeaa522ac0d9e8fc6af5f99e0b354157cc96ec9",
+  "questions": 1201,
+  "requests": 1977,
+  "score_digest": "497ad5178be3a2d99e658bb65e11bd8bf4893c20f3796d1c247ecefd2db26569",
+  "seed": 213,
+  "split": "tst",
+  "threshold_ppm": 200000,
+  "weights_sha256": {
+    "literal": "32549ea77cd6cb03261ea6ea9a70c1b2b630bc0b5979d4cb85a4db4230afbda9",
+    "recognition": "de7d5c94e598c324056e0a972de4a8308ee6a90bd1e82b49c91ed80f0c1bb85a"
+  }
+}

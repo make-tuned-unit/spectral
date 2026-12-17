@@ -1,0 +1,292 @@
+{
+  "byte_limit": 6000,
+  "conversations": 10,
+  "excluded_categories": {
+    "3": 96,
+    "5": 446
+  },
+  "metrics": {
+    "multi-hop": {
+      "balanced": {
+        "complete": 63,
+        "found": 390,
+        "mean_bytes": 5597.0,
+        "mean_turns": 38.2,
+        "questions": 278,
+        "recall_pct": 45.09,
+        "required": 865,
+        "zero": 70
+      },
+      "bm25": {
+        "complete": 62,
+        "found": 383,
+        "mean_bytes": 5559.6,
+        "mean_turns": 38.5,
+        "questions": 278,
+        "recall_pct": 44.28,
+        "required": 865,
+        "zero": 76
+      },
+      "bm25_window": {
+        "complete": 68,
+        "found": 420,
+        "mean_bytes": 5586.1,
+        "mean_turns": 39.1,
+        "questions": 278,
+        "recall_pct": 48.55,
+        "required": 865,
+        "zero": 63
+      },
+      "dialogue": {
+        "complete": 69,
+        "found": 425,
+        "mean_bytes": 5621.8,
+        "mean_turns": 38.9,
+        "questions": 278,
+        "recall_pct": 49.13,
+        "required": 865,
+        "zero": 65
+      }
+    },
+    "overall": {
+      "balanced": {
+        "complete": 927,
+        "found": 1336,
+        "mean_bytes": 5507.9,
+        "mean_turns": 38.6,
+        "questions": 1438,
+        "recall_pct": 62.66,
+        "required": 2132,
+        "zero": 328
+      },
+      "bm25": {
+        "complete": 928,
+        "found": 1331,
+        "mean_bytes": 5458.6,
+        "mean_turns": 38.8,
+        "questions": 1438,
+        "recall_pct": 62.43,
+        "required": 2132,
+        "zero": 332
+      },
+      "bm25_window": {
+        "complete": 1052,
+        "found": 1491,
+        "mean_bytes": 5494.8,
+        "mean_turns": 39.3,
+        "questions": 1438,
+        "recall_pct": 69.93,
+        "required": 2132,
+        "zero": 209
+      },
+      "dialogue": {
+        "complete": 1052,
+        "found": 1495,
+        "mean_bytes": 5543.7,
+        "mean_turns": 39.1,
+        "questions": 1438,
+        "recall_pct": 70.12,
+        "required": 2132,
+        "zero": 213
+      }
+    },
+    "single-hop": {
+      "balanced": {
+        "complete": 632,
+        "found": 674,
+        "mean_bytes": 5532.2,
+        "mean_turns": 38.6,
+        "questions": 840,
+        "recall_pct": 75.48,
+        "required": 893,
+        "zero": 190
+      },
+      "bm25": {
+        "complete": 633,
+        "found": 675,
+        "mean_bytes": 5485.7,
+        "mean_turns": 38.8,
+        "questions": 840,
+        "recall_pct": 75.59,
+        "required": 893,
+        "zero": 189
+      },
+      "bm25_window": {
+        "complete": 738,
+        "found": 788,
+        "mean_bytes": 5508.0,
+        "mean_turns": 39.3,
+        "questions": 840,
+        "recall_pct": 88.24,
+        "required": 893,
+        "zero": 88
+      },
+      "dialogue": {
+        "complete": 739,
+        "found": 789,
+        "mean_bytes": 5559.7,
+        "mean_turns": 39.1,
+        "questions": 840,
+        "recall_pct": 88.35,
+        "required": 893,
+        "zero": 87
+      }
+    },
+    "temporal": {
+      "balanced": {
+        "complete": 232,
+        "found": 272,
+        "mean_bytes": 5366.4,
+        "mean_turns": 39.0,
+        "questions": 320,
+        "recall_pct": 72.73,
+        "required": 374,
+        "zero": 68
+      },
+      "bm25": {
+        "complete": 233,
+        "found": 273,
+        "mean_bytes": 5299.7,
+        "mean_turns": 39.1,
+        "questions": 320,
+        "recall_pct": 72.99,
+        "required": 374,
+        "zero": 67
+      },
+      "bm25_window": {
+        "complete": 246,
+        "found": 283,
+        "mean_bytes": 5380.9,
+        "mean_turns": 39.4,
+        "questions": 320,
+        "recall_pct": 75.67,
+        "required": 374,
+        "zero": 58
+      },
+      "dialogue": {
+        "complete": 244,
+        "found": 281,
+        "mean_bytes": 5433.7,
+        "mean_turns": 39.3,
+        "questions": 320,
+        "recall_pct": 75.13,
+        "required": 374,
+        "zero": 61
+      }
+    }
+  },
+  "order": {
+    "abstained": 0,
+    "correct": 1064,
+    "swapped_claims": 0,
+    "windows": 1064,
+    "wrong": 0
+  },
+  "pairwise": {
+    "balanced_to_dialogue": {
+      "cluster_bootstrap_95_pp": [
+        5.63,
+        9.54
+      ],
+      "conversation_deltas": {
+        "0": 16,
+        "1": 9,
+        "2": 9,
+        "3": 23,
+        "4": 27,
+        "5": 7,
+        "6": 27,
+        "7": 19,
+        "8": 12,
+        "9": 10
+      },
+      "delta_pp": 7.46,
+      "less": 61,
+      "more": 203,
+      "net_turns": 159,
+      "same": 1174
+    },
+    "bm25_to_balanced": {
+      "cluster_bootstrap_95_pp": [
+        -0.13,
+        0.62
+      ],
+      "conversation_deltas": {
+        "0": 0,
+        "1": -1,
+        "2": 0,
+        "3": -1,
+        "4": 2,
+        "5": 1,
+        "6": 1,
+        "7": -1,
+        "8": 1,
+        "9": 3
+      },
+      "delta_pp": 0.23,
+      "less": 6,
+      "more": 11,
+      "net_turns": 5,
+      "same": 1421
+    },
+    "bm25_to_bm25_window": {
+      "cluster_bootstrap_95_pp": [
+        5.51,
+        9.69
+      ],
+      "conversation_deltas": {
+        "0": 17,
+        "1": 8,
+        "2": 9,
+        "3": 24,
+        "4": 26,
+        "5": 5,
+        "6": 28,
+        "7": 20,
+        "8": 11,
+        "9": 12
+      },
+      "delta_pp": 7.5,
+      "less": 63,
+      "more": 205,
+      "net_turns": 160,
+      "same": 1170
+    },
+    "bm25_window_to_dialogue": {
+      "cluster_bootstrap_95_pp": [
+        -0.3,
+        0.71
+      ],
+      "conversation_deltas": {
+        "0": -1,
+        "1": 0,
+        "2": 0,
+        "3": -2,
+        "4": 3,
+        "5": 3,
+        "6": 0,
+        "7": -2,
+        "8": 2,
+        "9": 1
+      },
+      "delta_pp": 0.19,
+      "less": 14,
+      "more": 18,
+      "net_turns": 4,
+      "same": 1406
+    }
+  },
+  "questions": 1986,
+  "rows_sha256": "5c33c16d2f81a7e0fb2adb106274689fe6cbcb96cdd1dfce204f659f019f7c52",
+  "source_sha256": "79fa87e90f04081343b8c8debecb80a9a6842b76a7aa537dc9fdf651ea698ff4",
+  "turn_limit": 40,
+  "turns": 5882,
+  "unresolved_citations": [
+    "locomo_0_37",
+    "locomo_3_58",
+    "locomo_3_88",
+    "locomo_4_18",
+    "locomo_6_38",
+    "locomo_9_69"
+  ]
+}

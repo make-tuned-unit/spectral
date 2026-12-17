@@ -38,17 +38,25 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
     )?;
     let memories: i64 = conn.query_row("SELECT COUNT(*) FROM memories", [], |r| r.get(0))?;
-    let pairs: i64 = conn
-        .query_row("SELECT COUNT(*) FROM co_retrieval_pairs", [], |r| r.get(0))
-        .unwrap_or(0);
-    println!("brain: {memories} memories, {pairs} co-retrieval pairs\n");
+    let count = |sql: &str| conn.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap_or(0);
+    let pairs = count("SELECT COUNT(*) FROM co_retrieval_pairs");
+    let sessions = count("SELECT COUNT(*) FROM memory_sessions");
+    println!(
+        "brain: {memories} memories, {pairs} co-retrieval pairs, {sessions} session memberships\n"
+    );
 
     // A seed with associations, so the recommender has something to work with.
+    // Memories saved in one session count as retrieved together, and those
+    // pairs are worked out from the memberships rather than stored.
     let seed: Option<(String, String)> = conn
         .query_row(
-            "SELECT m.id, m.content FROM co_retrieval_pairs p
-             JOIN memories m ON m.id = p.memory_id_a
-             GROUP BY p.memory_id_a ORDER BY SUM(p.co_count) DESC LIMIT 1",
+            "SELECT m.id, m.content FROM (
+                 SELECT memory_id_a AS id, co_count AS n FROM co_retrieval_pairs
+                 UNION ALL
+                 SELECT a.memory_id, 1 FROM memory_sessions a JOIN memory_sessions b
+                   ON b.session_id = a.session_id AND b.memory_id <> a.memory_id
+             ) p JOIN memories m ON m.id = p.id
+             GROUP BY p.id ORDER BY SUM(p.n) DESC, p.id LIMIT 1",
             [],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )

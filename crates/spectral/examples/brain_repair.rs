@@ -7,8 +7,8 @@
 //! those failures accumulate silently.
 //!
 //! [`Brain::repair_derivations`] is idempotent and never changes or deletes a
-//! primary memory row. It re-enrols every scanned memory unconditionally rather
-//! than diffing first, so it also repairs a torn recognition index.
+//! primary memory row. It refreshes missing, stale and legacy enrollments from the
+//! primary content, including after an interrupted update.
 //!
 //! Run:
 //! ```text
@@ -33,7 +33,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // `repair_derivations` both scan up to this many memories.
     const SCAN: usize = 1_000_000;
 
-    let brain = Brain::open(dir)?;
+    let brain = if apply {
+        Brain::open(dir)?
+    } else {
+        Brain::builder()
+            .data_dir(dir)
+            .ontology_path(std::path::Path::new(dir).join("ontology.toml"))
+            .read_only(true)
+            .build()?
+    };
 
     let before = brain.derivation_health(SCAN)?;
     println!("Derivation health — {dir}");

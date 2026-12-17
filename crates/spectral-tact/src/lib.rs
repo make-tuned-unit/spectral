@@ -8,6 +8,7 @@ pub mod extractor;
 pub mod prompts;
 
 // Re-export canonical types from spectral-ingest.
+pub use spectral_core::visibility::Visibility;
 pub use spectral_ingest::{Memory, MemoryHit, MemoryStore};
 
 use serde::{Deserialize, Serialize};
@@ -122,7 +123,6 @@ pub struct TactResult {
     pub context_block: String,
 }
 
-/// Run the full TACT retrieval pipeline.
 /// [`retrieve`] without building `context_block`.
 ///
 /// The cascade path consumes only `TactResult::memories` and discards the
@@ -135,10 +135,10 @@ pub async fn retrieve_memories(
     config: &TactConfig,
     store: &dyn MemoryStore,
 ) -> anyhow::Result<TactResult> {
-    retrieve_inner(user_msg, None, config, store, false).await
+    retrieve_inner(user_msg, None, config, store, Visibility::Private, false).await
 }
 
-/// [`retrieve_memories`] with an **ambient wing hint**.
+/// [`retrieve_memories`] for one audience, with an **ambient wing hint**.
 ///
 /// A wing is detected from the query text today, which requires the user to
 /// *name* the project — measured at **12.4%** of real agent queries ("Give me a
@@ -148,23 +148,36 @@ pub async fn retrieve_memories(
 /// `wing_hint` supplies it. The query's own wing still wins when present, so an
 /// explicit mention overrides ambient context rather than the reverse.
 ///
-/// `None` reproduces [`retrieve_memories`] exactly.
+/// `None` with [`Visibility::Private`] reproduces [`retrieve_memories`] exactly.
 /// See `docs/internal/tier1-ungating-result-2026-08-03.md`.
 pub async fn retrieve_memories_scoped(
     user_msg: &str,
     wing_hint: Option<&str>,
     config: &TactConfig,
     store: &dyn MemoryStore,
+    visibility: Visibility,
 ) -> anyhow::Result<TactResult> {
-    retrieve_inner(user_msg, wing_hint, config, store, false).await
+    retrieve_inner(user_msg, wing_hint, config, store, visibility, false).await
 }
 
+/// Run the full TACT retrieval pipeline with no visibility boundary.
 pub async fn retrieve(
     user_msg: &str,
     config: &TactConfig,
     store: &dyn MemoryStore,
 ) -> anyhow::Result<TactResult> {
-    retrieve_inner(user_msg, None, config, store, true).await
+    retrieve_scoped(user_msg, config, store, Visibility::Private).await
+}
+
+/// [`retrieve`] for one audience. Only what it may see counts toward
+/// `max_results` and reaches `context_block`.
+pub async fn retrieve_scoped(
+    user_msg: &str,
+    config: &TactConfig,
+    store: &dyn MemoryStore,
+    visibility: Visibility,
+) -> anyhow::Result<TactResult> {
+    retrieve_inner(user_msg, None, config, store, visibility, true).await
 }
 
 async fn retrieve_inner(
@@ -172,6 +185,7 @@ async fn retrieve_inner(
     wing_hint: Option<&str>,
     config: &TactConfig,
     store: &dyn MemoryStore,
+    visibility: Visibility,
     build_context_block: bool,
 ) -> anyhow::Result<TactResult> {
     if user_msg.split_whitespace().count() < config.min_words {
@@ -190,7 +204,8 @@ async fn retrieve_inner(
         .or_else(|| wing_hint.map(|w| w.to_string()));
     let hall = classifier::detect_hall(user_msg, &config.hall_rules);
 
-    let (memories, method) = extractor::search(user_msg, &wing, &hall, config, store).await?;
+    let (memories, method) =
+        extractor::search(user_msg, &wing, &hall, config, store, visibility).await?;
 
     if memories.is_empty() {
         return Ok(TactResult {

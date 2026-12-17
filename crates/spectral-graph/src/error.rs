@@ -33,6 +33,14 @@ pub enum Error {
     #[error("read-only brain: '{0}' is not available (opened with read_only = true)")]
     ReadOnly(&'static str),
 
+    /// Another connection was using these databases, so deleted text may still
+    /// be on disk. Let it finish or close it, then call `vacuum` again.
+    #[error("vacuum incomplete: another connection is using {}; deleted text may still be on disk", databases.join(", "))]
+    VacuumBlocked {
+        /// File names of the databases that could not be rewritten.
+        databases: Vec<&'static str>,
+    },
+
     /// Subject or object could not be resolved to an ontology entity.
     #[error("unresolved mention: '{mention}'")]
     UnresolvedMention {

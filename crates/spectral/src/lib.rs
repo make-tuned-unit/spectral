@@ -1,12 +1,10 @@
 //! # Spectral
 //!
-//! Deterministic, embedding-free memory for AI agents: recall, recognition,
-//! and adaptive feedback. Local-first and federation-ready, on one SQLite
-//! file — no vector DB, no LLM on the recall path.
-//!
-//! Spectral gives your agent complementary recall, recognition, relational,
-//! episodic, adaptive, and federated memory over one embedded SQLite
-//! database, accessible through a single [`Brain`] handle.
+//! Embedded agent memory in a local folder of SQLite databases. Use
+//! [`Brain::encounter`] to recognize a visible observation and see what
+//! followed it, [`Brain::turn`] for recall with outcome-based learning,
+//! and [`Brain::forget`] to delete a memory and verify its removal.
+//! These operations require no embeddings or model calls.
 //!
 //! ## Quick start
 //!
@@ -45,17 +43,17 @@
 //!
 //! ## Agent turns: learning from outcomes, not exposure
 //!
-//! [`Brain::turn`] is the recommended path for an agent loop. It retrieves
-//! **read-only** and hands back a receipt; nothing is reinforced until you say
-//! what the agent actually used. The plain `recall_*` methods auto-reinforce
-//! every hit at retrieval time, which credits exposure rather than usefulness.
+//! [`Brain::turn`] is the recommended path for an agent loop. It records
+//! delivery and hands back a receipt; nothing is reinforced until you say
+//! what the agent actually used. The integrated `recall_with` path on a
+//! writable brain automatically reinforces returned hits.
 //!
 //! ```no_run
 //! use spectral::{Brain, MemoryOutcome, TurnRequest, Visibility};
 //!
 //! let brain = Brain::open("./my-brain")?;
 //!
-//! // 1. Retrieve. Nothing is written; recognition runs only over observations.
+//! // 1. Record delivery. Recognition runs only over observations.
 //! let turn = brain.turn(
 //!     &TurnRequest::query("what was the auth decision", Visibility::Private)
 //!         .with_observations(&["user just pasted a Clerk config file"]),
@@ -73,7 +71,7 @@
 //! # Ok::<(), spectral::Error>(())
 //! ```
 //!
-//! A turn that is never committed leaves memory state completely unchanged.
+//! Uncommitted turns record exposure without reinforcing anything.
 //! See the [`turn`] module for the full contract.
 //!
 //! ## Crate architecture
@@ -96,9 +94,12 @@
 //! results — is indexed in `docs/MEASURED_RECORD.md`.
 
 pub mod answerability;
+pub mod calendar;
+pub mod extraction;
 #[cfg(feature = "http-llm")]
 pub mod llm;
 pub mod policy;
+pub mod quotation;
 pub mod render;
 pub mod retrieve;
 pub mod supersession;
@@ -106,15 +107,26 @@ pub mod temporal;
 pub mod turn;
 
 pub use answerability::{AnswerType, AnswerabilityConfig};
+pub use calendar::{CalendarMode, CitedContext, DatedSource};
 pub use policy::{QuestionShape, RetrievalPolicyVersion, RetrievalRoute};
 pub use render::{RenderOptions, SessionOrder};
 pub use retrieve::{retrieve, RetrievePlan, Retrieved};
+pub use spectral_ingest::document::{
+    ConversationChanges, ConversationIndex, ConversationMatch, ConversationRank, DocumentChanges,
+    DocumentHit, DocumentIndex, DocumentRanking, Embedder, ReviewJudgment, ReviewWitness,
+    ReviewedDocuments, ReviewedHit, SourceReview,
+};
+pub use spectral_ingest::sqlite_store::encounter::{
+    Continuation, ContinuationWitness, Continuations, ConversationHits, EpisodeComparison,
+    EpisodeIndex, FollowUp, FollowUpBasis, ReviewReference, SituationOutcome, SituationVerdict,
+    SituationWitnesses, SourceRank,
+};
 pub use supersession::{SupersessionConfig, SupersessionReport};
 pub use temporal::{resolve_relative_dates, Certainty, ResolvedDate};
 
 pub use turn::{
-    DeliveredHit, MemoryOutcome, OutcomeReceipt, TurnPolicyVersion, TurnReceipt, TurnRequest,
-    TurnResult,
+    DeliveredHit, EvidenceTurn, MemoryOutcome, OutcomeReceipt, TurnPlan, TurnPolicyVersion,
+    TurnReceipt, TurnRequest, TurnResult, TurnTimings,
 };
 
 // `TurnRequest` carries a `RecognitionContext`, so it must be reachable from
@@ -133,11 +145,13 @@ pub use spectral_graph::activity::{
     RedactionPolicy, RollupStats,
 };
 pub use spectral_graph::brain::{
-    AaakOpts, AaakResult, AssertResult, DerivationHealthReport, DerivationRepairReport,
+    AaakOpts, AaakResult, AssertResult, Connection, ConnectionSupport, DerivationHealthReport,
+    DerivationRepairReport, DialogueTurn, Encounter, EncounterHistory, EncounterMemory,
     EntityPolicy, ExpansionOutcome, HybridRecallResult, IngestResult, IngestTextOpts,
-    IngestTextResult, QueryExpansion, RecallResult, RecallTopKConfig, ReinforceOpts,
+    IngestTextResult, MatchBasis, QueryExpansion, RecallResult, RecallTopKConfig, ReinforceOpts,
     ReinforceResult, RejectedTriple, RejectionReason, RememberOpts, RememberResult,
-    VerificationStatus, WingReclassifyReport,
+    SequenceCompletion, SequenceMatch, Situation, UsedTogether, VerificationStatus,
+    WingReclassifyReport,
 };
 // Spectrogram-as-recall is retired: 0/500 contexts changed in the Tier-0
 // retrieval oracle (docs/internal/ORACLE_TIER0.md). The facade re-exports of
@@ -147,7 +161,9 @@ pub use spectral_graph::brain::{
 // feature for historical experiments.
 pub use spectral_graph::Error;
 pub use spectral_ingest::{DefaultSignalScorer, KeywordBooster, SignalScorer, SignalScorerConfig};
-pub use spectral_recognition::{Evidence, RecognitionResult, TraceMatch, Verdict};
+pub use spectral_recognition::{
+    Evidence, RecognitionConflict, RecognitionResult, TraceMatch, Verdict,
+};
 pub use spectral_tact::LlmClient;
 
 // Re-export chrono types used in the public API surface (recall_at, recall_local_at)
@@ -370,6 +386,101 @@ impl Brain {
         self.inner.remember_with(key, content, opts)
     }
 
+    /// Build a snapshot of currently valid memories for this clearance.
+    /// A multiline memory's first line serves as its title. Single-line
+    /// memories use only the body. Keys never contribute to the score.
+    /// Keep it, and call [Self::refresh_document_index] after changes.
+    pub fn document_index(&self, visibility: Visibility) -> Result<DocumentIndex, Error> {
+        self.inner.document_index(visibility)
+    }
+
+    /// Bring a [Self::document_index] up to date with the memories valid
+    /// now, within its original clearance. Only new and edited memories are
+    /// read and tokenized, and every score equals a new index's. A turn
+    /// given a current index reuses it. Given a stale one, it updates a copy
+    /// for that turn alone, at several times the cost of a refresh.
+    pub fn refresh_document_index(
+        &self,
+        index: &mut DocumentIndex,
+    ) -> Result<DocumentChanges, Error> {
+        self.inner.refresh_document_index(index)
+    }
+
+    /// Index the messages visible to this audience at `context.now`, for
+    /// [TurnPlan::with_conversations] and [Self::recall_conversation].
+    /// Give the messages of one conversation the same episode ID and
+    /// distinct observation times, and start each with its speaker, as in
+    /// "User: I moved to Lisbon." The index holds no message text.
+    /// Keep it, and call [Self::refresh_conversation_index] before a turn.
+    pub fn conversation_index(
+        &self,
+        visibility: Visibility,
+        context: &RecognitionContext,
+    ) -> Result<ConversationIndex, Error> {
+        self.inner.conversation_index(visibility, context, None)
+    }
+
+    /// Like [Self::conversation_index], and also compare meanings with
+    /// vectors from a local model that you run. Spectral includes no model.
+    /// Each refresh asks `embedder` only for new and edited messages. The
+    /// vectors stay in memory, so a new index asks for every message again.
+    ///
+    /// ```
+    /// # use spectral::{Brain, RecognitionContext, Visibility};
+    /// # fn model(text: &str) -> Vec<f32> { vec![text.len() as f32, 1.0] }
+    /// # let dir = tempfile::tempdir().unwrap();
+    /// # let brain = Brain::open(dir.path())?;
+    /// let embed = |texts: &[&str]| Ok(texts.iter().map(|text| model(text)).collect());
+    /// let context = RecognitionContext::empty();
+    /// let index =
+    ///     brain.conversation_index_with(Visibility::Private, &context, std::sync::Arc::new(embed))?;
+    /// # assert!(index.search("ferry", 5, 500)?.is_empty());
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn conversation_index_with(
+        &self,
+        visibility: Visibility,
+        context: &RecognitionContext,
+        embedder: std::sync::Arc<dyn Embedder>,
+    ) -> Result<ConversationIndex, Error> {
+        self.inner
+            .conversation_index(visibility, context, Some(embedder))
+    }
+
+    /// Bring an index up to date with what its audience can see at
+    /// `context.now`. The result is the same as a fresh index. Only new and
+    /// edited messages are read word by word, and the words of forgotten
+    /// ones are dropped. If nothing changed, this does almost no work.
+    pub fn refresh_conversation_index(
+        &self,
+        index: &mut ConversationIndex,
+        context: &RecognitionContext,
+    ) -> Result<ConversationChanges, Error> {
+        self.inner.refresh_conversation_index(index, context)
+    }
+
+    /// Find messages by their own words, who said them, the messages around
+    /// them and the conversation they belong to. Both budgets apply. Each
+    /// message costs its UTF-8 length plus one byte. No model or network is
+    /// used unless the index has an [Embedder].
+    ///
+    /// This records no delivery or feedback. If the index no longer
+    /// describes the visible records, this call uses an updated copy. Pass
+    /// `None` to build one. For an attributable turn, use
+    /// [TurnPlan::with_conversations].
+    pub fn recall_conversation(
+        &self,
+        query: &str,
+        visibility: Visibility,
+        context: &RecognitionContext,
+        index: Option<&ConversationIndex>,
+        max_messages: usize,
+        max_bytes: usize,
+    ) -> Result<ConversationHits, Error> {
+        self.inner
+            .conversation_hits(index, query, visibility, context, max_messages, max_bytes)
+    }
+
     /// Hybrid recall filtered by visibility context.
     ///
     /// A `Private` context sees everything; a `Public` context sees only
@@ -500,6 +611,27 @@ impl Brain {
             .recall_cascade_scoped(query, &options.context, &config, options.visibility)
     }
 
+    /// Build a read-only conversation excerpt from up to 40 Balanced hits
+    /// and their immediate visible neighbors in each episode. Each returned
+    /// record consumes its UTF-8 content length plus one byte for a newline.
+    /// Oversized records are skipped. The ordering is by selection priority.
+    ///
+    /// `via` identifies the hit that supplied a neighboring turn. The clock
+    /// bounds returned observations, even after an edit. Ranking still uses
+    /// the current index. This does not reconstruct earlier database versions.
+    /// No delivery or feedback is recorded.
+    pub fn recall_dialogue(
+        &self,
+        query: &str,
+        visibility: Visibility,
+        context: &RecognitionContext,
+        max_turns: usize,
+        max_bytes: usize,
+    ) -> Result<Vec<DialogueTurn>, Error> {
+        self.inner
+            .recall_dialogue(query, visibility, context, max_turns, max_bytes)
+    }
+
     /// Graph-only recall filtered by visibility context.
     pub fn recall_graph(
         &self,
@@ -537,20 +669,119 @@ impl Brain {
     /// `forget` makes a memory logically unreachable immediately; SQLite
     /// still retains the deleted bytes in FTS5 segment b-trees, WAL frames,
     /// and free pages until this runs. See `docs/DELETION_GUARANTEES.md`.
+    ///
+    /// Erasure is complete only when this returns `Ok`. It returns
+    /// [`Error::VacuumBlocked`] if another connection is still reading after
+    /// five seconds. Let that reader finish, then call this again.
     pub fn vacuum(&self) -> Result<(), Error> {
         self.inner.vacuum()
     }
 
-    /// Recognition: "have I encountered this before — and what happened
-    /// last time?" Deterministic, no LLM, sub-millisecond; the result
-    /// carries the exact matched features behind the verdict
-    /// ([`RecognitionResult`] with [`Verdict`], familiarity, novelty,
-    /// traces, and evidence).
-    ///
-    /// Distinct from recall: recall retrieves what's relevant to a query;
-    /// recognize judges whether a stimulus is a re-encounter and of what.
+    /// Score a stimulus against every visibility level, including Private.
+    /// Use [`Self::recognize_scoped`] for observations in a shared context.
     pub fn recognize(&self, stimulus: &str) -> Result<RecognitionResult, Error> {
         self.inner.recognize(stimulus)
+    }
+
+    /// Score only visible, live, version-matched enrollments. Scope affects
+    /// the verdict, rarity weights, traces and evidence before ranking.
+    /// Missing or stale enrollments return an error. Use [`Self::encounter`]
+    /// for exact history even when the index is incomplete.
+    pub fn recognize_scoped(
+        &self,
+        stimulus: &str,
+        visibility: Visibility,
+    ) -> Result<RecognitionResult, Error> {
+        self.inner.recognize_scoped(stimulus, visibility)
+    }
+
+    /// Inspect word order in earlier visible recognition candidates. This
+    /// preserves the original verdict and creates no receipt or usage event.
+    pub fn review_recognition(
+        &self,
+        observed: &str,
+        visibility: Visibility,
+        context: &RecognitionContext,
+        model: &spectral_recognition::order::OrderModel,
+    ) -> Result<(RecognitionResult, spectral_recognition::order::TraceReviews), Error> {
+        self.inner
+            .review_recognition(observed, visibility, context, model)
+    }
+
+    /// Inspect word order across the top 12 earlier candidates, completing
+    /// ties up to 32 sources. An oversized boundary group is omitted in full.
+    /// This leaves ordinary recognition and usage history unchanged.
+    pub fn review_consensus(
+        &self,
+        observed: &str,
+        visibility: Visibility,
+        context: &RecognitionContext,
+        model: &spectral_recognition::order::OrderModel,
+    ) -> Result<(RecognitionResult, spectral_recognition::order::Consensus), Error> {
+        self.inner
+            .review_consensus(observed, visibility, context, model)
+    }
+
+    /// Compare the continuations of a repeated situation across episodes.
+    /// This snapshot is for one clearance, one session and one clock.
+    /// Rebuild after changes. No recognition, delivery or feedback is recorded.
+    pub fn episode_index(
+        &self,
+        visibility: Visibility,
+        context: &RecognitionContext,
+    ) -> Result<EpisodeIndex, Error> {
+        self.inner.episode_index(visibility, context)
+    }
+
+    /// Fast, read-only ordered recognition over 3–16 observations. Returns
+    /// the complete matching records and visible follow-ups only if unique.
+    pub fn recognize_sequence(
+        &self,
+        observations: &[&str],
+        visibility: Visibility,
+        context: &RecognitionContext,
+        max_following: usize,
+    ) -> Result<Option<SequenceMatch>, Error> {
+        self.inner
+            .recognize_sequence(observations, visibility, context, max_following)
+    }
+
+    /// Read-only observation recognition, including one possible historical
+    /// missing step and connections supported by multiple cues. Pass a single
+    /// session's ordered observations. The limit bounds follow-ups and each
+    /// list of connections (at most three). No delivery or use is recorded.
+    /// Fingerprints compete only when the current content was observed
+    /// strictly before the context clock and outside the active session.
+    /// Use [Self::recognize_scoped] to inspect all visible versions instead.
+    pub fn recognize_situation(
+        &self,
+        observations: &[&str],
+        visibility: Visibility,
+        context: &RecognitionContext,
+        limit: usize,
+    ) -> Result<Situation, Error> {
+        self.inner
+            .recognize_situation(observations, visibility, context, limit)
+    }
+
+    /// Read-only answer to "have I seen this, and what followed?" Exact
+    /// stored bytes take precedence over fingerprints, including for short
+    /// observations. With multiple copies, select the latest by creation time
+    /// (id breaks ties) and report the visible copy count. Include at most
+    /// `max_following` strictly later records from that episode, in time order.
+    /// No reinforcement, delivery ledger entry, model call or inferred cause.
+    pub fn encounter(
+        &self,
+        stimulus: &str,
+        visibility: Visibility,
+        max_following: usize,
+    ) -> Result<Encounter, Error> {
+        self.inner.encounter(stimulus, visibility, max_following)
+    }
+
+    /// True when a read-only open had to substitute an empty recognition index.
+    pub fn recognition_degraded(&self) -> bool {
+        self.inner.recognition_degraded()
     }
 
     /// Is anything still enrolled in the recognition index under this memory
@@ -1054,6 +1285,7 @@ pub struct BrainBuilder {
     device_id: Option<DeviceId>,
     entity_policy: Option<EntityPolicy>,
     fts_tokenizer: Option<String>,
+    fingerprints: Option<bool>,
     read_only: bool,
     auto_ontology: bool,
 }
@@ -1138,6 +1370,17 @@ impl BrainBuilder {
         self
     }
 
+    /// Store constellation links for every memory (`true`) or none (`false`).
+    ///
+    /// Default (unset): only for memories filed under a wing by the caller or
+    /// a wing rule. Topic search reaches the rest only when a caller names
+    /// `general` as the focus wing, and there they found less evidence than
+    /// no links on LoCoMo and REALTALK, at twice the cost of a save.
+    pub fn fingerprints(mut self, on: bool) -> Self {
+        self.fingerprints = Some(on);
+        self
+    }
+
     /// Open the brain strictly read-only: opening never mutates the brain
     /// (no directory/identity creation, no migrations, no FTS rebuild),
     /// recall paths skip their ambient writes, and write APIs return
@@ -1189,6 +1432,7 @@ impl BrainBuilder {
             entity_policy: self.entity_policy.unwrap_or_default(),
             sqlite_mmap_size: None,
             fts_tokenizer: self.fts_tokenizer,
+            fingerprints: self.fingerprints,
             read_only: self.read_only,
             activity_wing: "activity".into(),
             redaction_policy: None,

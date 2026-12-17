@@ -1,0 +1,415 @@
+{
+  "fixture": "agent_turn",
+  "date": "2026-12-15",
+  "host": "Apple M4",
+  "rustc": "1.97.1",
+  "unit": "milliseconds",
+  "pair_order": [
+    [
+      "before",
+      "new"
+    ],
+    [
+      "new",
+      "before"
+    ],
+    [
+      "before",
+      "new"
+    ]
+  ],
+  "samples_per_variant": 100,
+  "warmups_per_variant": 8,
+  "fields": [
+    "median",
+    "p95"
+  ],
+  "build": "single measurement",
+  "records": "0 and 1000 are unrelated records added to the same fixture",
+  "runs": [
+    {
+      "before": {
+        "0": {
+          "reviewed": [
+            1.625,
+            5.348
+          ],
+          "combined": [
+            2.421,
+            6.475
+          ],
+          "combined with reuse": [
+            1.825,
+            5.148
+          ],
+          "build": 0.559
+        },
+        "1000": {
+          "reviewed": [
+            12.363,
+            16.683
+          ],
+          "combined": [
+            13.298,
+            17.614
+          ],
+          "combined with reuse": [
+            7.295,
+            10.876
+          ],
+          "build": 17.346
+        }
+      },
+      "new": {
+        "0": {
+          "reviewed": [
+            1.764,
+            2.931
+          ],
+          "combined": [
+            2.404,
+            4.375
+          ],
+          "combined with reuse": [
+            1.794,
+            3.562
+          ],
+          "build": 1.469
+        },
+        "1000": {
+          "reviewed": [
+            11.541,
+            15.346
+          ],
+          "combined": [
+            12.697,
+            16.463
+          ],
+          "combined with reuse": [
+            2.1,
+            3.472
+          ],
+          "build": 12.974
+        }
+      },
+      "stages": {
+        "0": {
+          "direct": [
+            0.386,
+            1.015
+          ],
+          "observations": [
+            0.362,
+            1.033
+          ],
+          "reviewed": [
+            0.547,
+            1.578
+          ],
+          "reviewed + history": [
+            0.869,
+            1.817
+          ],
+          "reviewed + graph": [
+            0.658,
+            1.737
+          ],
+          "reviewed + dialogue": [
+            0.573,
+            1.495
+          ],
+          "combined": [
+            0.824,
+            2.033
+          ]
+        },
+        "1000": {
+          "direct": [
+            0.329,
+            1.141
+          ],
+          "observations": [
+            0.361,
+            1.262
+          ],
+          "reviewed": [
+            0.484,
+            1.692
+          ],
+          "reviewed + history": [
+            0.992,
+            2.708
+          ],
+          "reviewed + graph": [
+            0.552,
+            1.679
+          ],
+          "reviewed + dialogue": [
+            0.558,
+            1.858
+          ],
+          "combined": [
+            1.067,
+            2.626
+          ]
+        }
+      }
+    },
+    {
+      "new": {
+        "0": {
+          "reviewed": [
+            0.648,
+            1.787
+          ],
+          "combined": [
+            0.836,
+            1.842
+          ],
+          "combined with reuse": [
+            0.588,
+            1.058
+          ],
+          "build": 0.807
+        },
+        "1000": {
+          "reviewed": [
+            10.654,
+            14.188
+          ],
+          "combined": [
+            11.099,
+            15.406
+          ],
+          "combined with reuse": [
+            1.524,
+            2.889
+          ],
+          "build": 16.567
+        }
+      },
+      "before": {
+        "0": {
+          "reviewed": [
+            1.093,
+            2.316
+          ],
+          "combined": [
+            1.554,
+            2.904
+          ],
+          "combined with reuse": [
+            1.158,
+            2.551
+          ],
+          "build": 0.602
+        },
+        "1000": {
+          "reviewed": [
+            10.625,
+            14.533
+          ],
+          "combined": [
+            12.263,
+            16.053
+          ],
+          "combined with reuse": [
+            6.365,
+            8.588
+          ],
+          "build": 6.763
+        }
+      },
+      "stages": {
+        "0": {
+          "direct": [
+            0.319,
+            0.909
+          ],
+          "observations": [
+            0.317,
+            1.029
+          ],
+          "reviewed": [
+            0.43,
+            1.312
+          ],
+          "reviewed + history": [
+            0.591,
+            1.718
+          ],
+          "reviewed + graph": [
+            0.567,
+            1.516
+          ],
+          "reviewed + dialogue": [
+            0.49,
+            1.419
+          ],
+          "combined": [
+            0.731,
+            1.894
+          ]
+        },
+        "1000": {
+          "direct": [
+            0.458,
+            1.001
+          ],
+          "observations": [
+            0.628,
+            1.121
+          ],
+          "reviewed": [
+            0.776,
+            1.478
+          ],
+          "reviewed + history": [
+            1.386,
+            2.632
+          ],
+          "reviewed + graph": [
+            0.807,
+            1.911
+          ],
+          "reviewed + dialogue": [
+            0.879,
+            1.661
+          ],
+          "combined": [
+            1.601,
+            2.625
+          ]
+        }
+      }
+    },
+    {
+      "before": {
+        "0": {
+          "reviewed": [
+            0.855,
+            1.955
+          ],
+          "combined": [
+            1.254,
+            2.547
+          ],
+          "combined with reuse": [
+            1.045,
+            2.087
+          ],
+          "build": 0.457
+        },
+        "1000": {
+          "reviewed": [
+            12.736,
+            16.631
+          ],
+          "combined": [
+            13.734,
+            19.335
+          ],
+          "combined with reuse": [
+            7.323,
+            10.102
+          ],
+          "build": 7.903
+        }
+      },
+      "new": {
+        "0": {
+          "reviewed": [
+            0.997,
+            2.805
+          ],
+          "combined": [
+            1.515,
+            3.033
+          ],
+          "combined with reuse": [
+            0.763,
+            2.276
+          ],
+          "build": 3.142
+        },
+        "1000": {
+          "reviewed": [
+            7.701,
+            11.685
+          ],
+          "combined": [
+            8.659,
+            13.089
+          ],
+          "combined with reuse": [
+            1.125,
+            2.36
+          ],
+          "build": 10.614
+        }
+      },
+      "stages": {
+        "0": {
+          "direct": [
+            0.273,
+            0.864
+          ],
+          "observations": [
+            0.292,
+            0.817
+          ],
+          "reviewed": [
+            0.407,
+            0.992
+          ],
+          "reviewed + history": [
+            0.537,
+            1.246
+          ],
+          "reviewed + graph": [
+            0.468,
+            0.994
+          ],
+          "reviewed + dialogue": [
+            0.445,
+            1.112
+          ],
+          "combined": [
+            0.617,
+            1.69
+          ]
+        },
+        "1000": {
+          "direct": [
+            0.592,
+            2.319
+          ],
+          "observations": [
+            0.619,
+            3.581
+          ],
+          "reviewed": [
+            0.993,
+            2.368
+          ],
+          "reviewed + history": [
+            1.47,
+            4.335
+          ],
+          "reviewed + graph": [
+            1.245,
+            3.571
+          ],
+          "reviewed + dialogue": [
+            1.168,
+            3.835
+          ],
+          "combined": [
+            1.976,
+            5.325
+          ]
+        }
+      }
+    }
+  ]
+}

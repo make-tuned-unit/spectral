@@ -22,46 +22,56 @@ pub fn entity_density(content: &str) -> f64 {
     raw.min(1.0)
 }
 
+// A keyword must occupy a whole word, including at phrase boundaries.
+// "membership" is not a shipping task and "now" is not a refusal.
+fn has_phrase(text: &str, phrase: &str) -> bool {
+    let word = |c: char| c.is_alphanumeric() || c == '_';
+    text.match_indices(phrase).any(|(i, _)| {
+        !text[..i].chars().next_back().is_some_and(word)
+            && !text[i + phrase.len()..].chars().next().is_some_and(word)
+    })
+}
+
 /// Classify the action type by keyword matching.
 pub fn action_type(content: &str) -> ActionType {
     let lower = content.to_lowercase();
 
     // Order matters: more specific patterns first.
-    if lower.contains("decided")
-        || lower.contains("chose")
-        || lower.contains("going with")
-        || lower.contains("locked in")
-        || lower.contains("picked")
+    if has_phrase(&lower, "decided")
+        || has_phrase(&lower, "chose")
+        || has_phrase(&lower, "going with")
+        || has_phrase(&lower, "locked in")
+        || has_phrase(&lower, "picked")
     {
         return ActionType::Decision;
     }
-    if lower.contains("found that")
-        || lower.contains("noticed")
-        || lower.contains("realized")
-        || lower.contains("discovered")
-        || lower.contains("learned that")
+    if has_phrase(&lower, "found that")
+        || has_phrase(&lower, "noticed")
+        || has_phrase(&lower, "realized")
+        || has_phrase(&lower, "discovered")
+        || has_phrase(&lower, "learned that")
     {
         return ActionType::Discovery;
     }
-    if lower.contains("should")
-        || lower.contains("recommend")
-        || lower.contains("suggest")
-        || lower.contains("advise")
+    if has_phrase(&lower, "should")
+        || has_phrase(&lower, "recommend")
+        || has_phrase(&lower, "suggest")
+        || has_phrase(&lower, "advise")
     {
         return ActionType::Advice;
     }
-    if lower.contains("thinking about")
-        || lower.contains("considering")
-        || lower.contains("reflecting")
-        || lower.contains("wondering")
+    if has_phrase(&lower, "thinking about")
+        || has_phrase(&lower, "considering")
+        || has_phrase(&lower, "reflecting")
+        || has_phrase(&lower, "wondering")
     {
         return ActionType::Reflection;
     }
-    if lower.contains("build")
-        || lower.contains("implement")
-        || lower.contains("fix")
-        || lower.contains("deploy")
-        || lower.contains("ship")
+    if has_phrase(&lower, "build")
+        || has_phrase(&lower, "implement")
+        || has_phrase(&lower, "fix")
+        || has_phrase(&lower, "deploy")
+        || has_phrase(&lower, "ship")
     {
         return ActionType::Task;
     }
@@ -74,6 +84,19 @@ pub fn decision_polarity(content: &str, at: ActionType) -> f64 {
         return 0.0;
     }
     let lower = content.to_lowercase();
+    // An explicitly negated action must not contribute a positive vote
+    // just because its verb also appears in the affirmative vocabulary.
+    if [
+        "not to proceed",
+        "not approved",
+        "not going with",
+        "not to approve",
+    ]
+    .iter()
+    .any(|phrase| has_phrase(&lower, phrase))
+    {
+        return -1.0;
+    }
     let positive = [
         "yes",
         "proceed",
@@ -83,10 +106,11 @@ pub fn decision_polarity(content: &str, at: ActionType) -> f64 {
         "picked",
     ]
     .iter()
-    .filter(|p| lower.contains(**p))
+    .filter(|p| has_phrase(&lower, p))
     .count();
     let negative = [
         "no",
+        "not",
         "cancel",
         "rejected",
         "against",
@@ -94,7 +118,7 @@ pub fn decision_polarity(content: &str, at: ActionType) -> f64 {
         "decided against",
     ]
     .iter()
-    .filter(|p| lower.contains(**p))
+    .filter(|p| has_phrase(&lower, p))
     .count();
 
     if positive == 0 && negative == 0 {
@@ -455,4 +479,21 @@ mod tests {
         );
         assert!(n > 0.5, "all-new terms should have high novelty, got {n}");
     }
+}
+
+#[test]
+fn action_and_polarity_respect_word_boundaries() {
+    assert_eq!(
+        action_type("The membership expires"),
+        ActionType::Observation
+    );
+    assert_eq!(action_type("Ship the parcel"), ActionType::Task);
+    assert_eq!(
+        decision_polarity("We decided now", ActionType::Decision),
+        0.0
+    );
+    assert_eq!(
+        decision_polarity("We decided not to proceed", ActionType::Decision),
+        -1.0
+    );
 }

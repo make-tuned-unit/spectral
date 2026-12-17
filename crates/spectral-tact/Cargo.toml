@@ -8,6 +8,7 @@ repository.workspace = true
 description = "TACT (Topic-Aware Context Triage): fingerprint-based memory retrieval."
 
 [dependencies]
+spectral-core = { path = "../spectral-core" }
 spectral-ingest = { path = "../spectral-ingest" }
 serde = { workspace = true }
 serde_json = { workspace = true }

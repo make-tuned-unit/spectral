@@ -116,11 +116,27 @@ async fn main() -> anyhow::Result<()> {
         }
 
         let t = Instant::now();
-        let (rg, mg) = extractor::search(q, &w, &h, &gated, &store).await?;
+        let (rg, mg) = extractor::search(
+            q,
+            &w,
+            &h,
+            &gated,
+            &store,
+            spectral_tact::Visibility::Private,
+        )
+        .await?;
         lat_g.push(t.elapsed().as_secs_f64() * 1000.0);
 
         let t = Instant::now();
-        let (ru, mu) = extractor::search(q, &w, &h, &ungated, &store).await?;
+        let (ru, mu) = extractor::search(
+            q,
+            &w,
+            &h,
+            &ungated,
+            &store,
+            spectral_tact::Visibility::Private,
+        )
+        .await?;
         lat_u.push(t.elapsed().as_secs_f64() * 1000.0);
 
         if mg == RetrievalMethod::Fingerprint {
@@ -135,7 +151,15 @@ async fn main() -> anyhow::Result<()> {
         }
 
         // Determinism on the ungated path.
-        let (ru2, _) = extractor::search(q, &w, &h, &ungated, &store).await?;
+        let (ru2, _) = extractor::search(
+            q,
+            &w,
+            &h,
+            &ungated,
+            &store,
+            spectral_tact::Visibility::Private,
+        )
+        .await?;
         let k = |v: &Vec<spectral_ingest::MemoryHit>| {
             v.iter().map(|h| h.id.clone()).collect::<Vec<_>>()
         };

@@ -1,0 +1,30 @@
+diff --git a/crates/spectral/src/turn/plan.rs b/crates/spectral/src/turn/plan.rs
+index 53e6b66..673e2cd 100644
+--- a/crates/spectral/src/turn/plan.rs
++++ b/crates/spectral/src/turn/plan.rs
+@@ -503,7 +503,7 @@ impl<'a> TurnPlan<'a> {
+                         query,
+                         visibility,
+                         ctx,
+-                        DocumentSearch::Routed { index, limit: 1 },
++                        DocumentSearch::Routed { index, limit: reviewed.limit },
+                         &prior_outcomes,
+                     )?;
+                     if direct.reused_index {
+diff --git a/crates/spectral-ingest/src/sqlite_store/encounter/dialogue.rs b/crates/spectral-ingest/src/sqlite_store/encounter/dialogue.rs
+index 72730b3..87bbb89 100644
+--- a/crates/spectral-ingest/src/sqlite_store/encounter/dialogue.rs
++++ b/crates/spectral-ingest/src/sqlite_store/encounter/dialogue.rs
+@@ -177,9 +177,9 @@ impl SqliteStore {
+         let mut hits = Vec::with_capacity(keys.len());
+         let rank = visibility_rank(visibility);
+         let cutoff = connection_cutoff(before);
+-        let observed = dialogue_start(self.observation_time());
+-        let start = dialogue_start("COALESCE(m.valid_from,m.created_at)");
+-        let end = dialogue_end("m.valid_to");
++        let observed = utc_sql(self.observation_time());
++        let start = utc_sql("COALESCE(m.valid_from,m.created_at)");
++        let end = utc_sql("m.valid_to");
+         {
+             let read = self.read_conn();
+             let mut conn = read.lock().map_err(|e| anyhow::anyhow!("lock: {e}"))?;

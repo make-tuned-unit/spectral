@@ -59,6 +59,7 @@
 //! forgets anything automatically — see [`Brain::memory_outcome_evidence`].
 
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 use spectral_graph::cascade_layers::CascadePipelineConfig;
 
@@ -68,6 +69,50 @@ use spectral_ingest::MemoryHit;
 use spectral_recognition::RecognitionResult;
 
 use crate::{Brain, Error, Visibility};
+
+pub mod associations;
+pub mod passages;
+mod plan;
+pub mod recurring;
+mod replies;
+pub mod responses;
+pub mod title_reviews;
+pub use plan::{EvidenceTurn, TurnPlan};
+pub use replies::ReplyRanking;
+
+/// Non-overlapping wall times for one successful [TurnPlan::deliver_timed].
+/// Measurements stay with the caller and never enter the delivery ledger.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TurnTimings {
+    /// Source ranking and any requested graph, dialogue and history evidence.
+    pub evidence: Duration,
+    /// Recognition of the original observations.
+    pub recognition: Duration,
+    /// Final revision check, member hashes and receipt construction.
+    pub receipt: Duration,
+    /// Recording the delivery. In deferred mode this measures submission only.
+    pub ledger: Duration,
+}
+
+impl TurnTimings {
+    pub fn total(&self) -> Duration {
+        self.evidence + self.recognition + self.receipt + self.ledger
+    }
+}
+
+struct TurnClock {
+    last: Instant,
+    times: TurnTimings,
+}
+
+impl TurnClock {
+    fn lap(&mut self) -> Duration {
+        let now = Instant::now();
+        let elapsed = now.duration_since(self.last);
+        self.last = now;
+        elapsed
+    }
+}
 
 /// Versioned retrieval policy. The version is part of the receipt so a result
 /// can name the exact executable configuration that produced it — the
@@ -93,14 +138,120 @@ pub enum TurnPolicyVersion {
     ///
     /// Opt-in. V1 remains the default so no existing caller changes behaviour.
     V2Shaped,
+    /// Live Passage retrieval with explicit source reviews. Select this
+    /// through [TurnPlan::with_reviews] so the review set and limit are known.
+    ReviewedV1,
+    /// Query-only document routing through [TurnPlan::with_routed_documents].
+    RoutedDocumentsV1,
+    /// Query routing followed by a bounded response search for long statements.
+    /// Use [TurnPlan::with_responses] to supply the scoped index and limit.
+    ResponsesV1,
+    /// Expand a Passage search from cues shared by distinct current hits.
+    RecurringCuesV1,
+    /// Learned title associations for short queries, response search otherwise.
+    AssociationsV1,
+    /// Rerank reviewed candidates with title terms from the caller's profile.
+    TitleReviewsV1,
+    /// Scale explicit review support across all matching documents before
+    /// selecting the titles to inspect. Use [TurnPlan::with_title_reviews_v2].
+    TitleReviewsV2,
+    /// Retain confident title reviews. Look for eligible matches using
+    /// recurring cues when the title profile abstains.
+    ReviewedCuesV1,
+    /// Select messages by their own words, their neighbors and their
+    /// conversation. [TurnPlan::with_conversations] chooses this when the
+    /// index has its speaker cue turned off.
+    ///
+    /// [Brain::turn] also accepts it, as it does [Self::ConversationsV2].
+    ConversationsV1,
+    /// Also consider who said each message. The default for
+    /// [TurnPlan::with_conversations].
+    ///
+    /// [Brain::turn] also accepts it, without an index from you. The brain
+    /// keeps one index for each audience. It builds the index on the first
+    /// such turn, then refreshes it at each turn's `now`, and drops it on
+    /// [Brain::forget] and [Brain::vacuum]. It delivers up to 40 messages
+    /// and 6,000 bytes, the budget at which this rule was confirmed on held
+    /// out conversations. On notes that are not conversations it is
+    /// unproven, and not the default. Notes saved without an episode ID
+    /// within 30 minutes of each other share an episode, and count as
+    /// one conversation here.
+    ConversationsV2,
+    /// [Self::ConversationsV1] with vectors from the caller's model. Use
+    /// [TurnPlan::with_conversations] with an index from
+    /// [Brain::conversation_index_with].
+    ConversationsMeaningV1,
+    /// [Self::ConversationsV2] with vectors from the caller's model. Use
+    /// [TurnPlan::with_conversations] with an index from
+    /// [Brain::conversation_index_with].
+    ConversationsMeaningV2,
+    /// [Self::ConversationsV1] with the date cue: a message saved on a day or
+    /// in a month the question names counts for more. See
+    /// [ConversationIndex::set_date_cue](crate::ConversationIndex::set_date_cue).
+    /// [Brain::turn] accepts it. Unproven.
+    ConversationsDatesV1,
+    /// [Self::ConversationsV2] with the date cue. [Brain::turn] accepts it.
+    /// Unproven: it was chosen on the same questions that measured it.
+    ConversationsDatesV2,
+    /// [Self::ConversationsMeaningV1] with the date cue. Unproven.
+    ConversationsMeaningDatesV1,
+    /// [Self::ConversationsMeaningV2] with the date cue. Unproven.
+    ConversationsMeaningDatesV2,
 }
 
+/// Messages a plain conversation turn may deliver.
+const KEPT_MESSAGES: usize = 40;
+/// Bytes a plain conversation turn may deliver.
+const KEPT_BYTES: usize = 6_000;
+
 impl TurnPolicyVersion {
+    /// Searches with the index the brain keeps. Only a plain turn, or a plan
+    /// without a search of its own, does.
+    pub(crate) fn uses_kept_conversations(&self) -> bool {
+        matches!(
+            self,
+            TurnPolicyVersion::ConversationsV1
+                | TurnPolicyVersion::ConversationsV2
+                | TurnPolicyVersion::ConversationsDatesV1
+                | TurnPolicyVersion::ConversationsDatesV2
+        )
+    }
+
+    /// The policy [TurnPlan::with_conversations] names for an index.
+    pub(crate) fn for_conversations(speaker: bool, meaning: bool, dates: bool) -> Self {
+        match (speaker, meaning, dates) {
+            (false, false, false) => TurnPolicyVersion::ConversationsV1,
+            (true, false, false) => TurnPolicyVersion::ConversationsV2,
+            (false, true, false) => TurnPolicyVersion::ConversationsMeaningV1,
+            (true, true, false) => TurnPolicyVersion::ConversationsMeaningV2,
+            (false, false, true) => TurnPolicyVersion::ConversationsDatesV1,
+            (true, false, true) => TurnPolicyVersion::ConversationsDatesV2,
+            (false, true, true) => TurnPolicyVersion::ConversationsMeaningDatesV1,
+            (true, true, true) => TurnPolicyVersion::ConversationsMeaningDatesV2,
+        }
+    }
+
     /// Stable string form for receipts, logs, and published results.
     pub fn as_str(&self) -> &'static str {
         match self {
             TurnPolicyVersion::V1 => "v1",
             TurnPolicyVersion::V2Shaped => "v2-shaped",
+            TurnPolicyVersion::ReviewedV1 => "reviewed-v1",
+            TurnPolicyVersion::RoutedDocumentsV1 => "routed-documents-v1",
+            TurnPolicyVersion::ResponsesV1 => "responses-v1",
+            TurnPolicyVersion::RecurringCuesV1 => "recurring-cues-v1",
+            TurnPolicyVersion::AssociationsV1 => "associations-v1",
+            TurnPolicyVersion::TitleReviewsV1 => "title-reviews-v1",
+            TurnPolicyVersion::TitleReviewsV2 => "title-reviews-v2",
+            TurnPolicyVersion::ReviewedCuesV1 => "reviewed-cues-v1",
+            TurnPolicyVersion::ConversationsV1 => "conversations-v1",
+            TurnPolicyVersion::ConversationsV2 => "conversations-v2",
+            TurnPolicyVersion::ConversationsMeaningV1 => "conversations-meaning-v1",
+            TurnPolicyVersion::ConversationsMeaningV2 => "conversations-meaning-v2",
+            TurnPolicyVersion::ConversationsDatesV1 => "conversations-dates-v1",
+            TurnPolicyVersion::ConversationsDatesV2 => "conversations-dates-v2",
+            TurnPolicyVersion::ConversationsMeaningDatesV1 => "conversations-meaning-dates-v1",
+            TurnPolicyVersion::ConversationsMeaningDatesV2 => "conversations-meaning-dates-v2",
         }
     }
 
@@ -110,7 +261,23 @@ impl TurnPolicyVersion {
     /// per-shape profile from [`crate::policy`].
     fn retrieval_config(&self, query: Option<&str>) -> CascadePipelineConfig {
         match self {
-            TurnPolicyVersion::V1 => CascadePipelineConfig {
+            TurnPolicyVersion::V1
+            | TurnPolicyVersion::ReviewedV1
+            | TurnPolicyVersion::RoutedDocumentsV1
+            | TurnPolicyVersion::ResponsesV1
+            | TurnPolicyVersion::RecurringCuesV1
+            | TurnPolicyVersion::AssociationsV1
+            | TurnPolicyVersion::TitleReviewsV1
+            | TurnPolicyVersion::TitleReviewsV2
+            | TurnPolicyVersion::ReviewedCuesV1
+            | TurnPolicyVersion::ConversationsV1
+            | TurnPolicyVersion::ConversationsV2
+            | TurnPolicyVersion::ConversationsMeaningV1
+            | TurnPolicyVersion::ConversationsMeaningV2
+            | TurnPolicyVersion::ConversationsDatesV1
+            | TurnPolicyVersion::ConversationsDatesV2
+            | TurnPolicyVersion::ConversationsMeaningDatesV1
+            | TurnPolicyVersion::ConversationsMeaningDatesV2 => CascadePipelineConfig {
                 // The whole point: no reinforcement, no event log, at read time.
                 write_back: false,
                 ..Default::default()
@@ -132,7 +299,27 @@ impl TurnPolicyVersion {
     /// Retrieval route for this policy, given the query. V1 always cascades.
     fn route(&self, query: Option<&str>) -> RetrievalRoute {
         match (self, query) {
-            (TurnPolicyVersion::V1, _) | (_, None) => RetrievalRoute::Cascade,
+            (
+                TurnPolicyVersion::V1
+                | TurnPolicyVersion::ReviewedV1
+                | TurnPolicyVersion::RoutedDocumentsV1
+                | TurnPolicyVersion::ResponsesV1
+                | TurnPolicyVersion::RecurringCuesV1
+                | TurnPolicyVersion::AssociationsV1
+                | TurnPolicyVersion::TitleReviewsV1
+                | TurnPolicyVersion::TitleReviewsV2
+                | TurnPolicyVersion::ReviewedCuesV1
+                | TurnPolicyVersion::ConversationsV1
+                | TurnPolicyVersion::ConversationsV2
+                | TurnPolicyVersion::ConversationsMeaningV1
+                | TurnPolicyVersion::ConversationsMeaningV2
+                | TurnPolicyVersion::ConversationsDatesV1
+                | TurnPolicyVersion::ConversationsDatesV2
+                | TurnPolicyVersion::ConversationsMeaningDatesV1
+                | TurnPolicyVersion::ConversationsMeaningDatesV2,
+                _,
+            )
+            | (_, None) => RetrievalRoute::Cascade,
             (TurnPolicyVersion::V2Shaped, Some(q)) => QuestionShape::classify(q).retrieval_route(),
         }
     }
@@ -148,7 +335,7 @@ pub struct TurnRequest<'a> {
     /// Recognition stimuli: things the agent just *encountered* (user message,
     /// tool output, file content). Never inferred from `query`.
     pub observations: &'a [&'a str],
-    /// Visibility boundary for retrieval.
+    /// Visibility boundary for both retrieval and observation recognition.
     pub visibility: Visibility,
     /// Ambient context (recent activity, focus wing, session id, `now`).
     pub context: RecognitionContext,
@@ -262,6 +449,14 @@ pub struct TurnResult {
     pub hits: Vec<MemoryHit>,
     /// One verdict per entry in `observations`, positionally aligned.
     pub recognition: Vec<RecognitionResult>,
+    /// Independent ordered evidence. Kept outside ranked hits and use credit.
+    pub sequence: Option<crate::SequenceMatch>,
+    /// One historical step between observed cues, separate from exact runs.
+    pub completion: Option<crate::SequenceCompletion>,
+    /// Companions repeatedly used with at least two distinct observed cues.
+    pub connections: Vec<crate::Connection>,
+    /// Previously useful companions of the last identified observation.
+    pub used_together: Vec<crate::UsedTogether>,
 }
 
 /// Receipt for a committed outcome.
@@ -295,11 +490,145 @@ impl Brain {
     /// Run one agent turn: read-only retrieval plus recognition over the
     /// turn's observations, returning a [`TurnReceipt`] for later attribution.
     ///
+    /// Both hits and recognition evidence respect the requested visibility.
+    /// With observations, an incomplete recognition index returns an error
+    /// before delivery. Query-only turns do not check the index.
     /// Nothing is reinforced and no retrieval event is logged here. Call
     /// [`Brain::record_turn_outcome`] once the actor has finished to commit
-    /// what was actually used. A turn that is never committed leaves memory
-    /// state completely unchanged.
+    /// what was actually used. An uncommitted turn records delivery only.
+    ///
+    /// With [TurnPolicyVersion::ConversationsV2] it searches conversations
+    /// with an index the brain keeps. That policy is opt-in.
     pub fn turn(&self, request: &TurnRequest<'_>) -> Result<TurnResult, Error> {
+        self.deliver(request, None)
+    }
+
+    /// Like [Self::turn], but explicitly associate this delivery with an
+    /// ordered observation fingerprint. Supply 2–16 independent observations
+    /// and a nonblank session ID. This never records raw observation text.
+    /// Only committed feedback can appear in [Self::situation_outcomes].
+    pub fn turn_in_situation(&self, request: &TurnRequest<'_>) -> Result<TurnResult, Error> {
+        let key = spectral_ingest::sqlite_store::encounter::SituationKey::for_session(
+            request.observations,
+            request.context.session_id.as_deref(),
+        )
+        .map_err(|e| Error::Schema(e.to_string()))?;
+        self.deliver(request, Some(key))
+    }
+
+    /// Inspect previously reported outcomes for exactly these observations
+    /// in order. Supply the current session ID to exclude it. Read-only.
+    pub fn situation_outcomes(
+        &self,
+        observations: &[&str],
+        visibility: Visibility,
+        context: &RecognitionContext,
+    ) -> Result<Vec<crate::SituationOutcome>, Error> {
+        self.inner
+            .situation_outcomes(observations, visibility, context)
+    }
+
+    /// Remove associations with this exact ordered window across all scopes.
+    /// Returns the number of unlinked delivery members. Stored memories and
+    /// explicit feedback are unchanged. For the trusted local owner only.
+    pub fn unlink_situation(&self, observations: &[&str]) -> Result<usize, Error> {
+        self.inner.unlink_situation(observations)
+    }
+
+    fn deliver(
+        &self,
+        request: &TurnRequest<'_>,
+        situation: Option<spectral_ingest::sqlite_store::encounter::SituationKey>,
+    ) -> Result<TurnResult, Error> {
+        // As with an index from the caller, a change while the messages are
+        // read fails the turn.
+        let revision = if request.policy.uses_kept_conversations() {
+            Some(self.inner.turn_revision()?)
+        } else {
+            None
+        };
+        let hits = self.turn_candidates(request)?;
+        self.finish_turn(request, situation, hits, revision, None)
+    }
+
+    fn turn_candidates(&self, request: &TurnRequest<'_>) -> Result<Vec<MemoryHit>, Error> {
+        if request.policy.uses_kept_conversations() {
+            let Some(query) = request.query else {
+                return Ok(Vec::new());
+            };
+            let policy = request.policy;
+            let found = self.inner.kept_conversation_hits(
+                query,
+                request.visibility,
+                &request.context,
+                spectral_graph::brain::ConversationCues {
+                    speaker: matches!(
+                        policy,
+                        TurnPolicyVersion::ConversationsV2
+                            | TurnPolicyVersion::ConversationsDatesV2
+                    ),
+                    dates: matches!(
+                        policy,
+                        TurnPolicyVersion::ConversationsDatesV1
+                            | TurnPolicyVersion::ConversationsDatesV2
+                    ),
+                },
+                KEPT_MESSAGES,
+                KEPT_BYTES,
+            )?;
+            return Ok(found.hits);
+        }
+        if matches!(
+            request.policy,
+            TurnPolicyVersion::ConversationsMeaningV1
+                | TurnPolicyVersion::ConversationsMeaningV2
+                | TurnPolicyVersion::ConversationsMeaningDatesV1
+                | TurnPolicyVersion::ConversationsMeaningDatesV2
+        ) {
+            return Err(Error::Schema(
+                "use prepare_turn().with_conversations() with an index from conversation_index_with() for meaning search".into(),
+            ));
+        }
+        if request.policy == TurnPolicyVersion::ReviewedCuesV1 {
+            return Err(Error::Schema(
+                "use prepare_turn().with_reviewed_cues() for reviewed cue search".into(),
+            ));
+        }
+        if request.policy == TurnPolicyVersion::TitleReviewsV2 {
+            return Err(Error::Schema(
+                "use prepare_turn().with_title_reviews_v2() for scaled title review".into(),
+            ));
+        }
+        if request.policy == TurnPolicyVersion::TitleReviewsV1 {
+            return Err(Error::Schema(
+                "use prepare_turn().with_title_reviews() for title review".into(),
+            ));
+        }
+        if request.policy == TurnPolicyVersion::AssociationsV1 {
+            return Err(Error::Schema(
+                "use prepare_turn().with_associated_documents() for associated delivery".into(),
+            ));
+        }
+        if request.policy == TurnPolicyVersion::RecurringCuesV1 {
+            return Err(Error::Schema(
+                "use prepare_turn().with_recurring_cues() for recurring cue search".into(),
+            ));
+        }
+        if request.policy == TurnPolicyVersion::ResponsesV1 {
+            return Err(Error::Schema(
+                "use prepare_turn().with_responses() for response delivery".into(),
+            ));
+        }
+        if request.policy == TurnPolicyVersion::RoutedDocumentsV1 {
+            return Err(Error::Schema(
+                "use prepare_turn().with_routed_documents() for routed delivery".into(),
+            ));
+        }
+        if request.policy == TurnPolicyVersion::ReviewedV1 {
+            return Err(Error::Schema(
+                "use prepare_turn().with_reviews() for reviewed delivery".into(),
+            ));
+        }
         let config = request.policy.retrieval_config(request.query);
         let route = request.policy.route(request.query);
 
@@ -327,21 +656,53 @@ impl Brain {
                 RetrievalRoute::TopkFts | RetrievalRoute::Tact | RetrievalRoute::Graph => {
                     let topk = spectral_graph::brain::RecallTopKConfig {
                         k: config.k.max(TOPK_MIN_K),
+                        now: Some(request.context.now),
                         ..Default::default()
                     };
                     self.inner
-                        .recall_topk_fts(query, &topk, request.visibility)?
+                        .topk_candidates(query, &topk, request.visibility)?
                 }
             },
             None => Vec::new(),
         };
+        Ok(hits)
+    }
 
+    // Every retrieval route passes through this one recognition, receipt
+    // and delivery path. Evidence outside hits never becomes a ledger member.
+    fn finish_turn(
+        &self,
+        request: &TurnRequest<'_>,
+        situation: Option<spectral_ingest::sqlite_store::encounter::SituationKey>,
+        hits: Vec<MemoryHit>,
+        revision: Option<(u64, i64)>,
+        mut clock: Option<&mut TurnClock>,
+    ) -> Result<TurnResult, Error> {
+        if let Some(c) = clock.as_deref_mut() {
+            c.times.evidence = c.lap();
+        }
         // Recognition runs ONLY over observations — never over the query.
-        let recognition = request
-            .observations
-            .iter()
-            .map(|stimulus| self.inner.recognize(stimulus))
-            .collect::<Result<Vec<_>, _>>()?;
+        let crate::Situation {
+            recognition,
+            sequence,
+            completion,
+            connections,
+            used_together,
+        } = self.recognize_situation(
+            request.observations,
+            request.visibility,
+            &request.context,
+            3,
+        )?;
+
+        if let Some(c) = clock.as_deref_mut() {
+            c.times.recognition = c.lap();
+        }
+        if let Some(start) = revision {
+            if self.inner.turn_revision()? != start {
+                return Err(Error::Schema("primary memory changed while gathering turn evidence, retry with fresh context".into()));
+            }
+        }
 
         let delivered: Vec<DeliveredHit> = hits
             .iter()
@@ -399,18 +760,37 @@ impl Brain {
             session_id: receipt.session_id.clone(),
             policy: receipt.policy.as_str().to_string(),
             delivered_at: delivered_at.to_rfc3339(),
+            visibility: request.visibility,
             members: receipt
                 .delivered
                 .iter()
-                .map(|d| (d.rank, d.id.clone(), d.key.clone()))
+                .zip(&hits)
+                .map(|(d, hit)| {
+                    (
+                        d.rank,
+                        d.id.clone(),
+                        d.key.clone(),
+                        spectral_ingest::hash_query(&hit.content),
+                    )
+                })
                 .collect(),
         };
-        self.inner.record_turn_delivery(&delivery)?;
+        if let Some(c) = clock.as_deref_mut() {
+            c.times.receipt = c.lap();
+        }
+        self.inner.record_linked_delivery(&delivery, situation)?;
+        if let Some(c) = clock {
+            c.times.ledger = c.lap();
+        }
 
         Ok(TurnResult {
             receipt,
             hits,
             recognition,
+            sequence,
+            completion,
+            connections,
+            used_together,
         })
     }
 
@@ -420,6 +800,9 @@ impl Brain {
     /// retrieval event whose member set is that used set — so co-access mining
     /// learns from usefulness rather than exposure.
     ///
+    /// Repeating the same feedback is safe. A conflicting replay, duplicate
+    /// key or unknown occurrence is rejected. If a first commit marks a
+    /// changed or unversioned delivery as used, the whole commit rolls back.
     /// Returns [`Error::Schema`] if an outcome names a key this turn did not
     /// deliver: an unattributable outcome is a caller bug, and accepting it
     /// would reopen exactly the unearned-credit path this contract closes.
@@ -456,38 +839,12 @@ impl Brain {
             }
         }
 
-        // Ledger write + reinforcement of `Used`, in ONE transaction and
+        // Ledger write, used-set event and reinforcement of `Used`, in ONE transaction and
         // idempotent on the occurrence id. Replaying a commit is a no-op, so a
         // retrying caller cannot double-count reinforcement — the defect the
         // previous best-effort path explicitly admitted to.
         self.inner
             .commit_turn_outcomes(&receipt.id, &ledger, USED_REINFORCE_STRENGTH)?;
-
-        // The event carries ONLY the used set. An empty used set still logs an
-        // event: "this query helped with nothing" is real evidence, and
-        // dropping it would bias the log toward successful turns.
-        let used_ids: Vec<&str> = receipt
-            .delivered
-            .iter()
-            .filter(|d| reinforced.contains(&d.key))
-            .map(|d| d.id.as_str())
-            .collect();
-
-        let event = spectral_ingest::RetrievalEvent {
-            query_hash: receipt.query_hash.clone().unwrap_or_default(),
-            timestamp: chrono::Utc::now().to_rfc3339(),
-            memory_ids_json: serde_json::to_string(&used_ids).unwrap_or_default(),
-            method: format!("turn:{}", receipt.policy.as_str()),
-            wing: receipt.wing.clone(),
-            question_type: None,
-            session_id: receipt.session_id.clone(),
-        };
-
-        self.inner
-            // Reinforcement already happened atomically with the ledger write
-            // above; pass no keys so this only logs the used-set event for
-            // co-access mining. Passing them again would double-count.
-            .commit_outcome(Vec::new(), event, USED_REINFORCE_STRENGTH)?;
 
         Ok(OutcomeReceipt {
             turn_id: receipt.id.clone(),

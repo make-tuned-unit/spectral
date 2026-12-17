@@ -8,19 +8,17 @@ use spectral_core::device_id::DeviceId;
 use crate::classifier;
 use crate::fingerprint;
 use crate::signal;
-use crate::{Episode, Fingerprint, Memory, MemoryStore, TimeBucket};
+use crate::{EpisodeJoin, Fingerprint, Memory, MemoryStore, TimeBucket};
 
 /// Default time gap for auto-detecting episode boundaries (30 minutes).
 const EPISODE_GAP_MINUTES: i64 = 30;
 
-/// Recommended cap on constellation fingerprint fan-out per write, for
-/// callers who opt into [`IngestConfig::max_fingerprint_peers`].
+/// Default cap on constellation fingerprint fan-out per write.
 ///
 /// Measured on this repo's own corpus: 508 memories produced 70,796 edges
 /// (~278 peers/memory) because the wing key collapses ~73% of memories into
 /// `general`. That near-clique is what made per-write cost grow linearly with
-/// corpus size. 64 keeps a dense recent neighbourhood while making ingest
-/// cost flat. Not applied by default — see the field docs for why.
+/// corpus size. The default limits each new memory to 64 recent peers.
 pub const DEFAULT_MAX_FINGERPRINT_PEERS: usize = 64;
 
 /// Configuration for the ingestion pipeline.
@@ -45,12 +43,9 @@ pub struct IngestConfig {
     /// ingest cost flat in corpus size (measured 12.5x -> 1.6x growth over
     /// 800 writes, ~73% fewer stored edges).
     ///
-    /// This is opt-in, not the default, because it is NOT retrieval-neutral:
-    /// `time_delta_bucket` is part of the fingerprint hash, so bounding
-    /// fan-out changes which (hall, bucket) hashes exist and therefore what
-    /// `fingerprint_search` returns. Enable it after an end-to-end A/B on
-    /// your own workload — the affected reader is the TACT tier-1 path, which
-    /// this repo has separately measured at no retrieval effect.
+    /// The fingerprint hash includes `time_delta_bucket`. Changing the cap
+    /// can change which hall and time combinations exist, and therefore
+    /// which results `fingerprint_search` returns.
     pub max_fingerprint_peers: Option<usize>,
     /// Generate constellation fingerprints at all. Default `true`
     /// (behaviour-preserving).
@@ -68,6 +63,13 @@ pub struct IngestConfig {
     /// Setting this to `false` trades that tier for a large ingest and storage
     /// win. See `docs/internal/fingerprint-retirement-2026-08-03.md`.
     pub fingerprints: bool,
+    /// Also link memories that neither the caller nor a wing rule filed, which
+    /// fall back to the `general` wing. Default `true`. Tier 1 reaches those
+    /// links only when a caller names `general` as the focus wing, and there
+    /// they found less evidence than none: 2.4 and 1.9 points less on LoCoMo
+    /// and REALTALK within 40 messages. `Brain` turns this off unless links
+    /// are explicitly requested.
+    pub fingerprint_unfiled: bool,
 }
 
 impl Default for IngestConfig {
@@ -78,6 +80,7 @@ impl Default for IngestConfig {
             signal_threshold: 0.5,
             max_fingerprint_peers: Some(DEFAULT_MAX_FINGERPRINT_PEERS),
             fingerprints: true,
+            fingerprint_unfiled: true,
         }
     }
 }
@@ -189,21 +192,24 @@ pub async fn ingest_with(
     store: &dyn MemoryStore,
     opts: IngestOpts,
 ) -> anyhow::Result<IngestResult> {
-    let (memory, fingerprints) =
+    let prepared =
         prepare_ingest(id, key, content, category, visibility, config, store, opts).await?;
-    let write_outcome = store.write(&memory, &fingerprints).await?;
+    store.join_episode(&prepared.episode).await?;
+    let write_outcome = store
+        .write_borrowed(&prepared.memory, &prepared.fingerprints)
+        .await?;
     Ok(IngestResult {
-        memory,
-        fingerprints,
+        memory: prepared.memory,
+        fingerprints: prepared.fingerprints,
         write_outcome,
     })
 }
 
-/// Everything `ingest_with` does before the memory write: cleaning,
-/// classification, episode bookkeeping, and fingerprint generation. Shared
+/// Everything `ingest_with` does before writing: cleaning, classification,
+/// choosing the episode and generating fingerprints. It writes nothing. Shared
 /// verbatim by the per-event and batched paths so they cannot drift.
 #[allow(clippy::too_many_arguments)]
-async fn prepare_ingest(
+pub async fn prepare_ingest(
     id: &str,
     key: &str,
     content: &str,
@@ -212,12 +218,16 @@ async fn prepare_ingest(
     config: &IngestConfig,
     store: &dyn MemoryStore,
     opts: IngestOpts,
-) -> anyhow::Result<(Memory, Vec<Fingerprint>)> {
+) -> anyhow::Result<Prepared> {
     let content = clean_memory_context_prefixes(content);
     let content = content.as_str();
-    let wing = opts
-        .wing
-        .unwrap_or_else(|| classifier::classify_wing(key, content, category, &config.wing_rules));
+    let (wing, filed) = match opts.wing {
+        Some(wing) => (wing, true),
+        None => match classifier::match_wing(key, content, category, &config.wing_rules) {
+            Some(wing) => (wing, true),
+            None => ("general".to_string(), false),
+        },
+    };
     let hall = opts
         .hall
         .filter(|h| !h.trim().is_empty())
@@ -227,71 +237,26 @@ async fn prepare_ingest(
     let now = Utc::now();
     let now_str = now.format("%Y-%m-%d %H:%M:%S").to_string();
 
-    // Resolve episode_id: consumer-provided or auto-detected
-    let episode_id = if let Some(ep_id) = opts.episode_id {
-        // Consumer-provided episode_id — join or create that episode
-        let existing = store
-            .find_recent_episode(&wing, "1970-01-01 00:00:00")
-            .await?;
-        let is_existing = existing.as_ref().is_some_and(|e| e.id == ep_id);
-
-        if is_existing {
-            let mut ep = existing.unwrap();
-            ep.memory_count += 1;
-            ep.ended_at = now_str.clone();
-            if signal_score > 0.5 {
-                if let Some(ref prev) = ep.summary_preview {
-                    if prev.len() < 10 || signal_score > 0.8 {
-                        ep.summary_preview = Some(content.chars().take(200).collect());
-                    }
-                }
+    // A supplied episode is found by its ID. Otherwise join the wing's most
+    // recent episode if it ended within the gap, or start a new one.
+    let episode_id = match opts.episode_id {
+        Some(id) => id,
+        None => {
+            let since = (now - chrono::Duration::minutes(EPISODE_GAP_MINUTES))
+                .format("%Y-%m-%d %H:%M:%S")
+                .to_string();
+            match store.find_recent_episode(&wing, &since).await? {
+                Some(recent) => recent.id,
+                None => format!("ep-{id}"),
             }
-            store.write_episode(&ep).await?;
-        } else {
-            let ep = Episode {
-                id: ep_id.clone(),
-                started_at: now_str.clone(),
-                ended_at: now_str.clone(),
-                memory_count: 1,
-                wing: wing.clone(),
-                summary_preview: Some(content.chars().take(200).collect()),
-            };
-            store.write_episode(&ep).await?;
         }
-        Some(ep_id)
-    } else {
-        // Auto-detect: find recent episode in same wing within time gap
-        let since = (now - chrono::Duration::minutes(EPISODE_GAP_MINUTES))
-            .format("%Y-%m-%d %H:%M:%S")
-            .to_string();
-        let recent = store.find_recent_episode(&wing, &since).await?;
-
-        if let Some(mut ep) = recent {
-            ep.memory_count += 1;
-            ep.ended_at = now_str.clone();
-            if signal_score > 0.5 {
-                if let Some(ref prev) = ep.summary_preview {
-                    if prev.len() < 10 || signal_score > 0.8 {
-                        ep.summary_preview = Some(content.chars().take(200).collect());
-                    }
-                }
-            }
-            store.write_episode(&ep).await?;
-            Some(ep.id)
-        } else {
-            // Create new episode with a deterministic ID from the memory ID
-            let ep_id = format!("ep-{id}");
-            let ep = Episode {
-                id: ep_id.clone(),
-                started_at: now_str.clone(),
-                ended_at: now_str.clone(),
-                memory_count: 1,
-                wing: wing.clone(),
-                summary_preview: Some(content.chars().take(200).collect()),
-            };
-            store.write_episode(&ep).await?;
-            Some(ep_id)
-        }
+    };
+    let episode = EpisodeJoin {
+        id: episode_id.clone(),
+        wing: wing.clone(),
+        at: now_str,
+        preview: content.chars().take(200).collect(),
+        signal_score,
     };
 
     let memory = Memory {
@@ -307,7 +272,7 @@ async fn prepare_ingest(
         confidence: opts.confidence.unwrap_or(1.0),
         created_at: opts.created_at.map(|dt| dt.to_rfc3339()),
         last_reinforced_at: None,
-        episode_id,
+        episode_id: Some(episode_id),
         compaction_tier: opts.compaction_tier,
         declarative_density: None, // Computed by Brain after ingest
         description: None,
@@ -317,13 +282,27 @@ async fn prepare_ingest(
         signature: None,
     };
 
-    let fingerprints = if signal_score >= config.signal_threshold {
+    let linked = filed || config.fingerprint_unfiled;
+    let fingerprints = if linked && signal_score >= config.signal_threshold {
         generate_fingerprints(&memory, config, store).await?
     } else {
         Vec::new()
     };
 
-    Ok((memory, fingerprints))
+    Ok(Prepared {
+        memory,
+        fingerprints,
+        episode,
+    })
+}
+
+/// A classified memory, its links and its episode, ready to write.
+#[derive(Debug, Clone)]
+pub struct Prepared {
+    pub memory: Memory,
+    pub fingerprints: Vec<Fingerprint>,
+    /// Join this episode when the memory is written.
+    pub episode: EpisodeJoin,
 }
 
 /// One item of a batched ingest: the same inputs `ingest_with` takes per call.
@@ -357,7 +336,7 @@ pub async fn ingest_batch_with(
 ) -> anyhow::Result<Vec<IngestResult>> {
     let mut prepared: Vec<(Memory, Vec<Fingerprint>)> = Vec::with_capacity(items.len());
     for item in items {
-        let (memory, fingerprints) = prepare_ingest(
+        let item = prepare_ingest(
             &item.id,
             &item.key,
             &item.content,
@@ -368,7 +347,9 @@ pub async fn ingest_batch_with(
             item.opts,
         )
         .await?;
-        prepared.push((memory, fingerprints));
+        // A later item may join this episode, so record it now.
+        store.join_episode(&item.episode).await?;
+        prepared.push((item.memory, item.fingerprints));
     }
     let outcomes = store.write_batch(&prepared).await?;
     Ok(prepared
@@ -393,22 +374,16 @@ async fn generate_fingerprints(
     let wing = new_memory.wing.as_deref().unwrap_or("general");
     let new_hall = new_memory.hall.as_deref().unwrap_or("none");
 
-    let peers = match config.max_fingerprint_peers {
-        // +1: the new memory may itself already be in the wing listing and is
-        // skipped below, so ask for one extra to still fill the cap.
-        Some(cap) => {
-            store
-                .list_wing_memories_capped(wing, config.signal_threshold, cap.saturating_add(1))
-                .await?
-        }
-        None => {
-            store
-                .list_wing_memories(wing, config.signal_threshold)
-                .await?
-        }
-    };
-
-    let mut fingerprints = Vec::with_capacity(peers.len());
+    // The rewritten memory may already be among the peers. Fetch one
+    // extra, exclude self and apply the cap before hashing or allocating.
+    let limit = config
+        .max_fingerprint_peers
+        .map(|cap| cap.saturating_add(1));
+    let peers = store
+        .fingerprint_peers(wing, config.signal_threshold, limit)
+        .await?;
+    let cap = config.max_fingerprint_peers.unwrap_or(peers.len());
+    let mut fingerprints: Vec<Fingerprint> = Vec::with_capacity(peers.len().min(cap));
 
     // Parse new memory's created_at for time-delta bucket computation
     let new_created_at = new_memory
@@ -416,11 +391,14 @@ async fn generate_fingerprints(
         .as_deref()
         .and_then(parse_timestamp_secs);
 
-    for peer in &peers {
-        if peer.id == new_memory.id {
-            continue;
-        }
-        let peer_hall = peer.hall.as_deref().unwrap_or("none");
+    // Adjacent peers often have the same hall and time bucket. Reuse
+    // exactly that hash for this target and wing, with constant space.
+    for peer in peers
+        .into_iter()
+        .filter(|p| p.id != new_memory.id)
+        .take(cap)
+    {
+        let peer_hall = peer.hall.unwrap_or_else(|| "none".to_owned());
         let fp_id = make_fp_id(&peer.id, &new_memory.id);
         let bucket = match (
             new_created_at,
@@ -429,25 +407,25 @@ async fn generate_fingerprints(
             (Some(new_ts), Some(peer_ts)) => TimeBucket::from_delta_secs(new_ts - peer_ts),
             _ => TimeBucket::Older, // Default to Older (not Unknown) when timestamps unavailable
         };
-        let hash = fingerprint::make_fingerprint_hash(peer_hall, new_hall, wing, bucket);
+        let hash = match fingerprints.last() {
+            Some(last)
+                if last.time_delta_bucket == bucket.as_str() && last.anchor_hall == peer_hall =>
+            {
+                last.hash.clone()
+            }
+            _ => fingerprint::make_fingerprint_hash(&peer_hall, new_hall, wing, bucket),
+        };
 
         fingerprints.push(Fingerprint {
             id: fp_id,
             hash,
-            anchor_memory_id: peer.id.clone(),
+            anchor_memory_id: peer.id,
             target_memory_id: new_memory.id.clone(),
             wing: wing.to_string(),
-            anchor_hall: peer_hall.to_string(),
+            anchor_hall: peer_hall,
             target_hall: new_hall.to_string(),
             time_delta_bucket: bucket.to_string(),
         });
-    }
-
-    // The peer read asked for cap+1 so that a re-write of an already-stored
-    // key (which appears in its own wing listing and is skipped above) still
-    // fills the cap. Trim so the cap is exact in both cases.
-    if let Some(cap) = config.max_fingerprint_peers {
-        fingerprints.truncate(cap);
     }
 
     Ok(fingerprints)
@@ -487,6 +465,74 @@ fn parse_timestamp_secs(s: &str) -> Option<f64> {
 mod tests {
     use super::*;
 
+    #[cfg(feature = "sqlite")]
+    #[tokio::test]
+    async fn projected_peers_keep_exact_edge_ids_hashes_and_time_buckets() {
+        let store = crate::sqlite_store::SqliteStore::open_in_memory().unwrap();
+        for (id, hall, date) in [
+            ("self", "fact", "2026-03-05"),
+            ("a", "event", "2026-03-04"),
+            ("b", "event", "2026-03-04"),
+            ("c", "event", "2026-02-28"),
+            ("d", "fact", "2026-02-28"),
+            ("e", "fact", "2025-12-01"),
+        ] {
+            store
+                .conn()
+                .execute(
+                    "INSERT INTO memories(id,key,content,wing,hall,signal_score,created_at)
+                 VALUES(?1,?1,'payload','w',?2,0.75,?3)",
+                    rusqlite::params![id, hall, format!("{date} 12:00:00")],
+                )
+                .unwrap();
+        }
+        let mut target = store.get_memory("self").await.unwrap().unwrap();
+        target.created_at = Some("2026-03-05 00:00:00".into());
+        for limit in [Some(0), Some(4), Some(99), None] {
+            let config = IngestConfig {
+                max_fingerprint_peers: limit,
+                ..Default::default()
+            };
+            let result = generate_fingerprints(&target, &config, &store)
+                .await
+                .unwrap();
+            let peers = match limit {
+                Some(n) => store
+                    .list_wing_memories_capped("w", 0.5, n + 1)
+                    .await
+                    .unwrap(),
+                None => store.list_wing_memories("w", 0.5).await.unwrap(),
+            };
+            let expected: Vec<_> = peers
+                .iter()
+                .filter(|p| p.id != target.id)
+                .take(limit.unwrap_or(usize::MAX))
+                .collect();
+            assert_eq!(result.len(), expected.len());
+            for (peer, fp) in expected.into_iter().zip(result) {
+                let bucket = match peer.id.as_str() {
+                    "a" | "b" => TimeBucket::SameDay,
+                    "c" | "d" => TimeBucket::SameWeek,
+                    "e" => TimeBucket::Older,
+                    _ => panic!("unexpected self edge"),
+                };
+                assert_eq!(fp.anchor_memory_id, peer.id);
+                assert_eq!(fp.target_memory_id, target.id);
+                assert_eq!(fp.id, make_fp_id(&peer.id, &target.id));
+                assert_eq!(fp.time_delta_bucket, bucket.as_str());
+                assert_eq!(
+                    fp.hash,
+                    fingerprint::make_fingerprint_hash(
+                        peer.hall.as_deref().unwrap(),
+                        "fact",
+                        "w",
+                        bucket
+                    )
+                );
+            }
+        }
+    }
+
     /// The hall override must be honoured, and a blank one must NOT be — a
     /// caller that passes `Some("")` or `Some("   ")` gets the classifier, not
     /// an empty hall stored in a column that TACT routes on.
@@ -494,6 +540,7 @@ mod tests {
     /// Lives in this crate because that filter is here: a test in
     /// `spectral-graph` cannot kill a mutant in `spectral-ingest`, since the
     /// gate runs each mutant against its own package's tests.
+    #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn hall_override_is_used_but_a_blank_one_falls_back_to_the_classifier() {
         // Content matching no default hall rule, so the classifier says "event".
@@ -511,9 +558,10 @@ mod tests {
         };
 
         let (k, opts) = prepared(None, "k_auto");
-        let (m, _) = prepare_ingest("i1", k, NEUTRAL, "", "private", &config, &store, opts)
+        let m = prepare_ingest("i1", k, NEUTRAL, "", "private", &config, &store, opts)
             .await
-            .unwrap();
+            .unwrap()
+            .memory;
         assert_eq!(
             m.hall.as_deref(),
             Some("event"),
@@ -521,16 +569,18 @@ mod tests {
         );
 
         let (k, opts) = prepared(Some("fact".into()), "k_explicit");
-        let (m, _) = prepare_ingest("i2", k, NEUTRAL, "", "private", &config, &store, opts)
+        let m = prepare_ingest("i2", k, NEUTRAL, "", "private", &config, &store, opts)
             .await
-            .unwrap();
+            .unwrap()
+            .memory;
         assert_eq!(m.hall.as_deref(), Some("fact"), "an explicit hall wins");
 
         for blank in ["", "   ", "\t"] {
             let (k, opts) = prepared(Some(blank.into()), "k_blank");
-            let (m, _) = prepare_ingest("i3", k, NEUTRAL, "", "private", &config, &store, opts)
+            let m = prepare_ingest("i3", k, NEUTRAL, "", "private", &config, &store, opts)
                 .await
-                .unwrap();
+                .unwrap()
+                .memory;
             assert_eq!(
                 m.hall.as_deref(),
                 Some("event"),

@@ -14,7 +14,7 @@
 
 use std::path::PathBuf;
 
-use spectral::{Brain, RecallTopKConfig, Visibility};
+use spectral::{Brain, Error, RecallTopKConfig, TurnRequest, Visibility};
 use tempfile::TempDir;
 
 /// Unique, all-lowercase sentinel — lowercase-only so every substrate
@@ -135,4 +135,71 @@ fn public_vacuum_is_safe_and_idempotent() {
         hits.iter().any(|h| h.key == "keep-me"),
         "repeated vacuum must preserve live memories"
     );
+}
+
+/// Spectral's own open indexes and readers must not block erasure. Only a
+/// transaction that stays open can, and then the caller has to be told.
+#[test]
+fn public_vacuum_works_beside_open_indexes_and_reports_a_stuck_reader() {
+    let tmp = TempDir::new().unwrap();
+    let brain = Brain::open(tmp.path()).unwrap();
+    let content = format!("the tape shredding memo {SENTINEL} names the courier");
+    for (key, text) in [
+        ("pub-victim", content.as_str()),
+        ("pub-bystander", "the tape cabinet was moved"),
+    ] {
+        brain.remember(key, text, Visibility::Private).unwrap();
+    }
+
+    let replica = Brain::builder()
+        .data_dir(tmp.path())
+        .ontology_path(tmp.path().join("ontology.toml"))
+        .read_only(true)
+        .build()
+        .unwrap();
+    let index = brain.document_index(Visibility::Private).unwrap();
+    let request = TurnRequest::query("tape memo", Visibility::Private);
+    for _ in 0..2 {
+        let turn = brain
+            .prepare_turn(&request)
+            .with_recurring_cues(&index, 2)
+            .deliver()
+            .unwrap();
+        assert!(!turn.turn.hits.is_empty());
+    }
+    assert!(!replica
+        .recall_topk_fts(
+            "tape memo",
+            &RecallTopKConfig::default(),
+            Visibility::Private
+        )
+        .unwrap()
+        .is_empty());
+
+    assert!(brain.forget("pub-victim").unwrap().fully_forgotten());
+    brain.vacuum().unwrap();
+    let every_file: Vec<PathBuf> = std::fs::read_dir(tmp.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.is_file())
+        .collect();
+    assert_eq!(
+        files_containing_sentinel(&every_file),
+        Vec::<PathBuf>::new()
+    );
+
+    let reader = rusqlite::Connection::open(tmp.path().join("memory.db")).unwrap();
+    reader.execute_batch("BEGIN").unwrap();
+    reader
+        .query_row("SELECT count(*) FROM memories", [], |_| Ok(()))
+        .unwrap();
+    brain
+        .remember("pub-later", "a later note", Visibility::Private)
+        .unwrap();
+    match brain.vacuum() {
+        Err(Error::VacuumBlocked { databases }) => assert_eq!(databases, ["memory.db"]),
+        other => panic!("an open read should be reported, got {other:?}"),
+    }
+    drop(reader);
+    brain.vacuum().unwrap();
 }

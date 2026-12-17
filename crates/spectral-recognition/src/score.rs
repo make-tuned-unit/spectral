@@ -110,11 +110,12 @@ impl Default for ScoreConfig {
     }
 }
 
+#[derive(Default)]
 struct Accum {
+    containment: f64,
     score: f64,
     pair_hits: usize,
     gram_hits: usize,
-    evidence: Vec<Evidence>,
 }
 
 /// Rarity weight for a feature: ln((enrolled + 1) / doc_frequency).
@@ -169,6 +170,43 @@ fn exclusive_evidence(
     (excl(&best_f, &runner_f), excl(&runner_f, &best_f))
 }
 
+// Keep the runner-up for the margin even when the caller requests fewer
+// traces. Both comparators include deterministic tie breaks.
+fn keep_strongest<T>(rows: &mut Vec<T>, k: usize, cmp: impl Fn(&T, &T) -> std::cmp::Ordering) {
+    if rows.len() > k {
+        rows.select_nth_unstable_by(k, &cmp);
+        rows.truncate(k);
+    }
+    rows.sort_unstable_by(cmp);
+}
+
+// A common shingle can reach thousands of traces. Format its label only
+// for returned evidence or an actual tie against a different label.
+#[derive(Clone, Copy)]
+enum Feature<'a> {
+    Stored(&'a str),
+    Containment(f64),
+}
+
+impl<'a> Feature<'a> {
+    fn label(self) -> std::borrow::Cow<'a, str> {
+        match self {
+            Self::Stored(s) => s.into(),
+            Self::Containment(fraction) => format!("minhash: containment {fraction:.2}").into(),
+        }
+    }
+
+    fn cmp_label(self, other: Self) -> std::cmp::Ordering {
+        match (self, other) {
+            (Self::Stored(a), Self::Stored(b)) => a.cmp(b),
+            (Self::Containment(a), Self::Containment(b)) if a.to_bits() == b.to_bits() => {
+                std::cmp::Ordering::Equal
+            }
+            _ => self.label().cmp(&other.label()),
+        }
+    }
+}
+
 /// Score candidates and form a verdict.
 ///
 /// `minhash_matches` are the shingle-containment channel (candidate memory +
@@ -188,7 +226,10 @@ pub fn score_candidates(
     min_similarity: f64,
 ) -> RecognitionResult {
     let stimulus_features = prints.pair_hashes.len() + prints.gram_hashes.len();
-    let mut acc: HashMap<String, Accum> = HashMap::new();
+    // Borrow ids and feature labels until we know which evidence survives
+    // the cap. A frequent pair can otherwise clone strings thousands of times.
+    let mut acc: HashMap<&str, Accum> = HashMap::new();
+    let mut ranked = Vec::with_capacity(pair_matches.len() + gram_matches.len());
 
     for (matches, is_gram) in [(pair_matches, false), (gram_matches, true)] {
         for m in matches {
@@ -198,23 +239,14 @@ pub fn score_candidates(
             } else {
                 base
             };
-            let a = acc.entry(m.memory_id.clone()).or_insert(Accum {
-                score: 0.0,
-                pair_hits: 0,
-                gram_hits: 0,
-                evidence: Vec::new(),
-            });
+            let a = acc.entry(m.memory_id.as_str()).or_default();
             a.score += w;
             if is_gram {
                 a.gram_hits += 1;
             } else {
                 a.pair_hits += 1;
             }
-            a.evidence.push(Evidence {
-                feature: m.label.clone(),
-                memory_id: m.memory_id.clone(),
-                weight: w,
-            });
+            ranked.push((w, Feature::Stored(&m.label), m.memory_id.as_str()));
         }
     }
 
@@ -232,26 +264,33 @@ pub fn score_candidates(
             }
             best_similarity = best_similarity.max(mm.similarity);
             let w = mm.similarity * minhash_weight * rarity_unit;
-            let a = acc.entry(mm.memory_id.clone()).or_insert(Accum {
-                score: 0.0,
-                pair_hits: 0,
-                gram_hits: 0,
-                evidence: Vec::new(),
-            });
+            let a = acc.entry(mm.memory_id.as_str()).or_default();
+            a.containment = a.containment.max(mm.similarity);
             a.score += w;
-            a.evidence.push(Evidence {
-                feature: format!("minhash: containment {:.2}", mm.similarity),
-                memory_id: mm.memory_id.clone(),
-                weight: w,
-            });
+            ranked.push((
+                w,
+                Feature::Containment(mm.similarity),
+                mm.memory_id.as_str(),
+            ));
         }
     }
 
-    // Build trace list, strongest first. Deterministic tie-break by id.
-    let mut traces: Vec<TraceMatch> = acc
-        .iter()
+    // Select before cloning IDs or calculating coverage for discarded traces.
+    let mut strongest: Vec<_> = acc.iter().map(|(&id, a)| (id, a)).collect();
+    keep_strongest(
+        &mut strongest,
+        config.max_traces.max(2),
+        |(a_id, a), (b_id, b)| {
+            b.score
+                .partial_cmp(&a.score)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| a_id.cmp(b_id))
+        },
+    );
+    let mut traces: Vec<TraceMatch> = strongest
+        .into_iter()
         .map(|(id, a)| TraceMatch {
-            memory_id: id.clone(),
+            memory_id: id.to_owned(),
             score: a.score,
             pair_hits: a.pair_hits,
             gram_hits: a.gram_hits,
@@ -264,13 +303,6 @@ pub fn score_candidates(
             },
         })
         .collect();
-    traces.sort_by(|a, b| {
-        b.score
-            .partial_cmp(&a.score)
-            .unwrap_or(std::cmp::Ordering::Equal)
-            .then_with(|| a.memory_id.cmp(&b.memory_id))
-    });
-
     // Familiarity = best-trace rarity-weighted coverage: matched evidence
     // weight over the stimulus's total POTENTIAL evidence weight, where an
     // unmatched feature counts at maximum rarity (df=1). A degraded true
@@ -307,7 +339,11 @@ pub fn score_candidates(
     // reads low on both. MinHash is a normalized [0,1] similarity (not the
     // rejected absolute-evidence blend), and is the sharper lexical
     // discriminator (RECOGNITION_BASELINE: AUC ~0.998 vs peak-pair ~0.941).
-    let familiarity = coverage_familiarity.max(best_similarity);
+    // A strong fragment of B can signal familiarity but cannot identify A.
+    // Even the scalar reported for a named winner must be its own evidence.
+    let winner_familiarity = traces.first().map_or(0.0, |t| {
+        coverage_familiarity.max(acc[t.memory_id.as_str()].containment)
+    });
 
     let (verdict, odds_of_old) = match traces.first() {
         None => (Verdict::Novel, 0.0),
@@ -333,7 +369,7 @@ pub fn score_candidates(
                     });
             if best.coverage >= config.recognize_coverage
                 && best.score >= config.recognize_min_score
-                && familiarity >= config.recognize_min_familiarity
+                && winner_familiarity >= config.recognize_min_familiarity
                 && clear_lead
             {
                 (
@@ -368,27 +404,31 @@ pub fn score_candidates(
         }
     };
 
-    // Evidence: strongest rows across all traces, capped.
-    let mut evidence: Vec<Evidence> = acc.into_values().flat_map(|a| a.evidence).collect();
-    evidence.sort_by(|a, b| {
-        b.weight
-            .partial_cmp(&a.weight)
-            .unwrap_or(std::cmp::Ordering::Equal)
-            .then_with(|| a.feature.cmp(&b.feature))
-            // `acc` is a HashMap, so its iteration order is randomly seeded.
-            // Two memories sharing a pair hash yield Evidence rows with equal
-            // `weight` (doc frequency is per-hash) AND equal `feature`, so
-            // without a total order the stable sort preserves that random
-            // order and the `truncate` below drops a nondeterministic subset
-            // of the audit trail. `traces` above already tiebreaks on
-            // memory_id for the same reason.
-            .then_with(|| a.memory_id.cmp(&b.memory_id))
+    let familiarity = if matches!(verdict, Verdict::Recognized { .. }) {
+        winner_familiarity
+    } else {
+        coverage_familiarity.max(best_similarity)
+    };
+
+    // Keep the original total ordering, including ties across memories.
+    keep_strongest(&mut ranked, config.max_evidence, |a, b| {
+        b.0.total_cmp(&a.0)
+            .then_with(|| a.1.cmp_label(b.1))
+            .then_with(|| a.2.cmp(b.2))
     });
-    evidence.truncate(config.max_evidence);
+    let evidence = ranked
+        .into_iter()
+        .map(|(weight, feature, id)| Evidence {
+            weight,
+            feature: feature.label().into_owned(),
+            memory_id: id.to_owned(),
+        })
+        .collect();
     traces.truncate(config.max_traces);
 
     RecognitionResult {
         verdict,
+        conflict: None,
         familiarity,
         odds_of_old,
         novelty: 1.0 - familiarity,

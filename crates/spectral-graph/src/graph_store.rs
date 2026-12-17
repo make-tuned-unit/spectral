@@ -186,16 +186,14 @@ impl GraphStore {
     /// `VACUUM`. Part of `Brain::vacuum`.
     pub(crate) fn vacuum(&self) -> Result<(), Error> {
         let conn = self.lock()?;
-        conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
-        conn.execute_batch("VACUUM")?;
-        // In WAL mode the vacuumed image lands in the WAL; checkpoint it
-        // into the main file (D4 byte-scan).
-        conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
+        spectral_ingest::sqlite_store::rebuild(&conn)?;
         Ok(())
     }
 
     /// Insert or update an entity. Idempotent on EntityId. Preserves an existing
-    /// description (that is owned by `set_entity_description`).
+    /// description (that is owned by `set_entity_description`). A second
+    /// assertion at the same visibility must not move the origin forward.
+    /// Do not backdate a change of visibility.
     pub fn upsert_entity(&self, entity: &Entity) -> Result<(), Error> {
         let conn = self.lock()?;
         conn.execute(
@@ -206,7 +204,8 @@ impl GraphStore {
                  entity_type = excluded.entity_type,
                  canonical   = excluded.canonical,
                  visibility  = excluded.visibility,
-                 created_at  = excluded.created_at,
+                 created_at  = CASE WHEN entity.visibility = excluded.visibility
+                                    THEN entity.created_at ELSE excluded.created_at END,
                  updated_at  = excluded.updated_at,
                  weight      = excluded.weight",
             params![
@@ -635,6 +634,18 @@ impl GraphStore {
     /// [`MAX_TRIPLES`](Self::MAX_TRIPLES) overall; [`Neighborhood::truncated`]
     /// reports whether a budget was hit.
     pub fn neighborhood(&self, start: &EntityId, max_hops: u32) -> Result<Neighborhood, Error> {
+        self.neighborhood_scoped(start, max_hops, Visibility::Private, Utc::now())
+    }
+
+    /// Only visible, live paths can contribute a node, edge, document or
+    /// traversal cost. An inaccessible seed cannot expose its neighbors.
+    pub fn neighborhood_scoped(
+        &self,
+        start: &EntityId,
+        max_hops: u32,
+        scope: Visibility,
+        at: DateTime<Utc>,
+    ) -> Result<Neighborhood, Error> {
         let conn = self.lock()?;
         let mut truncated = false;
         let mut visited = HashSet::new();
@@ -642,9 +653,16 @@ impl GraphStore {
         let mut all_entities = Vec::new();
         let mut all_triples = Vec::new();
 
-        if let Some(e) = get_entity_conn(&conn, start)? {
-            all_entities.push(e);
-        }
+        let allowed = |e: &Entity| e.visibility.allows(scope) && e.created_at <= at;
+        let Some(seed) = get_entity_conn(&conn, start)?.filter(allowed) else {
+            return Ok(Neighborhood {
+                entities: vec![],
+                triples: vec![],
+                documents: vec![],
+                truncated: false,
+            });
+        };
+        all_entities.push(seed);
         visited.insert(*start);
         let mut frontier = vec![*start];
 
@@ -654,40 +672,28 @@ impl GraphStore {
             }
             let mut next_frontier = Vec::new();
             'hop: for id in &frontier {
-                for triple in find_triples_directed(&conn, id, true)? {
-                    if visited.insert(triple.to) {
-                        next_frontier.push(triple.to);
-                        if let Some(e) = get_entity_conn(&conn, &triple.to)? {
-                            all_entities.push(e);
+                for outgoing in [true, false] {
+                    for triple in find_triples_directed(&conn, id, outgoing, scope, at)? {
+                        let other = if outgoing { triple.to } else { triple.from };
+                        if !visited.contains(&other) {
+                            let Some(entity) = get_entity_conn(&conn, &other)?.filter(allowed)
+                            else {
+                                continue;
+                            };
+                            visited.insert(other);
+                            next_frontier.push(other);
+                            all_entities.push(entity);
                         }
-                    }
-                    let key = (triple.from, triple.to, triple.predicate.clone());
-                    if seen_edges.insert(key) {
-                        all_triples.push(triple);
-                    }
-                    if all_triples.len() >= Self::MAX_TRIPLES
-                        || next_frontier.len() >= Self::MAX_FRONTIER
-                    {
-                        truncated = true;
-                        break 'hop;
-                    }
-                }
-                for triple in find_triples_directed(&conn, id, false)? {
-                    if visited.insert(triple.from) {
-                        next_frontier.push(triple.from);
-                        if let Some(e) = get_entity_conn(&conn, &triple.from)? {
-                            all_entities.push(e);
+                        let key = (triple.from, triple.to, triple.predicate.clone());
+                        if seen_edges.insert(key) {
+                            all_triples.push(triple);
                         }
-                    }
-                    let key = (triple.from, triple.to, triple.predicate.clone());
-                    if seen_edges.insert(key) {
-                        all_triples.push(triple);
-                    }
-                    if all_triples.len() >= Self::MAX_TRIPLES
-                        || next_frontier.len() >= Self::MAX_FRONTIER
-                    {
-                        truncated = true;
-                        break 'hop;
+                        if all_triples.len() >= Self::MAX_TRIPLES
+                            || next_frontier.len() >= Self::MAX_FRONTIER
+                        {
+                            truncated = true;
+                            break 'hop;
+                        }
                     }
                 }
             }
@@ -710,9 +716,20 @@ impl GraphStore {
         // Sort first: same graph, same documents, every run.
         let mut visited_ordered: Vec<EntityId> = visited.iter().copied().collect();
         visited_ordered.sort_by(|a, b| a.as_bytes().cmp(b.as_bytes()));
+        let mut mentions = conn.prepare(
+            "SELECT d.id, d.source, d.ingested_at, d.visibility, m.extracted_at
+             FROM document d JOIN mention m ON m.doc_id = d.id
+             WHERE m.entity_id = ?1 ORDER BY m.doc_id",
+        )?;
         'doc_scan: for entity_id in &visited_ordered {
-            for doc in find_mentioning_documents(&conn, entity_id)? {
-                if seen_docs.insert(doc.id) {
+            let mut rows = mentions.query(params![entity_id.as_bytes().as_slice()])?;
+            while let Some(row) = rows.next()? {
+                let doc = document_from_row(row)?;
+                if doc.visibility.allows(scope)
+                    && doc.ingested_at <= at
+                    && parse_dt(&row.get::<_, String>(4)?)? <= at
+                    && seen_docs.insert(doc.id)
+                {
                     all_documents.push(doc);
                     if all_documents.len() >= MAX_DOCUMENTS {
                         break 'doc_scan;
@@ -742,7 +759,9 @@ impl GraphStore {
              VALUES (?1, ?2, ?3, ?4)
              ON CONFLICT(id) DO UPDATE SET
                  source = excluded.source,
-                 ingested_at = excluded.ingested_at,
+                 ingested_at = CASE WHEN document.visibility = excluded.visibility
+                                        AND document.source = excluded.source
+                                    THEN document.ingested_at ELSE excluded.ingested_at END,
                  visibility = excluded.visibility",
             params![
                 id.to_vec(),
@@ -771,8 +790,7 @@ impl GraphStore {
                AND EXISTS (SELECT 1 FROM entity WHERE id = ?2)
              ON CONFLICT(doc_id, entity_id) DO UPDATE SET
                  span_start = excluded.span_start,
-                 span_end = excluded.span_end,
-                 extracted_at = excluded.extracted_at",
+                 span_end = excluded.span_end",
             params![
                 doc_id.to_vec(),
                 entity_id.as_bytes().to_vec(),
@@ -917,41 +935,32 @@ fn find_triples_directed(
     conn: &Connection,
     id: &EntityId,
     outgoing: bool,
+    scope: Visibility,
+    at: DateTime<Utc>,
 ) -> Result<Vec<Triple>, Error> {
     let sql = if outgoing {
         "SELECT from_id, to_id, predicate, confidence, source_doc_id,
-                source_brain_id, asserted_at, visibility, weight
+                source_brain_id, asserted_at, visibility, weight, valid_to
          FROM triple WHERE from_id = ?1"
     } else {
         "SELECT from_id, to_id, predicate, confidence, source_doc_id,
-                source_brain_id, asserted_at, visibility, weight
+                source_brain_id, asserted_at, visibility, weight, valid_to
          FROM triple WHERE to_id = ?1"
     };
     let mut stmt = conn.prepare(sql)?;
-    let rows = stmt.query_map(params![id.as_bytes().to_vec()], |r| Ok(triple_from_row(r)))?;
+    let mut rows = stmt.query(params![id.as_bytes().to_vec()])?;
     let mut out = Vec::new();
-    for r in rows {
-        out.push(r??);
-    }
-    Ok(out)
-}
-
-fn find_mentioning_documents(
-    conn: &Connection,
-    entity_id: &EntityId,
-) -> Result<Vec<DocumentNode>, Error> {
-    let mut stmt = conn.prepare(
-        "SELECT d.id, d.source, d.ingested_at, d.visibility
-         FROM document d
-         JOIN mention m ON m.doc_id = d.id
-         WHERE m.entity_id = ?1",
-    )?;
-    let rows = stmt.query_map(params![entity_id.as_bytes().to_vec()], |r| {
-        Ok(document_from_row(r))
-    })?;
-    let mut out = Vec::new();
-    for r in rows {
-        out.push(r??);
+    while let Some(row) = rows.next()? {
+        let triple = triple_from_row(row)?;
+        if !triple.visibility.allows(scope) || triple.asserted_at > at {
+            continue;
+        }
+        if let Some(until) = row.get::<_, Option<String>>(9)? {
+            if parse_dt(&until)? <= at {
+                continue;
+            }
+        }
+        out.push(triple);
     }
     Ok(out)
 }

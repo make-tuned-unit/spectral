@@ -1,0 +1,76 @@
+{
+  "scifact": {
+    "all": {
+      "count": 300,
+      "passage": 0.7114272,
+      "reviewed": 0.8094995,
+      "wins": 66,
+      "losses": 3
+    },
+    "seen_source": {
+      "count": 196,
+      "passage": 0.7065254,
+      "reviewed": 0.8570032,
+      "wins": 66,
+      "losses": 1
+    },
+    "new_sources": {
+      "count": 104,
+      "passage": 0.7206652,
+      "reviewed": 0.7199734,
+      "wins": 0,
+      "losses": 2
+    },
+    "word_overlap_under_half": {
+      "count": 168,
+      "passage": 0.6939523,
+      "reviewed": 0.7375879,
+      "wins": 22,
+      "losses": 2
+    },
+    "word_overlap_at_least_half": {
+      "count": 132,
+      "passage": 0.7336681,
+      "reviewed": 0.9010234,
+      "wins": 44,
+      "losses": 1
+    }
+  },
+  "nfcorpus": {
+    "all": {
+      "count": 323,
+      "passage": 0.3385293,
+      "reviewed": 0.3753896,
+      "wins": 108,
+      "losses": 26
+    },
+    "seen_source": {
+      "count": 323,
+      "passage": 0.3385293,
+      "reviewed": 0.3753896,
+      "wins": 108,
+      "losses": 26
+    },
+    "new_sources": {
+      "count": 0,
+      "passage": null,
+      "reviewed": null,
+      "wins": 0,
+      "losses": 0
+    },
+    "word_overlap_under_half": {
+      "count": 239,
+      "passage": 0.3292371,
+      "reviewed": 0.3610584,
+      "wins": 74,
+      "losses": 15
+    },
+    "word_overlap_at_least_half": {
+      "count": 84,
+      "passage": 0.3649679,
+      "reviewed": 0.4161651,
+      "wins": 34,
+      "losses": 11
+    }
+  }
+}

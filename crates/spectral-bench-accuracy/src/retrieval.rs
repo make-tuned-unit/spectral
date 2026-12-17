@@ -341,6 +341,10 @@ pub fn apply_associative_spreading(brain: &Brain, hits: &mut Vec<MemoryHit>) {
 }
 
 // ── n-hop BFS graph channel (SPECTRAL_BFS_HOPS, off when unset) ─────
+//
+// A brain stores fingerprint links only for notes filed under a wing unless
+// `BrainConfig::fingerprints` is `Some(true)`. Without that, unfiled notes
+// have no fingerprint neighbors and expansion uses co-retrieval alone.
 
 /// Number of top hits used as BFS start nodes.
 const BFS_SEEDS: usize = 5;
@@ -2372,6 +2376,9 @@ mod tests {
             activity_wing: "activity".into(),
             redaction_policy: None,
             tact_config: None,
+            // These notes match no wing, and such notes are linked only
+            // when asked.
+            fingerprints: Some(true),
             ..Default::default()
         })
         .unwrap();

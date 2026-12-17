@@ -3,6 +3,14 @@
 **/*.rs.bk
 Cargo.lock.bak
 
+# Python caches from benchmark and verification scripts
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
 # IDE
 /.idea
 /.vscode

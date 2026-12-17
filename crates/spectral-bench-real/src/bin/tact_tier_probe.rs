@@ -84,7 +84,14 @@ fn main() {
             t_fts.push(s.elapsed().as_secs_f64() * 1000.0);
 
             let s = Instant::now();
-            let _ = rt.block_on(spectral_tact::extractor::search(q, &w, &h, &tcfg, &store));
+            let _ = rt.block_on(spectral_tact::extractor::search(
+                q,
+                &w,
+                &h,
+                &tcfg,
+                &store,
+                spectral_tact::Visibility::Private,
+            ));
             t_search.push(s.elapsed().as_secs_f64() * 1000.0);
 
             let s = Instant::now();

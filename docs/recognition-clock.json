@@ -1,0 +1,127 @@
+{
+  "combined": {
+    "history_matches": 480,
+    "history_windows": 480,
+    "identical": 5882,
+    "nonempty_history": 5,
+    "records": 5882,
+    "same_verdict": 5882,
+    "sessions": 272,
+    "unrestricted_identical": 1,
+    "unrestricted_same_verdict": 43
+  },
+  "conversations": [
+    {
+      "history_matches": 34,
+      "history_windows": 34,
+      "identical": 419,
+      "nonempty_history": 0,
+      "records": 419,
+      "same_verdict": 419,
+      "sessions": 19,
+      "unrestricted_identical": 0,
+      "unrestricted_same_verdict": 0
+    },
+    {
+      "history_matches": 31,
+      "history_windows": 31,
+      "identical": 369,
+      "nonempty_history": 0,
+      "records": 369,
+      "same_verdict": 369,
+      "sessions": 19,
+      "unrestricted_identical": 1,
+      "unrestricted_same_verdict": 4
+    },
+    {
+      "history_matches": 55,
+      "history_windows": 55,
+      "identical": 663,
+      "nonempty_history": 0,
+      "records": 663,
+      "same_verdict": 663,
+      "sessions": 32,
+      "unrestricted_identical": 0,
+      "unrestricted_same_verdict": 2
+    },
+    {
+      "history_matches": 52,
+      "history_windows": 52,
+      "identical": 629,
+      "nonempty_history": 0,
+      "records": 629,
+      "same_verdict": 629,
+      "sessions": 29,
+      "unrestricted_identical": 0,
+      "unrestricted_same_verdict": 5
+    },
+    {
+      "history_matches": 55,
+      "history_windows": 55,
+      "identical": 680,
+      "nonempty_history": 0,
+      "records": 680,
+      "same_verdict": 680,
+      "sessions": 29,
+      "unrestricted_identical": 0,
+      "unrestricted_same_verdict": 3
+    },
+    {
+      "history_matches": 53,
+      "history_windows": 53,
+      "identical": 675,
+      "nonempty_history": 0,
+      "records": 675,
+      "same_verdict": 675,
+      "sessions": 28,
+      "unrestricted_identical": 0,
+      "unrestricted_same_verdict": 1
+    },
+    {
+      "history_matches": 59,
+      "history_windows": 59,
+      "identical": 689,
+      "nonempty_history": 2,
+      "records": 689,
+      "same_verdict": 689,
+      "sessions": 31,
+      "unrestricted_identical": 0,
+      "unrestricted_same_verdict": 8
+    },
+    {
+      "history_matches": 53,
+      "history_windows": 53,
+      "identical": 681,
+      "nonempty_history": 3,
+      "records": 681,
+      "same_verdict": 681,
+      "sessions": 30,
+      "unrestricted_identical": 0,
+      "unrestricted_same_verdict": 12
+    },
+    {
+      "history_matches": 41,
+      "history_windows": 41,
+      "identical": 509,
+      "nonempty_history": 0,
+      "records": 509,
+      "same_verdict": 509,
+      "sessions": 25,
+      "unrestricted_identical": 0,
+      "unrestricted_same_verdict": 7
+    },
+    {
+      "history_matches": 47,
+      "history_windows": 47,
+      "identical": 568,
+      "nonempty_history": 0,
+      "records": 568,
+      "same_verdict": 568,
+      "sessions": 30,
+      "unrestricted_identical": 0,
+      "unrestricted_same_verdict": 1
+    }
+  ],
+  "corpus_sha256": "79fa87e90f04081343b8c8debecb80a9a6842b76a7aa537dc9fdf651ea698ff4",
+  "rows_sha256": "157eb31a3850f39af786d1f134a226615f7b70eccd6a90650bbcaa19b59dda03"
+}

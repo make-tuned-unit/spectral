@@ -1,0 +1,91 @@
+{
+  "sha256": "78bfbc61ab10935ce9331147277a7bb3d172a0f43a63d0b27b0bd3fdd1804989",
+  "tables": {
+    "nfcorpus": {
+      "deliveries": 1292,
+      "members": 14148,
+      "times": {
+        "association": {
+          "median_ms": 2.0603,
+          "p95_ms": 3.8494
+        },
+        "direct": {
+          "median_ms": 0.5379,
+          "p95_ms": 1.2982
+        },
+        "recognition": {
+          "median_ms": 11.3416,
+          "p95_ms": 16.6018
+        },
+        "reviews": {
+          "median_ms": 10.7685,
+          "p95_ms": 16.9372
+        }
+      }
+    },
+    "nfcorpus-prepared": {
+      "build_ms": 9.1353,
+      "deliveries": 646,
+      "faster": 257,
+      "members": 7074,
+      "reused": 254,
+      "times": {
+        "fresh": {
+          "median_ms": 11.3462,
+          "p95_ms": 13.5995
+        },
+        "prepared": {
+          "median_ms": 2.4178,
+          "p95_ms": 14.3427
+        }
+      },
+      "total_ms": {
+        "fresh": 3693.1019,
+        "prepared_with_build": 1440.5748
+      }
+    },
+    "scifact": {
+      "deliveries": 1200,
+      "members": 13200,
+      "times": {
+        "association": {
+          "median_ms": 2.3008,
+          "p95_ms": 4.2749
+        },
+        "direct": {
+          "median_ms": 0.7885,
+          "p95_ms": 2.2954
+        },
+        "recognition": {
+          "median_ms": 9.5001,
+          "p95_ms": 16.8345
+        },
+        "reviews": {
+          "median_ms": 9.0206,
+          "p95_ms": 16.0553
+        }
+      }
+    },
+    "scifact-prepared": {
+      "build_ms": 9.5166,
+      "deliveries": 600,
+      "faster": 295,
+      "members": 6600,
+      "reused": 293,
+      "times": {
+        "fresh": {
+          "median_ms": 9.101,
+          "p95_ms": 9.8793
+        },
+        "prepared": {
+          "median_ms": 2.2505,
+          "p95_ms": 3.1552
+        }
+      },
+      "total_ms": {
+        "fresh": 2717.5856,
+        "prepared_with_build": 683.022
+      }
+    }
+  }
+}

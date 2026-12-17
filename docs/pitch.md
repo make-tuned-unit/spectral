@@ -6,19 +6,16 @@ benchmark; keep it that way when editing. See `README.md` for the full story and
 
 ## One-liner
 
-> Deterministic, embedding-free memory for AI agents — recall, recognition, and
-> adaptive feedback, in one SQLite-backed folder. No vector DB, no GPU, no LLM on the
-> recall path.
+> Spectral lets an agent recognize a situation, show what happened on the
+> other occasions and remember which sources actually helped.
 
-## Elevator pitch (≈60 words)
+## Elevator pitch
 
-> Most agent memory is a vector database: an embedding call per query, a service
-> to run, and results that drift with the model. Spectral is the opposite — an
-> embedded Rust library that recalls (FTS + BM25), recognizes ("have I seen this
-> before?"), and adapts to use, all deterministically and embedding-free. One
-> SQLite-backed brain folder you own. Federation-ready, resistant to
-> score-flooding — 98.6%
-> session-recall and 81.5% end-to-end accuracy on LongMemEval-S.
+> An alert repeats. Spectral finds the latest visible copy, shows what
+> happened next in that episode and lets the agent cite the original records.
+> When the match is uncertain, the agent can inspect the evidence. When it
+> reports which sources helped, Spectral credits them once. The Rust library
+> runs locally on SQLite, with no model calls for recall or recognition.
 
 ## The six kinds of memory (the taxonomy)
 
@@ -33,70 +30,41 @@ benchmark; keep it that way when editing. See `README.md` for the full story and
 
 ## X / Twitter (≤280)
 
-> Agent memory without a vector database.
->
-> Spectral is an embedded Rust library that recalls, *recognizes* ("have I seen
-> this?"), and adapts to use — deterministically, embedding-free, in one local
-> SQLite-backed folder. $0 per query, local-first, federation-ready. 98.6% session-recall and
-> 81.5% end-to-end accuracy on LongMemEval-S.
+> What happened the last time your agent saw this error? Spectral shows the
+> visible episode, explains what matched and learns which sources helped.
+> Embedded Rust, local SQLite, zero model calls for recall and recognition.
 
 ## Show HN
 
-**Title:** Show HN: Spectral – deterministic, embedding-free memory for AI agents (Rust)
+**Show HN: Spectral – local agent memory that can show what happened last time**
 
-**Body:**
-> Spectral is an embedded memory library for AI agents that skips embeddings and
-> vector databases entirely. It gives an agent six kinds of memory behind one
-> `Brain` handle over a single local brain folder:
+> I built a Rust library for agents that need to recognize a recurring
+> situation and show their work. Try `cargo run -p spectral --example encounter`.
+> Two identical alerts have different histories. The fingerprint verdict stays
+> familiar, the byte comparison proves two copies exist, and the latest
+> visible episode shows what happened next. You can inspect the records
+> behind the answer and retry feedback without crediting a memory twice.
 >
-> - Recall (FTS5 + BM25, plus deterministic local rerank tiers) — "what do I know about X?"
-> - Recognition — "have I seen this before, and is it new?" — via landmark
->   fingerprinting (Shazam-style) + winnowed k-grams (MOSS) + cognitive-psych
->   scoring, returning a familiarity/novelty verdict with the exact features
->   behind it. (That's where the name comes from: a landmark is the text
->   *analog* of a spectral peak above the noise floor — the analogy is
->   structural, borrowed from audio fingerprinting. There is no FFT and no
->   actual spectrum; landmarks are rare stems, numbers and identifiers scored
->   by IDF against the brain's own corpus.)
-> - A typed knowledge graph (2-hop, ontology-validated)
-> - Episodic / temporal recall
-> - An adaptive feedback loop — used memories strengthen; unused-ness is
->   tracked, and decay is opt-in (the Archivist), not ambient
-> - Read-time federation across brains (provenance-ranked, visibility-scoped,
->   resistant to score-flooding)
->
-> The point is cost and control: recall and recognition make zero model calls
-> (`recognition_token_cost == 0` is structural), so the memory layer is free to
-> query and byte-reproducible (under a read-only or time-anchored open —
-> see the guardrails), and everything lives in one local folder you own.
->
-> On LongMemEval-S it reaches 98.6% session-recall — 81.5% end-to-end accuracy
-> (401/492) — across all six memory-question types, embedding-free. It's v0.0.1 and experimental; the retrieval numbers are
-> in-sample, held-out expected lower — the repo is candid about what's measured
-> vs. not. Apache-2.0.
+> Spectral pairs distinctive text landmarks using an idea from audio
+> fingerprinting. It also uses winnowed fragments and shingle overlap.
+> Standalone MinHash wins our lexical test, and none of the methods handle
+> adversarial paraphrase reliably. The [benchmark](RECOGNITION_RESULTS.md)
+> includes both. Apache-2.0, experimental.
 
 ## LinkedIn / longer
 
-> **Agent memory you can afford and actually own.**
+> **What happened the last time we saw this?**
 >
-> Most "agent memory" today is a vector database — an embedding call on every
-> read and write, a service to operate, and rankings that shift when the model
-> updates. For a lot of teams that's the wrong shape: it costs per query, it's
-> hard to audit, and the data leaves the box.
+> An agent looking at a failed export can retrieve a runbook. It can also
+> check the last visible incident, show the change recorded afterward and
+> cite the log entry confirming the next export completed.
 >
-> Spectral takes the other path. It's an embedded Rust library that gives an
-> agent six kinds of memory — recall, recognition, relational (graph), episodic,
-> adaptive, and federated — all deterministic, all embedding-free, all in one
-> local SQLite-backed folder. Recall and recognition make zero model calls, so the memory layer
-> is free to query and byte-reproducible. It recognizes as well as recalls
-> ("have I seen this before?"), it learns from use, and it federates across
-> brains with built-in poisoning resistance.
+> Spectral keeps those steps inspectable in a local SQLite-backed folder.
+> Recognition explains what matched. Episode history preserves the sequence.
+> A delivery receipt lets the agent credit the sources it used. Teams can
+> query multiple brains under an explicit visibility boundary.
 >
-> 98.6% session-recall and 81.5% end-to-end accuracy on LongMemEval-S across
-> every memory-question type. Local-first by construction — for teams who keep
-> control of their data.
->
-> v0.0.1, experimental, Apache-2.0. github.com/make-tuned-unit/spectral
+> Embedded Rust, Apache-2.0, experimental. github.com/make-tuned-unit/spectral
 
 ## Honesty guardrails (don't cut these)
 
@@ -124,10 +92,11 @@ shows up as a false claim on a public page rather than as a red test.
   identity-bearing `Recognized` verdict before it will reinforce a prior and
   populate `RememberResult.recurrence` (`brain.rs`, `remember_with`), so that
   loop is silently inert for short CJK — re-encounters never reinforce and
-  `recurrence` stays `None`, with no error. `forget()`'s `recognize_clear`
-  probe is likewise vacuously true for such content, so `fully_forgotten()`
-  reports clean without the probe having proven anything (the deletion itself
-  is unaffected). See `crates/spectral-recognition/tests/script_coverage.rs`.
+  `recurrence` stays `None`, with no error. The independent byte check in
+  `encounter` can locate those exact copies. Deletion verification checks
+  the feature tables directly, even for a stimulus with no winning verdict.
+  See `crates/spectral-recognition/tests/script_coverage.rs` and
+  `crates/spectral/tests/encounter.rs`.
 - Sybil resistance in an *untrusted* federation is a deployment-trust property,
   not a code guarantee.
 - "Poisoning-resistant" means **score-flood resistant**: RRF over ranks plus a
@@ -167,8 +136,8 @@ shows up as a false claim on a public page rather than as a red test.
     **Shazam-style pair fingerprints** (combinatorial hashes of co-occurring
     landmarks with coarse gap buckets, after Panako), (2) **winnowed k-grams**
     with the Schleimer/MOSS guarantee, (3) a **MinHash** sketch (on by default,
-    weight 3.0). Scored by log-inverse corpus frequency with a MINERVA-2
-    cubed-echo aggregation. This is the "peak-pair engine" in the benchmark
+    weight 3.0). The current scorer takes the stronger of rarity-weighted
+    feature coverage and shingle containment. This is the "peak-pair engine" in the benchmark
     table — and note that row compares *Spectral including its MinHash channel*
     against standalone MinHash-128.
   - **`SpectralFingerprint`** — seven hand-engineered cognitive dimensions,

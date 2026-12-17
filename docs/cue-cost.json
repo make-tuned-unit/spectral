@@ -1,0 +1,970 @@
+{
+  "draws": 10000,
+  "sha256": "7a701e3e14df392ae8e2f31ac89943cbbf4fc7bcd603fbcf2eff4ee2957de846",
+  "tables": {
+    "nfcorpus": {
+      "build_ms": {
+        "cues": 57.0457,
+        "reviews": 11.1593
+      },
+      "changed_texts": [],
+      "deliveries": 1938,
+      "earlier": {
+        "direct": {
+          "median_ms": 1.825,
+          "p95_ms": 8.3875
+        },
+        "recurring": {
+          "median_ms": 4.4079,
+          "p95_ms": 15.2021
+        }
+      },
+      "earlier_members": 63486,
+      "extraction": {
+        "queries": 320,
+        "saved_ms": {
+          "delta": 1.6313794,
+          "groups": 314,
+          "losses": 0,
+          "paired_95pct": [
+            1.5817307,
+            1.6814564
+          ],
+          "ties": 1,
+          "wins": 319
+        },
+        "times": {
+          "fresh": {
+            "median_ms": 1.8196,
+            "p95_ms": 2.7743
+          },
+          "indexed": {
+            "median_ms": 0.2499,
+            "p95_ms": 0.4339
+          }
+        }
+      },
+      "initial": {
+        "build_ms": {
+          "cues": 102.3008,
+          "reviews": 11.1615
+        },
+        "changed_texts": [],
+        "deliveries": 1938,
+        "earlier": {
+          "direct": {
+            "median_ms": 1.825,
+            "p95_ms": 8.3875
+          },
+          "recurring": {
+            "median_ms": 4.4079,
+            "p95_ms": 15.2021
+          }
+        },
+        "earlier_members": 63486,
+        "extraction": {
+          "queries": 320,
+          "saved_ms": {
+            "delta": 1.1778958,
+            "groups": 314,
+            "losses": 0,
+            "paired_95pct": [
+              1.1382621,
+              1.217417
+            ],
+            "ties": 1,
+            "wins": 319
+          },
+          "times": {
+            "fresh": {
+              "median_ms": 1.9885,
+              "p95_ms": 2.8071
+            },
+            "indexed": {
+              "median_ms": 0.7995,
+              "p95_ms": 1.2772
+            }
+          }
+        },
+        "members": 189544,
+        "questions": 323,
+        "readers": {
+          "joint": {
+            "break_even_queries": null,
+            "fallbacks": 0,
+            "largest_savings": [
+              {
+                "indexed_ms": 3.8429,
+                "plain_ms": 40.4085,
+                "query": "PLAIN-78",
+                "texts": 0
+              },
+              {
+                "indexed_ms": 3.1308,
+                "plain_ms": 33.8745,
+                "query": "PLAIN-751",
+                "texts": 0
+              },
+              {
+                "indexed_ms": 4.5708,
+                "plain_ms": 29.0648,
+                "query": "PLAIN-3037",
+                "texts": 100
+              }
+            ],
+            "largest_slowdowns": [
+              {
+                "indexed_ms": 54.4706,
+                "plain_ms": 14.9206,
+                "query": "PLAIN-987",
+                "texts": 100
+              },
+              {
+                "indexed_ms": 41.8641,
+                "plain_ms": 5.1619,
+                "query": "PLAIN-2900",
+                "texts": 0
+              },
+              {
+                "indexed_ms": 33.01,
+                "plain_ms": 6.721,
+                "query": "PLAIN-2540",
+                "texts": 0
+              }
+            ],
+            "median_saved_ms": 0.1603,
+            "net_ms": -239.0045,
+            "queries_with_text": 102,
+            "saved_ms": {
+              "delta": -0.4232311,
+              "groups": 317,
+              "losses": 154,
+              "paired_95pct": [
+                -1.2763589,
+                0.4305118
+              ],
+              "ties": 0,
+              "wins": 169
+            },
+            "secondary_after": 1747,
+            "secondary_before": 10200,
+            "texts": 9361,
+            "with_text": {
+              "indexed_joint": {
+                "median_ms": 5.0863,
+                "p95_ms": 18.1629
+              },
+              "joint": {
+                "median_ms": 6.0627,
+                "p95_ms": 19.595
+              }
+            },
+            "with_text_median_saved_ms": 0.853,
+            "with_text_saved_ms": {
+              "delta": 0.7082974,
+              "groups": 101,
+              "losses": 32,
+              "paired_95pct": [
+                -0.8626078,
+                2.1971806
+              ],
+              "ties": 0,
+              "wins": 70
+            }
+          },
+          "recurring": {
+            "break_even_queries": 72,
+            "fallbacks": 0,
+            "largest_savings": [
+              {
+                "indexed_ms": 5.2335,
+                "plain_ms": 57.0218,
+                "query": "PLAIN-2261",
+                "texts": 100
+              },
+              {
+                "indexed_ms": 7.9888,
+                "plain_ms": 51.9881,
+                "query": "PLAIN-2250",
+                "texts": 100
+              },
+              {
+                "indexed_ms": 6.2408,
+                "plain_ms": 39.7465,
+                "query": "PLAIN-977",
+                "texts": 100
+              }
+            ],
+            "largest_slowdowns": [
+              {
+                "indexed_ms": 56.931,
+                "plain_ms": 7.0431,
+                "query": "PLAIN-934",
+                "texts": 100
+              },
+              {
+                "indexed_ms": 43.737,
+                "plain_ms": 5.8934,
+                "query": "PLAIN-2430",
+                "texts": 100
+              },
+              {
+                "indexed_ms": 43.2486,
+                "plain_ms": 15.5996,
+                "query": "PLAIN-2870",
+                "texts": 100
+              }
+            ],
+            "median_saved_ms": 0.9988,
+            "net_ms": 360.412,
+            "queries_with_text": 319,
+            "saved_ms": {
+              "delta": 1.4325475,
+              "groups": 317,
+              "losses": 109,
+              "paired_95pct": [
+                0.3714193,
+                2.4868071
+              ],
+              "ties": 0,
+              "wins": 214
+            },
+            "secondary_after": 7952,
+            "secondary_before": 31900,
+            "texts": 30986,
+            "with_text": {
+              "indexed_recurring": {
+                "median_ms": 4.9915,
+                "p95_ms": 19.1492
+              },
+              "recurring": {
+                "median_ms": 6.3583,
+                "p95_ms": 22.2258
+              }
+            },
+            "with_text_median_saved_ms": 1.0003,
+            "with_text_saved_ms": {
+              "delta": 1.4185734,
+              "groups": 314,
+              "losses": 107,
+              "paired_95pct": [
+                0.3575787,
+                2.4504348
+              ],
+              "ties": 0,
+              "wins": 212
+            }
+          }
+        },
+        "times": {
+          "direct": {
+            "median_ms": 3.0032,
+            "p95_ms": 16.6138
+          },
+          "indexed_joint": {
+            "median_ms": 4.9853,
+            "p95_ms": 18.7207
+          },
+          "indexed_recurring": {
+            "median_ms": 4.943,
+            "p95_ms": 18.7321
+          },
+          "joint": {
+            "median_ms": 5.4902,
+            "p95_ms": 16.8635
+          },
+          "recurring": {
+            "median_ms": 6.3513,
+            "p95_ms": 21.9045
+          },
+          "v2": {
+            "median_ms": 4.952,
+            "p95_ms": 19.9205
+          }
+        }
+      },
+      "members": 189544,
+      "questions": 323,
+      "readers": {
+        "joint": {
+          "break_even_queries": null,
+          "fallbacks": 0,
+          "largest_savings": [
+            {
+              "indexed_ms": 4.8265,
+              "plain_ms": 37.7386,
+              "query": "PLAIN-2460",
+              "texts": 0
+            },
+            {
+              "indexed_ms": 4.4745,
+              "plain_ms": 21.3792,
+              "query": "PLAIN-782",
+              "texts": 100
+            },
+            {
+              "indexed_ms": 3.7943,
+              "plain_ms": 17.28,
+              "query": "PLAIN-175",
+              "texts": 0
+            }
+          ],
+          "largest_slowdowns": [
+            {
+              "indexed_ms": 1182.3634,
+              "plain_ms": 3.1647,
+              "query": "PLAIN-3053",
+              "texts": 0
+            },
+            {
+              "indexed_ms": 22.8116,
+              "plain_ms": 6.8961,
+              "query": "PLAIN-892",
+              "texts": 100
+            },
+            {
+              "indexed_ms": 18.7277,
+              "plain_ms": 3.4529,
+              "query": "PLAIN-731",
+              "texts": 0
+            }
+          ],
+          "median_saved_ms": 0.2643,
+          "net_ms": -1191.8751,
+          "queries_with_text": 102,
+          "saved_ms": {
+            "delta": -3.5134035,
+            "groups": 317,
+            "losses": 123,
+            "paired_95pct": [
+              -11.1402633,
+              0.5264047
+            ],
+            "ties": 0,
+            "wins": 200
+          },
+          "secondary_after": 1747,
+          "secondary_before": 10200,
+          "texts": 9361,
+          "with_text": {
+            "indexed_joint": {
+              "median_ms": 3.7701,
+              "p95_ms": 15.5301
+            },
+            "joint": {
+              "median_ms": 4.9577,
+              "p95_ms": 10.2255
+            }
+          },
+          "with_text_median_saved_ms": 1.1834,
+          "with_text_saved_ms": {
+            "delta": 0.4523027,
+            "groups": 101,
+            "losses": 19,
+            "paired_95pct": [
+              -0.416052,
+              1.2668827
+            ],
+            "ties": 0,
+            "wins": 83
+          }
+        },
+        "recurring": {
+          "break_even_queries": 45,
+          "fallbacks": 0,
+          "largest_savings": [
+            {
+              "indexed_ms": 2.7078,
+              "plain_ms": 145.0762,
+              "query": "PLAIN-3063",
+              "texts": 100
+            },
+            {
+              "indexed_ms": 2.904,
+              "plain_ms": 24.1306,
+              "query": "PLAIN-3001",
+              "texts": 100
+            },
+            {
+              "indexed_ms": 3.6484,
+              "plain_ms": 21.561,
+              "query": "PLAIN-291",
+              "texts": 100
+            }
+          ],
+          "largest_slowdowns": [
+            {
+              "indexed_ms": 19.0598,
+              "plain_ms": 5.4148,
+              "query": "PLAIN-751",
+              "texts": 100
+            },
+            {
+              "indexed_ms": 17.5048,
+              "plain_ms": 6.2832,
+              "query": "PLAIN-499",
+              "texts": 100
+            },
+            {
+              "indexed_ms": 15.6558,
+              "plain_ms": 4.7009,
+              "query": "PLAIN-2490",
+              "texts": 100
+            }
+          ],
+          "median_saved_ms": 1.2825,
+          "net_ms": 361.5125,
+          "queries_with_text": 319,
+          "saved_ms": {
+            "delta": 1.2958458,
+            "groups": 317,
+            "losses": 68,
+            "paired_95pct": [
+              0.434588,
+              2.4223604
+            ],
+            "ties": 0,
+            "wins": 255
+          },
+          "secondary_after": 7952,
+          "secondary_before": 31900,
+          "texts": 30986,
+          "with_text": {
+            "indexed_recurring": {
+              "median_ms": 3.1673,
+              "p95_ms": 13.4145
+            },
+            "recurring": {
+              "median_ms": 4.5616,
+              "p95_ms": 15.1083
+            }
+          },
+          "with_text_median_saved_ms": 1.2854,
+          "with_text_saved_ms": {
+            "delta": 1.3135376,
+            "groups": 314,
+            "losses": 66,
+            "paired_95pct": [
+              0.4407815,
+              2.4728221
+            ],
+            "ties": 0,
+            "wins": 253
+          }
+        }
+      },
+      "times": {
+        "direct": {
+          "median_ms": 2.1941,
+          "p95_ms": 11.4749
+        },
+        "indexed_joint": {
+          "median_ms": 3.6109,
+          "p95_ms": 14.0888
+        },
+        "indexed_recurring": {
+          "median_ms": 3.1673,
+          "p95_ms": 13.2442
+        },
+        "joint": {
+          "median_ms": 3.9767,
+          "p95_ms": 11.4612
+        },
+        "recurring": {
+          "median_ms": 4.5455,
+          "p95_ms": 14.802
+        },
+        "v2": {
+          "median_ms": 3.3201,
+          "p95_ms": 13.1495
+        }
+      }
+    },
+    "scifact": {
+      "build_ms": {
+        "cues": 87.5126,
+        "reviews": 8.8443
+      },
+      "changed_texts": [
+        1059,
+        1183,
+        5056
+      ],
+      "deliveries": 1800,
+      "earlier": {
+        "direct": {
+          "median_ms": 2.068,
+          "p95_ms": 7.5557
+        },
+        "recurring": {
+          "median_ms": 4.6336,
+          "p95_ms": 9.3398
+        }
+      },
+      "earlier_members": 60000,
+      "extraction": {
+        "queries": 296,
+        "saved_ms": {
+          "delta": 1.8200951,
+          "groups": 247,
+          "losses": 0,
+          "paired_95pct": [
+            1.7580368,
+            1.8825023
+          ],
+          "ties": 0,
+          "wins": 296
+        },
+        "times": {
+          "fresh": {
+            "median_ms": 2.1886,
+            "p95_ms": 3.2208
+          },
+          "indexed": {
+            "median_ms": 0.3469,
+            "p95_ms": 0.5813
+          }
+        }
+      },
+      "initial": {
+        "build_ms": {
+          "cues": 86.6252,
+          "reviews": 10.5096
+        },
+        "changed_texts": [
+          1059,
+          1183,
+          5056
+        ],
+        "deliveries": 1800,
+        "earlier": {
+          "direct": {
+            "median_ms": 2.068,
+            "p95_ms": 7.5557
+          },
+          "recurring": {
+            "median_ms": 4.6336,
+            "p95_ms": 9.3398
+          }
+        },
+        "earlier_members": 60000,
+        "extraction": {
+          "queries": 296,
+          "saved_ms": {
+            "delta": 1.5256325,
+            "groups": 247,
+            "losses": 1,
+            "paired_95pct": [
+              1.4171948,
+              1.6455322
+            ],
+            "ties": 0,
+            "wins": 295
+          },
+          "times": {
+            "fresh": {
+              "median_ms": 2.4062,
+              "p95_ms": 4.346
+            },
+            "indexed": {
+              "median_ms": 1.0582,
+              "p95_ms": 1.7588
+            }
+          }
+        },
+        "members": 180000,
+        "questions": 300,
+        "readers": {
+          "joint": {
+            "break_even_queries": 29,
+            "fallbacks": 5,
+            "largest_savings": [
+              {
+                "indexed_ms": 6.2055,
+                "plain_ms": 555.1671,
+                "query": "411",
+                "texts": 100
+              },
+              {
+                "indexed_ms": 5.0643,
+                "plain_ms": 46.1541,
+                "query": "385",
+                "texts": 100
+              },
+              {
+                "indexed_ms": 4.444,
+                "plain_ms": 22.4069,
+                "query": "587",
+                "texts": 0
+              }
+            ],
+            "largest_slowdowns": [
+              {
+                "indexed_ms": 15.7089,
+                "plain_ms": 3.1276,
+                "query": "75",
+                "texts": 0
+              },
+              {
+                "indexed_ms": 16.8394,
+                "plain_ms": 6.0784,
+                "query": "1279",
+                "texts": 100
+              },
+              {
+                "indexed_ms": 16.5753,
+                "plain_ms": 6.4553,
+                "query": "982",
+                "texts": 100
+              }
+            ],
+            "median_saved_ms": 0.2825,
+            "net_ms": 825.3902,
+            "queries_with_text": 130,
+            "saved_ms": {
+              "delta": 3.0400515,
+              "groups": 250,
+              "losses": 111,
+              "paired_95pct": [
+                0.7303269,
+                7.0587449
+              ],
+              "ties": 0,
+              "wins": 189
+            },
+            "secondary_after": 2768,
+            "secondary_before": 13000,
+            "texts": 13000,
+            "with_text": {
+              "indexed_joint": {
+                "median_ms": 5.5775,
+                "p95_ms": 14.3397
+              },
+              "joint": {
+                "median_ms": 6.6432,
+                "p95_ms": 19.1688
+              }
+            },
+            "with_text_median_saved_ms": 0.8804,
+            "with_text_saved_ms": {
+              "delta": 6.0408535,
+              "groups": 104,
+              "losses": 37,
+              "paired_95pct": [
+                1.0039062,
+                15.3144062
+              ],
+              "ties": 0,
+              "wins": 93
+            }
+          },
+          "recurring": {
+            "break_even_queries": null,
+            "fallbacks": 13,
+            "largest_savings": [
+              {
+                "indexed_ms": 12.1188,
+                "plain_ms": 34.6334,
+                "query": "437",
+                "texts": 100
+              },
+              {
+                "indexed_ms": 4.4008,
+                "plain_ms": 22.0347,
+                "query": "921",
+                "texts": 100
+              },
+              {
+                "indexed_ms": 4.3873,
+                "plain_ms": 19.0413,
+                "query": "532",
+                "texts": 100
+              }
+            ],
+            "largest_slowdowns": [
+              {
+                "indexed_ms": 106.1115,
+                "plain_ms": 4.5337,
+                "query": "410",
+                "texts": 100
+              },
+              {
+                "indexed_ms": 60.5065,
+                "plain_ms": 5.1995,
+                "query": "384",
+                "texts": 100
+              },
+              {
+                "indexed_ms": 37.5116,
+                "plain_ms": 8.3537,
+                "query": "362",
+                "texts": 100
+              }
+            ],
+            "median_saved_ms": 0.7445,
+            "net_ms": -270.947,
+            "queries_with_text": 296,
+            "saved_ms": {
+              "delta": -0.6144059,
+              "groups": 250,
+              "losses": 92,
+              "paired_95pct": [
+                -1.6491539,
+                0.2550183
+              ],
+              "ties": 0,
+              "wins": 208
+            },
+            "secondary_after": 6368,
+            "secondary_before": 29600,
+            "texts": 29600,
+            "with_text": {
+              "indexed_recurring": {
+                "median_ms": 4.2542,
+                "p95_ms": 14.8878
+              },
+              "recurring": {
+                "median_ms": 5.0601,
+                "p95_ms": 12.9398
+              }
+            },
+            "with_text_median_saved_ms": 0.754,
+            "with_text_saved_ms": {
+              "delta": -0.6183367,
+              "groups": 247,
+              "losses": 89,
+              "paired_95pct": [
+                -1.6715536,
+                0.2609886
+              ],
+              "ties": 0,
+              "wins": 207
+            }
+          }
+        },
+        "times": {
+          "direct": {
+            "median_ms": 2.5871,
+            "p95_ms": 12.9648
+          },
+          "indexed_joint": {
+            "median_ms": 4.6845,
+            "p95_ms": 13.236
+          },
+          "indexed_recurring": {
+            "median_ms": 4.2143,
+            "p95_ms": 14.8203
+          },
+          "joint": {
+            "median_ms": 5.5725,
+            "p95_ms": 15.9573
+          },
+          "recurring": {
+            "median_ms": 5.0576,
+            "p95_ms": 12.8107
+          },
+          "v2": {
+            "median_ms": 3.6012,
+            "p95_ms": 8.3989
+          }
+        }
+      },
+      "members": 180000,
+      "questions": 300,
+      "readers": {
+        "joint": {
+          "break_even_queries": null,
+          "fallbacks": 5,
+          "largest_savings": [
+            {
+              "indexed_ms": 4.2784,
+              "plain_ms": 18.8509,
+              "query": "768",
+              "texts": 100
+            },
+            {
+              "indexed_ms": 3.9436,
+              "plain_ms": 15.7185,
+              "query": "879",
+              "texts": 100
+            },
+            {
+              "indexed_ms": 4.7942,
+              "plain_ms": 15.738,
+              "query": "957",
+              "texts": 100
+            }
+          ],
+          "largest_slowdowns": [
+            {
+              "indexed_ms": 349.4383,
+              "plain_ms": 6.1217,
+              "query": "784",
+              "texts": 100
+            },
+            {
+              "indexed_ms": 270.4013,
+              "plain_ms": 3.4031,
+              "query": "783",
+              "texts": 0
+            },
+            {
+              "indexed_ms": 24.9099,
+              "plain_ms": 7.82,
+              "query": "179",
+              "texts": 0
+            }
+          ],
+          "median_saved_ms": 0.3389,
+          "net_ms": -711.9955,
+          "queries_with_text": 130,
+          "saved_ms": {
+            "delta": -2.0816098,
+            "groups": 250,
+            "losses": 117,
+            "paired_95pct": [
+              -5.3293902,
+              0.1755037
+            ],
+            "ties": 0,
+            "wins": 183
+          },
+          "secondary_after": 2768,
+          "secondary_before": 13000,
+          "texts": 13000,
+          "with_text": {
+            "indexed_joint": {
+              "median_ms": 4.6858,
+              "p95_ms": 13.9795
+            },
+            "joint": {
+              "median_ms": 6.1927,
+              "p95_ms": 13.7125
+            }
+          },
+          "with_text_median_saved_ms": 1.1938,
+          "with_text_saved_ms": {
+            "delta": -1.5825919,
+            "groups": 104,
+            "losses": 27,
+            "paired_95pct": [
+              -7.5907499,
+              1.6679407
+            ],
+            "ties": 0,
+            "wins": 103
+          }
+        },
+        "recurring": {
+          "break_even_queries": 43,
+          "fallbacks": 13,
+          "largest_savings": [
+            {
+              "indexed_ms": 5.3717,
+              "plain_ms": 26.1953,
+              "query": "637",
+              "texts": 100
+            },
+            {
+              "indexed_ms": 3.2042,
+              "plain_ms": 19.8327,
+              "query": "163",
+              "texts": 100
+            },
+            {
+              "indexed_ms": 3.0354,
+              "plain_ms": 17.0511,
+              "query": "700",
+              "texts": 100
+            }
+          ],
+          "largest_slowdowns": [
+            {
+              "indexed_ms": 15.4467,
+              "plain_ms": 4.057,
+              "query": "1012",
+              "texts": 100
+            },
+            {
+              "indexed_ms": 14.3187,
+              "plain_ms": 4.3831,
+              "query": "575",
+              "texts": 100
+            },
+            {
+              "indexed_ms": 13.7176,
+              "plain_ms": 4.1029,
+              "query": "845",
+              "texts": 100
+            }
+          ],
+          "median_saved_ms": 1.2646,
+          "net_ms": 534.9703,
+          "queries_with_text": 296,
+          "saved_ms": {
+            "delta": 2.0749429,
+            "groups": 250,
+            "losses": 46,
+            "paired_95pct": [
+              1.6071066,
+              2.5321899
+            ],
+            "ties": 0,
+            "wins": 254
+          },
+          "secondary_after": 6368,
+          "secondary_before": 29600,
+          "texts": 29600,
+          "with_text": {
+            "indexed_recurring": {
+              "median_ms": 3.5521,
+              "p95_ms": 9.6172
+            },
+            "recurring": {
+              "median_ms": 4.8012,
+              "p95_ms": 14.2308
+            }
+          },
+          "with_text_median_saved_ms": 1.2711,
+          "with_text_saved_ms": {
+            "delta": 2.1039969,
+            "groups": 247,
+            "losses": 44,
+            "paired_95pct": [
+              1.6269919,
+              2.5645036
+            ],
+            "ties": 0,
+            "wins": 252
+          }
+        }
+      },
+      "times": {
+        "direct": {
+          "median_ms": 2.4169,
+          "p95_ms": 8.4046
+        },
+        "indexed_joint": {
+          "median_ms": 4.2968,
+          "p95_ms": 13.9795
+        },
+        "indexed_recurring": {
+          "median_ms": 3.55,
+          "p95_ms": 8.3723
+        },
+        "joint": {
+          "median_ms": 5.0533,
+          "p95_ms": 11.8368
+        },
+        "recurring": {
+          "median_ms": 4.787,
+          "p95_ms": 14.203
+        },
+        "v2": {
+          "median_ms": 3.5843,
+          "p95_ms": 13.5681
+        }
+      }
+    }
+  }
+}

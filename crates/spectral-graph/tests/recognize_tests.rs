@@ -122,3 +122,65 @@ fn recognition_survives_reopen() {
         "recognition index must persist across reopen"
     );
 }
+
+#[test]
+fn a_public_recurrence_can_only_credit_a_visible_prior() {
+    let dir = tempfile::tempdir().unwrap();
+    let ontology_path = dir.path().join("ontology.toml");
+    std::fs::write(&ontology_path, "version = 1\n").unwrap();
+    let b = Brain::open(BrainConfig {
+        data_dir: dir.path().to_path_buf(),
+        ontology_path,
+        recurrence_feedback: true,
+        ..Default::default()
+    })
+    .unwrap();
+    let text = "The staging deploy failed with exit code 137 because the pod was OOMKilled during migration";
+    let hidden = b.remember("hidden", text, Visibility::Private).unwrap();
+    let first = b.remember("first", text, Visibility::Public).unwrap();
+    assert!(first.recurrence.is_none());
+    let again = b.remember("again", text, Visibility::Public).unwrap();
+    assert_eq!(again.recurrence.unwrap().matched_memory_id, first.memory_id);
+    assert!(b
+        .get_memory(&first.memory_id)
+        .unwrap()
+        .unwrap()
+        .last_reinforced_at
+        .is_some());
+    assert!(b
+        .get_memory(&hidden.memory_id)
+        .unwrap()
+        .unwrap()
+        .last_reinforced_at
+        .is_none());
+}
+
+#[test]
+fn a_reversal_never_credits_the_original() {
+    let dir = tempfile::tempdir().unwrap();
+    let ontology_path = dir.path().join("ontology.toml");
+    std::fs::write(&ontology_path, "version = 1\n").unwrap();
+    let b = Brain::open(BrainConfig {
+        data_dir: dir.path().to_owned(),
+        ontology_path,
+        recurrence_feedback: true,
+        ..Default::default()
+    })
+    .unwrap();
+    let text = "We decided to approve the nightly ledger export to the backup volume after the finance review";
+    let first = b.remember("approval", text, Visibility::Public).unwrap();
+    let changed = b
+        .remember(
+            "reversal",
+            &text.replace("to approve", "not to approve"),
+            Visibility::Public,
+        )
+        .unwrap();
+    assert!(changed.recurrence.is_none());
+    assert!(b
+        .get_memory(&first.memory_id)
+        .unwrap()
+        .unwrap()
+        .last_reinforced_at
+        .is_none());
+}

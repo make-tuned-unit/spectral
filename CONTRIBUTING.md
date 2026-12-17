@@ -13,6 +13,14 @@ cargo test --workspace --lib --tests
 
 All three must pass. CI enforces the same checks.
 
+## Reviewing memory changes
+
+Start with [how Spectral remembers](docs/VISION.md). Describe what the agent
+actually observed and which record supports the new conclusion. Include an
+example where the result should change and one where the brain should abstain.
+For read-only comparisons, check the visible answer with and without a private
+record and confirm that evidence inspection never creates a use event.
+
 ## What we are looking for
 
 - Bug reports with reproduction steps

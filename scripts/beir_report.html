@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Spectral · BEIR retrieval audit</title>
+<style>
+*{box-sizing:border-box}
+:root{color-scheme:light;--ink:#132e34;--sub:#465e63;--rule:#cedbd8;--teal:#006756;--red:#9b3626}
+body{margin:0 auto;padding:32px clamp(16px,5vw,72px) 64px;max-width:1130px;color:var(--ink);background:#f8f9f5;font:16px/1.55 system-ui,sans-serif}
+header,nav,.bar{display:flex;gap:10px 18px;align-items:center;flex-wrap:wrap;justify-content:space-between}
+header{border-bottom:1px solid var(--ink);padding-bottom:14px;font:600 13px ui-monospace,monospace;letter-spacing:.08em}
+header span{color:var(--teal)}
+h1,h2{letter-spacing:-.04em;line-height:1.07}h1{font-size:clamp(32px,4.8vw,56px);margin:38px 0 12px}
+h2{font-size:28px;margin:36px 0 12px}
+p{color:var(--sub);max-width:78ch;margin:8px 0 18px}
+.panel{border:1px solid var(--rule);border-radius:12px;background:white;overflow:auto}
+table{width:100%;border-collapse:collapse;white-space:nowrap;text-align:right;font-variant-numeric:tabular-nums}
+th,td{padding:12px 15px;border-bottom:1px solid var(--rule)}
+thead th{font-size:13px;background:#eef2ed;color:var(--sub);font-weight:550}
+tbody tr:last-child>*{border:0}th:first-child,td:first-child{text-align:left}
+tr.mean{background:#f1f5f0}td.best{font-weight:750;color:var(--teal);background:#e0f4eb}
+select,input,button{font:inherit;font-size:14px;min-height:38px;background:white;color:var(--ink);border:1px solid #819692;border-radius:6px;padding:6px 10px;max-width:100%}
+button,select{cursor:pointer}button:disabled{opacity:.45;cursor:default}
+label{font-size:13px;display:grid;gap:4px;color:var(--sub)}
+nav{margin:0 0 20px;justify-content:flex-start;align-items:end}
+.bar{margin:10px 0;font-size:14px;color:var(--sub)}
+.pos{color:var(--teal)}.neg{color:var(--red)}
+#detail{font-size:14px}#detail td:first-child{font:13px ui-monospace,monospace}
+#summary{margin:18px 0 0}small,footer{color:var(--sub);font-size:13px}
+footer{margin-top:38px;border-top:1px solid var(--rule);padding-top:16px}
+a{color:var(--teal)}#summary caption{padding:0 0 12px;text-align:left;font-weight:650}
+@media(max-width:650px){body{padding-top:20px}th,td{padding:10px}nav label{flex:1 1 40%}}
+</style>
+<header><span>SPECTRAL &nbsp; / &nbsp; RETRIEVAL AUDIT</span>15 DEC 2026</header>
+<main>
+<h1>Finding the right document</h1>
+<p>Spectral Passage beat BM25 on all three BEIR tests. TF-IDF led on ArguAna and on the three-test average. These results cover 2,029 queries across three collections.</p>
+<noscript>Turn on JavaScript to inspect the results offline.</noscript>
+<div class="panel" id="summary"><table aria-label="Mean nDCG at rank 10">
+<thead><tr><th>nDCG@10 ↑</th><th>Queries</th><th>BM25</th><th>TF-IDF</th><th>Passage</th></tr></thead>
+<tbody id="scoreboard"></tbody></table></div>
+<p><small>Higher scores reward relevant documents near the top. The mean gives each collection equal weight. Shading marks the highest score in each row.</small></p>
+<h2>Inspect a comparison</h2>
+<nav>
+<label>Collection<select id="set"><option value="scifact">SciFact</option><option value="nfcorpus">NFCorpus</option><option value="arguana">ArguAna</option></select></label>
+<label>Compare Passage with<select id="method"><option value="bm25">BM25</option><option value="tfidf">TF-IDF</option></select></label>
+<label>Query result<select id="filter"><option value="-1">Losses first</option><option value="1">Wins first</option><option value="0">Ties</option><option value="all">All queries</option></select></label>
+<label>Query ID<input id="find" type="search" placeholder="Filter by ID"></label>
+</nav>
+<p id="effect" aria-live="polite"></p>
+<div class="panel">
+<table id="detail" aria-label="Query scores and positions of relevant documents">
+<thead><tr><th>Query ID</th><th>Relevant</th><th id="baseline">BM25</th><th>Passage</th><th>Change</th><th>First hit</th><th>Found in 100</th></tr></thead>
+<tbody id="cases"></tbody></table></div>
+<div class="bar"><span id="count" aria-live="polite"></span><span><button id="prev">Previous</button> <button id="next">Next</button></span></div>
+<small>The last two columns show baseline → Passage. A dash means no relevant result in the first 100. Each row uses the original BEIR query ID. Only IDs and scores are stored here.</small>
+<h2>How to read this test</h2>
+<p>Each method searched the full corpus. Spectral Passage combines words, word fragments, title matches and evidence in the strongest sentence. The other methods use the same stemmed words. Scores measure retrieval alone.</p>
+<p>Development used SciFact train and NFCorpus dev. ArguAna was unseen during tuning. Its five missing target documents count as misses for everyone. Intervals use 10,000 paired bootstrap draws grouped by identical sets of relevant documents. The intervals apply to each comparison separately.</p>
+</main>
+<footer>All 27 aggregate metrics were checked with NIST trec_eval. &nbsp; <a href="../BEIR.md">Method and reproduction</a> · <a href="../beir-results.json">Scores</a> · <a href="beir-ranks.zip">Rankings</a></footer>
+<script>
+"use strict";
+const [report,rows]=/*DATA*/;
+const el=id=>document.getElementById(id);
+const fixed=n=>n.toFixed(4);
+const signed=n=>(n>0?"+":"")+fixed(n);
+const tone=n=>n>0?"pos":n<0?"neg":"";
+function cell(tr,value,cls=""){
+  const td=tr.insertCell();td.textContent=value;td.className=cls;
+}
+function board(name,key){
+  const c=report.collections[key], tr=el("scoreboard").insertRow();
+  cell(tr,name);cell(tr,c?c.queries.toLocaleString("en-US"):"—");
+  if(!c) tr.className="mean";
+  const scores=["bm25","tfidf","passage"].map(m=>c?c.means[m]["ndcg@10"]:report["macro_ndcg@10"][m]);
+  scores.forEach(v=>cell(tr,fixed(v),v===Math.max(...scores)?"best":""));
+}
+board("SciFact","scifact");board("NFCorpus","nfcorpus");board("ArguAna","arguana");board("Mean",null);
+let start=0;
+const size=10;
+function draw(){
+  const name=el("set").value, method=el("method").value, label=method==="bm25"?"BM25":"TF-IDF";
+  const offset=method==="bm25"?2:3, d=report.collections[name]["passage_minus_baseline_ndcg@10"][method];
+  const interval=d["paired_95pct"].map(signed).join(" to ");
+  el("effect").textContent="Passage vs "+label+" · "+signed(d.delta)+" nDCG@10 (95% interval "+interval+"). Across all queries, "+d.wins+" wins, "+d.losses+" losses and "+d.ties+" ties.";
+  const diff=r=>r[4][0]-r[offset][0], pick=el("filter").value, q=el("find").value.toLowerCase().trim();
+  const filtered=rows[name].filter(r=>(pick==="all"||Math.sign(diff(r))===Number(pick))&&r[0].toLowerCase().includes(q));
+  if(pick!=="all")filtered.sort((a,b)=>Number(pick)*(diff(b)-diff(a)));
+  el("baseline").textContent=label;
+  const body=el("cases");body.replaceChildren();
+  for(const r of filtered.slice(start,start+size)){
+    const tr=body.insertRow(),a=r[offset],b=r[4];
+    cell(tr,r[0]);cell(tr,r[1]);cell(tr,fixed(a[0]));cell(tr,fixed(b[0]));cell(tr,signed(diff(r)),tone(diff(r)));
+    cell(tr,(a[1]||"—")+" → "+(b[1]||"—"));cell(tr,a[2]+" → "+b[2]);
+  }
+  el("count").textContent=filtered.length?(start+1)+"–"+Math.min(start+size,filtered.length)+" of "+filtered.length+" matching queries":"No matching queries";
+  el("prev").disabled=start===0;el("next").disabled=start+size>=filtered.length;
+}
+for(const id of ["set","method","filter","find"])el(id).oninput=()=>{start=0;draw()};
+el("next").onclick=()=>{start+=size;draw()};el("prev").onclick=()=>{start-=size;draw()};draw();
+</script>
+</html>

@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>Spectral · Review evidence</title>
+<style>
+*{box-sizing:border-box}
+:root{--ink:#142e31;--soft:#53696a;--rule:#c8d4d0;--green:#046b55;--rust:#9e3620}
+body{margin:0;background:#f6f6ef;color:var(--ink);font:16px/1.5 system-ui,sans-serif}
+main,header div{max-width:1050px;margin:auto;padding:0 24px}
+header{background:var(--ink);color:white;font-weight:650;letter-spacing:.03em}
+header div,.row{display:flex;gap:12px;align-items:center;justify-content:space-between;flex-wrap:wrap}
+header div{min-height:52px;padding-block:9px}
+header small{font-weight:400;color:#c6e7dd}
+h1,h2,p{margin:0}h1{font:normal clamp(30px,5vw,51px)/1.1 Georgia,serif;letter-spacing:-.025em;margin:30px 0 10px}
+h2{font-size:23px;letter-spacing:-.025em}
+p,small{color:var(--soft)}p{max-width:80ch}
+label{color:var(--soft);font-weight:620;font-size:13px}
+nav{display:grid;grid-template-columns:1fr 1fr 1.35fr 1fr;gap:14px;margin:24px 0 12px}
+select,input,button{font:inherit;font-size:15px;color:var(--ink);border:1px solid #94a9a3;border-radius:5px;background:white;min-height:42px;padding:8px 11px}
+select,input{display:block;width:100%;margin-top:5px}
+button{cursor:pointer;background:var(--ink);color:white;border:0;padding:8px 15px}
+button:disabled{background:#dce4df;color:var(--soft);cursor:default}
+:focus-visible{outline:3px solid #148acf;outline-offset:2px}
+section{margin:17px 0 24px;background:white;border:1px solid var(--rule);border-radius:9px;overflow:hidden}
+.summary{padding:20px 24px;border-bottom:1px solid var(--rule)}
+#metrics{display:flex;gap:24px;font-size:19px;font-weight:650;font-variant-numeric:tabular-nums}
+#metrics small{display:block;font-size:12px;font-weight:500}
+table{width:100%;border-collapse:collapse;font-size:15px;font-variant-numeric:tabular-nums;text-align:left}
+td,th{padding:10px 16px;border-bottom:1px solid #e3e9e7}
+tr:last-child td{border:0}
+th{font-size:12px;letter-spacing:.025em;font-weight:600;background:#e6efeb}
+th:nth-child(2),th:nth-child(3),th:nth-child(4),td:nth-child(2),td:nth-child(3),td:nth-child(4){text-align:center}
+td:first-child{font-family:ui-monospace,monospace;font-size:14px}
+td:last-child{font-size:14px;color:var(--soft)}
+td strong,.up{color:var(--green)}.down{color:var(--rust)}
+tbody tr.dropped{background:#fff2eb}
+.overflow{overflow-x:auto}
+footer{margin-bottom:42px}footer p{margin-bottom:12px;font-size:14px}
+@media(max-width:720px){main,header div{padding-inline:14px}nav{grid-template-columns:1fr 1fr;gap:10px}
+.summary{padding:16px}td,th{padding:8px 10px;white-space:nowrap}#metrics{font-size:16px;gap:16px}button{padding:7px 12px}}
+</style>
+</head>
+<body>
+<header><div>SPECTRAL <small>BEIR / Local replay &nbsp; · &nbsp; 15 December 2026</small></div></header>
+<main>
+<h1>What did the reviews change?</h1>
+<p>Compare the first ten sources from Passage with the first ten after applying earlier relevance judgments. The explorer starts with the largest losses.</p>
+<nav aria-label="Filter questions">
+<label>Collection<select id="set"><option value="scifact">SciFact</option><option value="nfcorpus">NFCorpus</option></select></label>
+<label>Change in nDCG@10<select id="outcome"><option value="-1">Losses</option><option value="1">Wins</option><option value="0">Ties</option><option value="all">All questions</option></select></label>
+<label>History<select id="history"><option value="all">Any history</option><option value="seen">Known relevant source</option><option value="new">Only new relevant sources</option><option value="low">Word overlap below 50%</option><option value="high">Word overlap at least 50%</option></select></label>
+<label>Question ID<input type="search" id="find" placeholder="Filter by ID"></label>
+</nav>
+<div class="row"><small aria-live="polite" id="count"></small><div class="row"><button id="prev">← Previous</button><button id="next">Next →</button></div></div>
+<section id="results">
+<div class="row summary">
+<div><h2 id="question"></h2><small id="context"></small></div>
+<div id="metrics"><div><small>Passage</small><span id="base"></span></div><div><small>With reviews</small><span id="score"></span></div><div><small>Change</small><span id="delta"></span></div></div>
+</div>
+<div class="overflow" tabindex="0" aria-label="Rank comparison"><table>
+<thead><tr><th>Source ID</th><th>Passage</th><th>Reviewed</th><th>Test grade</th><th>Training question ID · similarity</th></tr></thead>
+<tbody id="rows"></tbody>
+</table></div>
+<p class="summary" id="short" hidden></p>
+</section>
+<footer>
+<p><b>Read the ranks.</b> Smaller ranks are better. Peach rows fell out of the top ten. A dash in the grade column means no positive test judgment. Higher grades contribute more to nDCG@10. Similarity measures how closely a previous question matches this one.</p>
+<p><b>Check familiarity.</b> A known relevant source has a positive judgment in both training and this test question. Word overlap is the largest fraction of shared distinct words in the union of this question and any training question. Neither diagnostic enters the ranking.</p>
+<p>The saved traces cover 101 reviewed positions. Beyond that limit, review evidence is unavailable. Only public IDs and numeric results are included. The replay measures retrieval with training labels. It cannot establish whether a source solved a problem.</p>
+</footer>
+</main>
+<script type="application/json" id="records">__CASES__</script>
+<script>
+"use strict";
+const el=id=>document.getElementById(id);
+const data=JSON.parse(el("records").textContent);
+const delta=q=>q.score-q.base;
+let results=[],i=0;
+function filter(){
+  const term=el("find").value.trim().toLowerCase(), choice=el("outcome").value;
+  const history=el("history").value;
+  results=data[el("set").value].filter(q=>q.id.toLowerCase().includes(term)
+    &&(choice==="all"||Math.sign(delta(q))===Number(choice))
+    &&({all:true,seen:q.familiar,new:!q.familiar,low:q.overlap<.5,high:q.overlap>=.5})[history]);
+  results.sort((a,b)=>Math.abs(delta(b))-Math.abs(delta(a))||a.id.localeCompare(b.id));
+  i=0; render();
+}
+function render(){
+  const q=results[i];
+  el("prev").disabled=i===0;el("next").disabled=i+1>=results.length;
+  el("results").hidden=!q;
+  el("rows").replaceChildren();
+  el("count").textContent=q?(i+1)+" of "+results.length+" matching questions":"No matches. Try another filter.";
+  if(!q)return;
+  el("short").hidden=q.rows.length>=10;
+  el("short").textContent=q.rows.length
+    ?"Only "+q.rows.length+" sources matched this question directly."
+    :"No source matched directly. Both rankings are empty and this question counts as zero.";
+  el("question").textContent="Question "+q.id;
+  el("context").textContent=(q.familiar?"Known relevant source":"Only new relevant sources")+" · "+(100*q.overlap).toFixed(1)+"% word overlap";
+  for(const k of ["score","base"])el(k).textContent=q[k].toFixed(4);
+  el("delta").textContent=(delta(q)>0?"+":"")+delta(q).toFixed(4);
+  el("delta").className=delta(q)>0?"up":delta(q)<0?"down":"";
+  for(const [id,b,a,g,w] of q.rows){
+    const tr=el("rows").insertRow();
+    if(!a||a>10)tr.className="dropped";
+    tr.insertCell().textContent=id;
+    tr.insertCell().textContent=b;
+    const pos=tr.insertCell();pos.textContent=a||">101";
+    pos.className=!a||a>b?"down":a<b?"up":"";
+    const grade=tr.insertCell();
+    if(g)grade.appendChild(document.createElement("strong")).textContent=g;else grade.textContent="–";
+    tr.insertCell().textContent=w===null?"Outside trace":w.map(([qid,s])=>qid+" · "+s.toFixed(3)).join("   /   ")||"–";
+  }
+}
+for(const k of ["set","outcome","history","find"])el(k).oninput=filter;
+el("prev").onclick=()=>{if(i>0){i--;render()}};
+el("next").onclick=()=>{if(i+1<results.length){i++;render()}};
+filter();
+</script>
+</body>
+</html>

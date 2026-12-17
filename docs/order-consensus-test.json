@@ -1,0 +1,106 @@
+{
+  "abstentions": 0,
+  "auc": {
+    "bag": 0.554669,
+    "complete_5": 0.624599,
+    "familiarity": 0.487462,
+    "landmarks": 0.674686,
+    "literal": 0.667947,
+    "original_live": 0.612841,
+    "truncated_12": 0.674774
+  },
+  "candidates": 98356,
+  "components": 1616,
+  "corpus": "51fc5f45bf33e7991a0c09b38bb4ff1ee482afd170128ae5ae5d8c4ba1d250cf",
+  "eligible": 59461,
+  "extended": 2800,
+  "id_disagreements": 0,
+  "landmarks_minus": {
+    "bag": {
+      "delta": 0.120018,
+      "interval_95": [
+        0.103064,
+        0.136972
+      ]
+    },
+    "complete_5": {
+      "delta": 0.050088,
+      "interval_95": [
+        0.042982,
+        0.057193
+      ]
+    },
+    "familiarity": {
+      "delta": 0.187224,
+      "interval_95": [
+        0.174257,
+        0.20019
+      ]
+    },
+    "literal": {
+      "delta": 0.00674,
+      "interval_95": [
+        0.003394,
+        0.010085
+      ]
+    },
+    "original_live": {
+      "delta": 0.061846,
+      "interval_95": [
+        0.053967,
+        0.069724
+      ]
+    },
+    "truncated_12": {
+      "delta": -8.8e-05,
+      "interval_95": [
+        -0.000433,
+        0.000258
+      ]
+    }
+  },
+  "models": {
+    "bag": "a2e7c2e0366cf7f266f72d65abefc11146afdd640ca10a0b5ead512fea136fcd",
+    "landmarks": "535bf3a95730ce95960c2182b73344ffeb572381dc5b1d4790bace5c86aaa688",
+    "literal": "96ac8ff9a166e92bc346a52ed136efda63da572e6221dea6370c629edd59b5e7"
+  },
+  "omitted_boundary": 157,
+  "rows": 8000,
+  "split": "test",
+  "timings": {
+    "first": {
+      "consensus": {
+        "median_us": 440.04,
+        "p95_us": 774.04
+      },
+      "five": {
+        "median_us": 312.6,
+        "p95_us": 590.79
+      },
+      "median_paired_difference_us": 102.73
+    },
+    "reuse": {
+      "consensus": {
+        "median_us": 406.12,
+        "p95_us": 906.67
+      },
+      "five": {
+        "median_us": 303.29,
+        "p95_us": 717.29
+      },
+      "median_paired_difference_us": 71.04
+    },
+    "snapshot": {
+      "consensus": {
+        "median_us": 368.04,
+        "p95_us": 889.83
+      },
+      "five": {
+        "median_us": 324.27,
+        "p95_us": 824.29
+      },
+      "median_paired_difference_us": 36.21
+    }
+  },
+  "unique_probes": 4938
+}

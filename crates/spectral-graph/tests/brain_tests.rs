@@ -3140,6 +3140,8 @@ fn fingerprints_have_valid_time_delta_bucket() {
             RememberOpts {
                 created_at: Some(ts1),
                 visibility: Visibility::Private,
+                // Filed under a wing: a default brain links no others.
+                wing: Some("database".into()),
                 ..Default::default()
             },
         )
@@ -3154,6 +3156,8 @@ fn fingerprints_have_valid_time_delta_bucket() {
             RememberOpts {
                 created_at: Some(ts2),
                 visibility: Visibility::Private,
+                // Filed under a wing: a default brain links no others.
+                wing: Some("database".into()),
                 ..Default::default()
             },
         )

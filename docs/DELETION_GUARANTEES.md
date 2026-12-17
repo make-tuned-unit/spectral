@@ -138,9 +138,17 @@ side door we could construct:
   bytes survive in the main file; the byte-scan caught this too) across
   `memory.db`, `recognition.db` (whose pair/gram feature labels quote
   verbatim content fragments), and `graph.sqlite`.
+- **Erasure is complete only when `vacuum` returns `Ok`.** A connection that
+  is still reading can keep deleted text in the WAL. `vacuum` waits five
+  seconds for it, finishes the other databases, then returns
+  `Error::VacuumBlocked` naming the ones that may still hold the text. Let
+  the reader finish and call `vacuum` again. Before 16 December 2026 it
+  returned `Ok` in this case, so an earlier erasure that ran beside a
+  long-lived reader should be repeated.
 
-After `forget` + `vacuum`, a byte-scan of every database file and WAL finds
-no trace of the deleted content, and other memories are intact.
+After `forget` and a `vacuum` that returned `Ok`, a byte-scan of every
+database file and WAL finds no trace of the deleted content, and other
+memories are intact.
 
 **Not covered** (out of scope, stated so no one infers otherwise): filesystem
 and hardware-level remanence — old bytes in unallocated disk sectors after
@@ -172,7 +180,7 @@ layer belongs to full-disk encryption and device policy, not a library.
 ## Reproduce
 
 ```sh
-# The proof suite (D1–D5, 9 tests):
+# The proof suite (D1–D5, 12 tests):
 cargo test -p spectral-graph --test deletion_guarantees
 
 # The claims gate (this document ↔ inventory ↔ test source):

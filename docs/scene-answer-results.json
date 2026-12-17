@@ -1,0 +1,458 @@
+{
+  "bm25_to_bm25_local_idf": {
+    "by_retrieval": {
+      "hit_to_hit": {
+        "after": 175,
+        "before": 174,
+        "n": 540
+      },
+      "hit_to_miss": {
+        "after": 0,
+        "before": 8,
+        "n": 27
+      },
+      "miss_to_hit": {
+        "after": 28,
+        "before": 0,
+        "n": 103
+      },
+      "miss_to_miss": {
+        "after": 0,
+        "before": 0,
+        "n": 531
+      }
+    },
+    "exact_delta_by_episode": {
+      "s01_e21": 4,
+      "s01_e22": 4,
+      "s02_e21": 0,
+      "s02_e22": -1,
+      "s03_e21": 0,
+      "s03_e22": 6,
+      "s04_e21": 5,
+      "s04_e22": 3
+    },
+    "exact_match": {
+      "difference_pp": 1.74854,
+      "episode_bootstrap_95_pp": [
+        0.65604,
+        2.73973
+      ]
+    },
+    "f1": {
+      "difference_pp": 2.98767,
+      "episode_bootstrap_95_pp": [
+        1.35806,
+        4.29636
+      ]
+    },
+    "losses": 8,
+    "shared_requests": 917,
+    "ties": 1164,
+    "wins": 29
+  },
+  "corpus_sha256": "a98f24d4b04ac9f8d9468088febf304bd90eada134537277c1a425e31c0372bc",
+  "digest": "e680c6c9f9033490cb68df7c1145f733a3a1b377b387af0937251a70d3c71a14",
+  "draws": 10000,
+  "episodes": 8,
+  "grades_sha256": "a752f0059f35624b9303ba0984a4a0d8efbf1664c324a3cb0fca0688bd61c484",
+  "metrics": {
+    "balanced": {
+      "exact": 169,
+      "exact_match": 14.07160699,
+      "f1": 22.54324498,
+      "hit": 519,
+      "mean_tokens": 132.83,
+      "questions": 1201,
+      "responses": {
+        "abstained": 191,
+        "empty": 5,
+        "speaker": 44,
+        "statement": 834,
+        "unfinished": 12,
+        "unmatched": 115
+      },
+      "same_source_exact": 167
+    },
+    "bm25": {
+      "exact": 182,
+      "exact_match": 15.1540383,
+      "f1": 24.4179692,
+      "hit": 567,
+      "mean_tokens": 131.18,
+      "questions": 1201,
+      "responses": {
+        "abstained": 161,
+        "empty": 5,
+        "speaker": 50,
+        "statement": 851,
+        "unfinished": 9,
+        "unmatched": 125
+      },
+      "same_source_exact": 180
+    },
+    "bm25_local_idf": {
+      "exact": 203,
+      "exact_match": 16.90258118,
+      "f1": 27.40564196,
+      "hit": 643,
+      "mean_tokens": 133.65,
+      "questions": 1201,
+      "responses": {
+        "abstained": 167,
+        "empty": 5,
+        "speaker": 48,
+        "statement": 846,
+        "unfinished": 12,
+        "unmatched": 123
+      },
+      "same_source_exact": 200
+    },
+    "bm25_replies": {
+      "exact": 193,
+      "exact_match": 16.06994172,
+      "f1": 25.89689827,
+      "hit": 599,
+      "mean_tokens": 133.51,
+      "questions": 1201,
+      "responses": {
+        "abstained": 210,
+        "empty": 5,
+        "speaker": 46,
+        "statement": 807,
+        "unfinished": 12,
+        "unmatched": 121
+      },
+      "same_source_exact": 190
+    },
+    "bm25_window": {
+      "exact": 182,
+      "exact_match": 15.1540383,
+      "f1": 24.4179692,
+      "hit": 567,
+      "mean_tokens": 131.18,
+      "questions": 1201,
+      "responses": {
+        "abstained": 161,
+        "empty": 5,
+        "speaker": 50,
+        "statement": 851,
+        "unfinished": 9,
+        "unmatched": 125
+      },
+      "same_source_exact": 180
+    },
+    "combined": {
+      "exact": 196,
+      "exact_match": 16.31973356,
+      "f1": 26.1558064,
+      "hit": 601,
+      "mean_tokens": 134.18,
+      "questions": 1201,
+      "responses": {
+        "abstained": 213,
+        "empty": 5,
+        "speaker": 44,
+        "statement": 809,
+        "unfinished": 13,
+        "unmatched": 117
+      },
+      "same_source_exact": 192
+    },
+    "content": {
+      "exact": 191,
+      "exact_match": 15.90341382,
+      "f1": 25.92220005,
+      "hit": 608,
+      "mean_tokens": 133.66,
+      "questions": 1201,
+      "responses": {
+        "abstained": 186,
+        "empty": 5,
+        "speaker": 48,
+        "statement": 823,
+        "unfinished": 12,
+        "unmatched": 127
+      },
+      "same_source_exact": 187
+    },
+    "dialogue": {
+      "exact": 169,
+      "exact_match": 14.07160699,
+      "f1": 22.54324498,
+      "hit": 519,
+      "mean_tokens": 132.83,
+      "questions": 1201,
+      "responses": {
+        "abstained": 191,
+        "empty": 5,
+        "speaker": 44,
+        "statement": 834,
+        "unfinished": 12,
+        "unmatched": 115
+      },
+      "same_source_exact": 167
+    },
+    "local_idf": {
+      "exact": 201,
+      "exact_match": 16.73605329,
+      "f1": 27.46969082,
+      "hit": 647,
+      "mean_tokens": 134.36,
+      "questions": 1201,
+      "responses": {
+        "abstained": 170,
+        "empty": 5,
+        "speaker": 46,
+        "statement": 845,
+        "unfinished": 13,
+        "unmatched": 122
+      },
+      "same_source_exact": 197
+    },
+    "speaker": {
+      "exact": 166,
+      "exact_match": 13.82181515,
+      "f1": 22.29092388,
+      "hit": 521,
+      "mean_tokens": 133.71,
+      "questions": 1201,
+      "responses": {
+        "abstained": 223,
+        "empty": 5,
+        "speaker": 40,
+        "statement": 808,
+        "unfinished": 13,
+        "unmatched": 112
+      },
+      "same_source_exact": 164
+    }
+  },
+  "predictions_sha256": {
+    "balanced": "d0abff1033474eba712744753653e4f9a5c0d9ec7c71706ed1c99c1cb748b30d",
+    "bm25": "5be359caefae5f1a3516c76ed62b768a0cd5dd8619d219582d882dab6db1eb8f",
+    "bm25_local_idf": "b165a2f7759109d4fa31f603d544082fcae5e6ddfd9a93f0f161c47bd447c012",
+    "bm25_replies": "45650175d2b99338072c93a686661dfd6c14282111ed942382a9d0360aadd030",
+    "bm25_window": "5be359caefae5f1a3516c76ed62b768a0cd5dd8619d219582d882dab6db1eb8f",
+    "combined": "7c55f3547ce12aa1c8cbdb200981e70ee99227660db3186aaf5983516181f9c4",
+    "content": "5f1c5408fa936203e40482192705d7a83c326d819560e14174a97187325e501d",
+    "dialogue": "d0abff1033474eba712744753653e4f9a5c0d9ec7c71706ed1c99c1cb748b30d",
+    "local_idf": "f8b6cdfad5799807473ce45be93157bc4fa68537b9f0940eacd22c9e03da5a4b",
+    "speaker": "594bbddd241640dc0eceb85eaaf83d0bd0fe0b1dd3fb5d414ed435f52cf99706"
+  },
+  "questions": 1201,
+  "receipts_sha256": "d763340bbd745ac17e335231567dd0440376f39f8c6b45c6d0fcbed10357088c",
+  "requests": 1977,
+  "seed": 213,
+  "to_local_idf": {
+    "bm25": {
+      "by_retrieval": {
+        "hit_to_hit": {
+          "after": 170,
+          "before": 171,
+          "n": 532
+        },
+        "hit_to_miss": {
+          "after": 0,
+          "before": 11,
+          "n": 35
+        },
+        "miss_to_hit": {
+          "after": 31,
+          "before": 0,
+          "n": 115
+        },
+        "miss_to_miss": {
+          "after": 0,
+          "before": 0,
+          "n": 519
+        }
+      },
+      "exact_delta_by_episode": {
+        "s01_e21": 4,
+        "s01_e22": 3,
+        "s02_e21": -1,
+        "s02_e22": -1,
+        "s03_e21": -1,
+        "s03_e22": 8,
+        "s04_e21": 5,
+        "s04_e22": 2
+      },
+      "exact_match": {
+        "difference_pp": 1.58201,
+        "episode_bootstrap_95_pp": [
+          0.26478,
+          2.9661
+        ]
+      },
+      "f1": {
+        "difference_pp": 3.05172,
+        "episode_bootstrap_95_pp": [
+          1.14642,
+          4.79806
+        ]
+      },
+      "losses": 13,
+      "shared_requests": 877,
+      "ties": 1156,
+      "wins": 32
+    },
+    "bm25_local_idf": {
+      "by_retrieval": {
+        "hit_to_hit": {
+          "after": 196,
+          "before": 197,
+          "n": 623
+        },
+        "hit_to_miss": {
+          "after": 0,
+          "before": 6,
+          "n": 20
+        },
+        "miss_to_hit": {
+          "after": 5,
+          "before": 0,
+          "n": 24
+        },
+        "miss_to_miss": {
+          "after": 0,
+          "before": 0,
+          "n": 534
+        }
+      },
+      "exact_delta_by_episode": {
+        "s01_e21": 0,
+        "s01_e22": -1,
+        "s02_e21": -1,
+        "s02_e22": 0,
+        "s03_e21": -1,
+        "s03_e22": 2,
+        "s04_e21": 0,
+        "s04_e22": -1
+      },
+      "exact_match": {
+        "difference_pp": -0.16653,
+        "episode_bootstrap_95_pp": [
+          -0.5618,
+          0.34632
+        ]
+      },
+      "f1": {
+        "difference_pp": 0.06405,
+        "episode_bootstrap_95_pp": [
+          -0.55431,
+          0.81427
+        ]
+      },
+      "losses": 8,
+      "shared_requests": 1109,
+      "ties": 1187,
+      "wins": 6
+    },
+    "combined": {
+      "by_retrieval": {
+        "hit_to_hit": {
+          "after": 183,
+          "before": 181,
+          "n": 566
+        },
+        "hit_to_miss": {
+          "after": 0,
+          "before": 15,
+          "n": 35
+        },
+        "miss_to_hit": {
+          "after": 18,
+          "before": 0,
+          "n": 81
+        },
+        "miss_to_miss": {
+          "after": 0,
+          "before": 0,
+          "n": 519
+        }
+      },
+      "exact_delta_by_episode": {
+        "s01_e21": -4,
+        "s01_e22": 1,
+        "s02_e21": -1,
+        "s02_e22": 0,
+        "s03_e21": -1,
+        "s03_e22": 3,
+        "s04_e21": 5,
+        "s04_e22": 2
+      },
+      "exact_match": {
+        "difference_pp": 0.41632,
+        "episode_bootstrap_95_pp": [
+          -0.84191,
+          1.44049
+        ]
+      },
+      "f1": {
+        "difference_pp": 1.31388,
+        "episode_bootstrap_95_pp": [
+          -0.2069,
+          2.67458
+        ]
+      },
+      "losses": 15,
+      "shared_requests": 971,
+      "ties": 1166,
+      "wins": 20
+    },
+    "content": {
+      "by_retrieval": {
+        "hit_to_hit": {
+          "after": 189,
+          "before": 189,
+          "n": 593
+        },
+        "hit_to_miss": {
+          "after": 0,
+          "before": 2,
+          "n": 15
+        },
+        "miss_to_hit": {
+          "after": 12,
+          "before": 0,
+          "n": 54
+        },
+        "miss_to_miss": {
+          "after": 0,
+          "before": 0,
+          "n": 539
+        }
+      },
+      "exact_delta_by_episode": {
+        "s01_e21": 2,
+        "s01_e22": 0,
+        "s02_e21": 0,
+        "s02_e22": 0,
+        "s03_e21": 2,
+        "s03_e22": 1,
+        "s04_e21": 2,
+        "s04_e22": 3
+      },
+      "exact_match": {
+        "difference_pp": 0.83264,
+        "episode_bootstrap_95_pp": [
+          0.38095,
+          1.27877
+        ]
+      },
+      "f1": {
+        "difference_pp": 1.54749,
+        "episode_bootstrap_95_pp": [
+          0.9001,
+          2.17041
+        ]
+      },
+      "losses": 2,
+      "shared_requests": 1054,
+      "ties": 1187,
+      "wins": 12
+    }
+  },
+  "version": "0.40.18"
+}

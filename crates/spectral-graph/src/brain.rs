@@ -4,6 +4,12 @@
 //! graph, remembering free-text observations via TACT ingestion, and
 //! recalling relevant context from both stores.
 
+mod encounter;
+pub use encounter::{
+    Connection, ConnectionSupport, ConversationCues, DialogueTurn, Encounter, EncounterHistory,
+    EncounterMemory, MatchBasis, SequenceCompletion, SequenceMatch, Situation, UsedTogether,
+};
+
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -208,11 +214,13 @@ pub struct BrainConfig {
     /// Formerly the `SPECTRAL_MAX_FINGERPRINT_PEERS` env var (`0` meant
     /// unbounded); env overrides now live only in the bench harness.
     pub max_fingerprint_peers: Option<usize>,
-    /// Generate constellation fingerprints at ingest. Default `true`
-    /// (behaviour-preserving). See
-    /// [`spectral_ingest::ingest::IngestConfig::fingerprints`] — measured
-    /// 7x faster ingest and 14.7x smaller storage when off, against a tier-1
-    /// reader reachable on 3.2% of benchmark questions.
+    /// Generate constellation fingerprints at ingest. `Some(true)` links
+    /// every memory, `Some(false)` none. `None`, the default, links only
+    /// memories that the caller or a wing rule filed under a wing, because
+    /// tier 1 cannot reach the rest unless a caller focuses on `general`,
+    /// where they measured worse than no links. A brain without wing rules
+    /// therefore stores none. See
+    /// [`spectral_ingest::ingest::IngestConfig::fingerprint_unfiled`].
     pub fingerprints: Option<bool>,
 }
 
@@ -397,7 +405,7 @@ pub struct DerivationHealthReport {
     /// `Recognized { memory_id }` for a memory that is gone, and features
     /// derived from deleted content remain matchable.
     pub orphaned_recognition_entries: usize,
-    /// Scanned memories absent from the recognition index.
+    /// Scanned memories missing a current, versioned enrollment.
     ///
     /// A memory that was never enrolled is **invisible to recognition** — it
     /// cannot be recognised, and `recognize()` will report Novel for content
@@ -1021,6 +1029,9 @@ pub struct Brain {
     identity: BrainIdentity,
     device_id: DeviceId,
     ontology: Ontology,
+    /// The ontology's names, lowercased once. The ontology never changes
+    /// after open.
+    aliases: crate::canonicalize::AliasIndex,
     /// Entities created at runtime via AutoCreate policy. Checked alongside the ontology.
     runtime_entities: Mutex<Vec<crate::ontology::OntologyEntity>>,
     ontology_write: Mutex<()>,
@@ -1043,6 +1054,10 @@ pub struct Brain {
     redaction_policy: Box<dyn crate::activity::RedactionPolicy>,
     /// Recognition engine (sidecar `recognition.db`). Memories are enrolled
     /// at write time; `recognize()` answers "have I encountered this?".
+    recognition_scope: Mutex<Option<encounter::CachedScope>>,
+    /// Conversation indexes for plain turns, at most one per audience.
+    /// Dropped by `forget` and `vacuum`, so forgotten words stay nowhere.
+    kept_conversations: Mutex<Vec<spectral_ingest::document::ConversationIndex>>,
     recognition: Mutex<
         spectral_recognition::RecognitionEngine<spectral_recognition::SqliteRecognitionStore>,
     >,
@@ -1248,6 +1263,7 @@ impl Brain {
             hall_rules: compile_rules(&hall_rules, "hall")?,
             max_fingerprint_peers: config.max_fingerprint_peers,
             fingerprints: config.fingerprints.unwrap_or(true),
+            fingerprint_unfiled: config.fingerprints == Some(true),
             ..spectral_ingest::ingest::IngestConfig::default()
         };
 
@@ -1322,6 +1338,7 @@ impl Brain {
         Ok(Self {
             identity,
             device_id,
+            aliases: crate::canonicalize::AliasIndex::new(&ontology),
             ontology,
             runtime_entities: Mutex::new(Vec::new()),
             ontology_write: Mutex::new(()),
@@ -1342,6 +1359,8 @@ impl Brain {
                 .redaction_policy
                 .unwrap_or_else(|| Box::new(crate::activity::DefaultRedactionPolicy::default())),
             recognition,
+            recognition_scope: Mutex::new(None),
+            kept_conversations: Mutex::new(Vec::new()),
             read_only: config.read_only,
             recognition_degraded,
             // Off by default; opt in per-brain via `set_async_writeback`.
@@ -1367,7 +1386,6 @@ impl Brain {
         })
     }
 
-    /// Whether this brain was opened read-only.
     /// True when this handle's recognition index is not the brain's real one.
     ///
     /// A read-only open of a brain with no `recognition.db` substitutes an
@@ -1404,18 +1422,20 @@ impl Brain {
         }
     }
 
-    /// Recognition: "have I encountered this before — and what happened
-    /// last time?" Deterministic, no LLM, sub-millisecond; the result
-    /// carries the exact matched features behind the verdict.
-    ///
-    /// Distinct from recall: recall retrieves what's relevant to a query;
-    /// recognize judges whether a stimulus is a re-encounter and of what.
+    /// Fingerprint recognition over the full local index, including private
+    /// data. For a shared context use [`Self::recognize_scoped`].
     pub fn recognize(
         &self,
         stimulus: &str,
     ) -> Result<spectral_recognition::RecognitionResult, Error> {
-        let mut result = self.recognize_unguarded(stimulus)?;
-        self.drop_dangling_traces(&mut result);
+        let engine = self
+            .recognition
+            .lock()
+            .map_err(|e| Error::Schema(e.to_string()))?;
+        let mut result = engine
+            .recognize(stimulus)
+            .map_err(|e| Error::Schema(format!("recognize: {e}")))?;
+        self.drop_dangling_traces(&engine, &mut result, stimulus);
         Ok(result)
     }
 
@@ -1453,12 +1473,9 @@ impl Brain {
             .recognition
             .lock()
             .map_err(|e| Error::Schema(format!("recognition lock poisoned: {e}")))?;
-        // `is_enrolled` comes from the RecognitionStore trait, which must be
-        // in scope for the concrete sqlite store to answer.
-        use spectral_recognition::RecognitionStore as _;
         engine
             .store()
-            .is_enrolled(memory_id)
+            .has_residue(memory_id)
             .map_err(|e| Error::Schema(format!("recognition_residue: {e}")))
     }
 
@@ -1477,37 +1494,55 @@ impl Brain {
     /// `Recognized` degrades to `Familiar`, which is exactly what the evidence
     /// still supports.
     ///
-    /// Bounded cost: at most `max_traces` (default 5) primary-key lookups,
-    /// against a measured 12.9 ms median for the recognition query itself.
-    /// The orphan is reported once per occurrence so the leak is detectable
-    /// rather than silent — `repair_derivations` prunes it permanently.
-    fn drop_dangling_traces(&self, result: &mut spectral_recognition::RecognitionResult) {
-        if result.traces.is_empty() {
+    /// Evidence and traces are truncated independently. Validate the union:
+    /// a high-weight feature can come from outside the top traces.
+    fn drop_dangling_traces(
+        &self,
+        engine: &encounter::Engine,
+        result: &mut spectral_recognition::RecognitionResult,
+        stimulus: &str,
+    ) {
+        let mut ids: HashSet<&str> = result
+            .traces
+            .iter()
+            .map(|t| t.memory_id.as_str())
+            .chain(result.evidence.iter().map(|e| e.memory_id.as_str()))
+            .collect();
+        if let spectral_recognition::Verdict::Recognized { memory_id } = &result.verdict {
+            ids.insert(memory_id);
+        }
+        if ids.is_empty() {
             return;
         }
-        let mut dangling: Vec<String> = Vec::new();
-        result.traces.retain(|t| {
-            let live = matches!(self.get_memory(&t.memory_id), Ok(Some(_)));
+        let mut invalid = HashSet::new();
+        let mut winner = None;
+        for id in ids {
+            let live = self.get_memory(id).ok().flatten().is_some_and(|memory| {
+                let current = engine.store().matches_version(id, memory.content_hash.as_deref()).unwrap_or(false);
+                if current && matches!(&result.verdict, spectral_recognition::Verdict::Recognized { memory_id } if memory_id == id) {
+                    winner = Some(memory.content);
+                }
+                current
+            });
             if !live {
-                dangling.push(t.memory_id.clone());
+                invalid.insert(id.to_owned());
             }
-            live
-        });
-        if dangling.is_empty() {
+        }
+        if let Some(prior) = winner {
+            result.check_winner(stimulus, &prior);
+        }
+        if invalid.is_empty() {
             return;
         }
         tracing::warn!(
-            orphans = ?dangling,
-            "recognition index holds enrolments for deleted memories;              run repair_derivations to prune them"
+            count = invalid.len(),
+            "stale recognition traces; run repair_derivations"
         );
-        result
-            .evidence
-            .retain(|e| !dangling.iter().any(|d| d == &e.memory_id));
-        if let spectral_recognition::Verdict::Recognized { memory_id } = &result.verdict {
-            if dangling.iter().any(|d| d == memory_id) {
-                // The evidence was real; only the identity is unavailable.
-                result.verdict = spectral_recognition::Verdict::Familiar;
-            }
+        result.traces.retain(|t| !invalid.contains(&t.memory_id));
+        result.evidence.retain(|e| !invalid.contains(&e.memory_id));
+        if matches!(&result.verdict, spectral_recognition::Verdict::Recognized { memory_id } if invalid.contains(memory_id))
+        {
+            result.verdict = spectral_recognition::Verdict::Familiar;
         }
     }
 
@@ -1750,7 +1785,7 @@ impl Brain {
         predicate: &str,
         visibility: Visibility,
     ) -> Result<MatchedMention, Error> {
-        let canonicalizer = Canonicalizer::new(&self.ontology);
+        let canonicalizer = Canonicalizer::prepared(&self.ontology, &self.aliases);
 
         // Try ontology match first
         if let Some(m) = canonicalizer.resolve_one(mention) {
@@ -1797,7 +1832,7 @@ impl Brain {
         entity_type: &str,
         visibility: Visibility,
     ) -> Result<MatchedMention, Error> {
-        let canonicalizer = Canonicalizer::new(&self.ontology);
+        let canonicalizer = Canonicalizer::prepared(&self.ontology, &self.aliases);
 
         if let Some(m) = canonicalizer.resolve_one(mention) {
             return Ok(m);
@@ -2126,13 +2161,12 @@ impl Brain {
             wing: opts.wing,
             hall: opts.hall,
         };
-        let result = crate::ingest_profile::time("ingest_call", || {
-            self.rt.block_on(spectral_ingest::ingest::ingest_with(
+        let prepared = crate::ingest_profile::time("ingest_prepare", || {
+            self.rt.block_on(spectral_ingest::ingest::prepare_ingest(
                 &memory_id,
                 key,
                 content,
                 "core",
-                Utc::now().timestamp() as f64,
                 &vis_str,
                 &self.ingest_config,
                 self.memory_store.as_ref(),
@@ -2140,68 +2174,42 @@ impl Brain {
             ))
         })
         .map_err(|e| Error::Schema(e.to_string()))?;
-
-        if let Some(session_id) = session_id.as_deref().filter(|id| !id.is_empty()) {
-            crate::ingest_profile::time("session_assoc", || {
-                self.rt.block_on(
-                    self.memory_store
-                        .associate_memory_session(&result.memory.id, session_id),
-                )
-            })
-            .map_err(|e| Error::Schema(format!("persist memory session: {e}")))?;
-        }
-
-        // Compute and store declarative density
         let density = crate::ingest_profile::time("density_compute", || {
             crate::ranking::declarative_density(content)
         });
-        if let Err(error) = crate::ingest_profile::time("density_write", || {
-            self.rt.block_on(
-                self.memory_store
-                    .set_declarative_density(&result.memory.id, density),
-            )
-        }) {
-            derivation_warnings.push(format!("declarative density: {error}"));
-        }
 
-        // Sign the contribution (best-effort — a signing failure degrades
-        // provenance but must not block the write). Signs over the STORED
-        // content hash, creation time, and visibility, so verification later
-        // recomputes the exact payload. Read the row back to get the values
-        // the store actually persisted (created_at default, cleaned content).
-        if let Ok(Some(stored)) = crate::ingest_profile::time("readback", || {
-            self.rt
-                .block_on(
-                    self.memory_store
-                        .fetch_by_ids(std::slice::from_ref(&result.memory.id)),
-                )
-                .map(|v| v.into_iter().next())
-        }) {
-            if let (Some(content_hash), Some(created_at)) =
-                (stored.content_hash.as_deref(), stored.created_at.as_deref())
-            {
-                let sig = crate::ingest_profile::time("sign", || {
-                    self.identity.sign_memory(
-                        &stored.key,
-                        content_hash,
-                        created_at,
-                        &stored.visibility,
-                    )
-                });
-                let sbid = *self.identity.brain_id().as_bytes();
-                if let Err(error) = crate::ingest_profile::time("sig_write", || {
-                    self.rt.block_on(self.memory_store.set_signature(
-                        &result.memory.id,
-                        &sbid,
-                        &sig.to_bytes(),
-                    ))
-                }) {
-                    derivation_warnings.push(format!("signed provenance: {error}"));
-                }
-            }
-        } else {
-            derivation_warnings.push("signed provenance: stored memory could not be read".into());
-        }
+        // One transaction: the memory, its links, its episode and session,
+        // its declarative density and its signature. The signature covers the
+        // STORED content hash, creation time and visibility, so verification
+        // later recomputes the exact payload.
+        let extras = spectral_ingest::sqlite_store::SaveExtras {
+            episode: &prepared.episode,
+            declarative_density: density,
+            session_id: session_id.as_deref(),
+        };
+        let write_outcome = crate::ingest_profile::time("ingest_write", || {
+            self.sqlite.write_remembered(
+                &prepared.memory,
+                &prepared.fingerprints,
+                extras,
+                |stored| {
+                    let signature = self.identity.sign_memory(
+                        stored.key,
+                        stored.content_hash,
+                        stored.created_at,
+                        stored.visibility,
+                    );
+                    let brain = *self.identity.brain_id().as_bytes();
+                    (brain, signature.to_bytes().to_vec())
+                },
+            )
+        })
+        .map_err(|e| Error::Schema(e.to_string()))?;
+        let result = spectral_ingest::ingest::IngestResult {
+            memory: prepared.memory,
+            fingerprints: prepared.fingerprints,
+            write_outcome,
+        };
 
         // Ambient recurrence feedback: BEFORE enrolling the new memory, check
         // whether its content re-encounters an EXISTING memory (recognition
@@ -2217,59 +2225,15 @@ impl Brain {
                 spectral_ingest::WriteOutcome::Inserted
             )
         {
-            let rec = self
-                .recognition
-                .lock()
-                .ok()
-                .and_then(|engine| engine.recognize(content).ok());
-            if let Some(rec) = rec {
-                // Ambient learning must require an identity-bearing verdict,
-                // not merely topical familiarity. Otherwise a same-domain,
-                // different event can reinforce the wrong prior and gradually
-                // pollute recall ranking.
-                if matches!(
-                    rec.verdict,
-                    spectral_recognition::Verdict::Recognized { .. }
-                ) && rec.familiarity >= RECURRENCE_MIN_FAMILIARITY
-                {
-                    if let Some(top) = rec.traces.first() {
-                        if top.memory_id != result.memory.id {
-                            if let Ok(Some(prior)) = self.get_memory(&top.memory_id) {
-                                let _ = self.reinforce_by_id(&prior.key, RECURRENCE_STRENGTH);
-                            }
-                            recurrence = Some(Recurrence {
-                                matched_memory_id: top.memory_id.clone(),
-                                familiarity: rec.familiarity,
-                            });
-                        }
-                    }
-                }
+            match self.reinforce_recurrence(&result.memory, opts.visibility) {
+                Ok(prior) => recurrence = prior,
+                Err(e) => derivation_warnings.push(format!("recurrence feedback: {e}")),
             }
         }
 
-        // Enroll in the recognition index (idempotent per memory id;
-        // failures are non-fatal — recognition degrades, writes don't).
-        //
-        // A failure here used to leave nothing behind but a log line and an
-        // in-memory warning, so once the process exited nothing knew the memory
-        // was missing and nothing retried. A real brain reached 57% unenrolled
-        // that way. Failures are now recorded durably and drained on later
-        // writes, so the index converges without anyone remembering to repair.
-        if let Ok(mut engine) = self.recognition.lock() {
-            use spectral_recognition::RecognitionStore as _;
-            if let Err(e) = engine.enroll(&result.memory.id, content) {
-                tracing::warn!("recognition enroll failed (non-fatal): {e}");
-                derivation_warnings.push(format!("recognition enrollment: {e}"));
-                if let Err(e2) = engine.store_mut().mark_pending(&result.memory.id) {
-                    // The queue lives in the same database as the index, so if
-                    // that database is unwritable this fails too. Say so rather
-                    // than implying the retry is guaranteed.
-                    tracing::warn!("could not queue enrolment retry: {e2}");
-                    derivation_warnings.push(format!("enrolment retry not queued: {e2}"));
-                }
-            }
-        } else {
-            derivation_warnings.push("recognition enrollment: lock poisoned".into());
+        if let Err(warning) = self.enroll_after_write(&result.memory.key) {
+            tracing::warn!("{warning}");
+            derivation_warnings.push(warning);
         }
 
         // Drain a bounded slice of the retry backlog. Bounded so a large
@@ -2350,16 +2314,17 @@ impl Brain {
     ) -> Result<HybridRecallResult, Error> {
         let tact = self
             .rt
-            .block_on(spectral_tact::retrieve(
+            .block_on(spectral_tact::retrieve_scoped(
                 query,
                 &self.tact_config,
                 self.memory_store.as_ref(),
+                context_visibility,
             ))
             .map_err(|e| Error::Schema(e.to_string()))?;
 
-        // Filter by visibility, then apply time-based decay to signal scores.
-        // Consolidated sources are already excluded at the SQL layer
-        // (NOT IN consolidation_edges on fingerprint_search and fts_search).
+        // Every tier already applied the visibility boundary and left out
+        // consolidated sources in SQL, before its limit. Check visibility
+        // again (see `run_topk_fts`), then decay the signal scores.
         let memory_hits: Vec<_> = tact
             .memories
             .iter()
@@ -2451,6 +2416,7 @@ impl Brain {
         query: &str,
         max_results: usize,
         wing_hint: Option<&str>,
+        visibility: Visibility,
     ) -> Result<Vec<spectral_ingest::MemoryHit>, Error> {
         let mut config = self.tact_config.clone();
         config.max_results = max_results;
@@ -2461,6 +2427,7 @@ impl Brain {
                 wing_hint,
                 &config,
                 self.memory_store.as_ref(),
+                visibility,
             ))
             .map_err(|e| Error::Schema(e.to_string()))?;
         Ok(result.memories)
@@ -2474,11 +2441,9 @@ impl Brain {
         wing_hint: Option<&str>,
         visibility: Visibility,
     ) -> Result<Vec<spectral_ingest::MemoryHit>, Error> {
-        let mut hits = self.tact_retrieve_with_k_scoped(query, k, wing_hint)?;
-        // Drop inadmissible TACT hits BEFORE the shortfall check, so they do
-        // not occupy budget that admissible content should fill. Without this,
-        // TACT returning k private hits suppressed the FTS backfill entirely
-        // and a scoped query got nothing.
+        // Every tier is scoped in SQL. This second check is for a label that
+        // the SQL does not know about (see `run_topk_fts`).
+        let mut hits = self.tact_retrieve_with_k_scoped(query, k, wing_hint, visibility)?;
         hits.retain(|h| str_to_vis(&h.visibility).allows(visibility));
         if hits.len() < k {
             let words = self.fts_query_words(query);
@@ -2586,6 +2551,26 @@ impl Brain {
         config: &RecallTopKConfig,
         visibility: Visibility,
     ) -> Result<Vec<spectral_ingest::MemoryHit>, Error> {
+        self.run_topk_fts(query, config, visibility, true)
+    }
+
+    /// Read-only candidate selection for turns with deferred feedback.
+    pub fn topk_candidates(
+        &self,
+        query: &str,
+        config: &RecallTopKConfig,
+        visibility: Visibility,
+    ) -> Result<Vec<spectral_ingest::MemoryHit>, Error> {
+        self.run_topk_fts(query, config, visibility, false)
+    }
+
+    fn run_topk_fts(
+        &self,
+        query: &str,
+        config: &RecallTopKConfig,
+        visibility: Visibility,
+        log_event: bool,
+    ) -> Result<Vec<spectral_ingest::MemoryHit>, Error> {
         // Sanitize: strip possessives / FTS5 special characters / short words.
         let words = self.fts_query_words(query);
 
@@ -2681,7 +2666,7 @@ impl Brain {
         // Best-effort retrieval event logging. Skipped read-only: recall
         // over a brain you don't own must not write your query metadata
         // into its store.
-        if !self.read_only {
+        if log_event && !self.read_only {
             let memory_ids: Vec<&str> = results.iter().map(|h| h.id.as_str()).collect();
             let event = spectral_ingest::RetrievalEvent {
                 query_hash: spectral_ingest::hash_query(query),
@@ -3011,24 +2996,20 @@ impl Brain {
         query: &str,
         context_visibility: Visibility,
     ) -> Result<RecallResult, Error> {
-        let canonicalizer = Canonicalizer::new(&self.ontology);
+        self.recall_graph_at(query, context_visibility, Utc::now())
+    }
+
+    /// Restrict traversal at each hop, including before applying budgets.
+    /// Entity metadata comes from current rows, not a version archive.
+    pub fn recall_graph_at(
+        &self,
+        query: &str,
+        context_visibility: Visibility,
+        at: DateTime<Utc>,
+    ) -> Result<RecallResult, Error> {
+        let canonicalizer = Canonicalizer::prepared(&self.ontology, &self.aliases);
         let result = canonicalizer.canonicalize(query);
-
-        let seed_entities: Vec<EntityId> = result.matched.iter().map(|m| m.entity_id).collect();
-
-        if seed_entities.is_empty() {
-            return Ok(RecallResult {
-                seed_entities: vec![],
-                triples: vec![],
-                neighborhood: Neighborhood {
-                    entities: vec![],
-                    triples: vec![],
-                    documents: vec![],
-                    truncated: false,
-                },
-            });
-        }
-
+        let mut seed_entities = Vec::new();
         let mut all_entity_ids = HashSet::new();
         let mut all_entities = Vec::new();
         let mut all_triples = Vec::new();
@@ -3039,8 +3020,14 @@ impl Brain {
         // partial, so the flag is sticky across seeds.
         let mut neighborhood_truncated = false;
 
-        for seed in &seed_entities {
-            let hood = self.store.neighborhood(seed, 2)?;
+        for seed in result.matched.iter().map(|m| m.entity_id) {
+            let hood = self
+                .store
+                .neighborhood_scoped(&seed, 2, context_visibility, at)?;
+            if hood.entities.is_empty() {
+                continue;
+            }
+            seed_entities.push(seed);
             neighborhood_truncated |= hood.truncated;
             for entity in hood.entities {
                 if all_entity_ids.insert(entity.id) {
@@ -3060,19 +3047,6 @@ impl Brain {
             }
         }
 
-        // Filter by visibility
-        let all_entities: Vec<_> = all_entities
-            .into_iter()
-            .filter(|e| e.visibility.allows(context_visibility))
-            .collect();
-        let all_triples: Vec<_> = all_triples
-            .into_iter()
-            .filter(|t| t.visibility.allows(context_visibility))
-            .collect();
-        let all_documents: Vec<_> = all_documents
-            .into_iter()
-            .filter(|d| d.visibility.allows(context_visibility))
-            .collect();
         let triples_clone = all_triples.clone();
 
         Ok(RecallResult {
@@ -3100,7 +3074,7 @@ impl Brain {
         self.store
             .upsert_document(&document_id, source, visibility)?;
 
-        let canonicalizer = Canonicalizer::new(&self.ontology);
+        let canonicalizer = Canonicalizer::prepared(&self.ontology, &self.aliases);
         let canon_result = canonicalizer.canonicalize(content);
 
         let now = Utc::now();
@@ -3152,15 +3126,11 @@ impl Brain {
             .map_err(|e| Error::Schema(e.to_string()))
     }
 
-    /// Fetch a memory by ID. Returns None if not found.
-    /// Resolve a memory by its **key** rather than its id.
-    ///
-    /// Ids are `blake3(key)`, so this is a pure derivation plus a point read —
-    /// no scan. Exposed because callers that hold keys (consolidation edges,
-    /// structural neighbour lookup) otherwise cannot reach a row at all: the
-    /// derivation was private.
+    /// Resolve by the stored key, including imports with non-native ids.
     pub fn get_memory_by_key(&self, key: &str) -> Result<Option<spectral_ingest::Memory>, Error> {
-        self.get_memory(&key_to_id(key))
+        self.sqlite
+            .memory_by_key(key)
+            .map_err(|e| Error::Schema(e.to_string()))
     }
 
     /// Project a stored memory into a hit, marked `hits = 0` so consumers can
@@ -3296,16 +3266,18 @@ impl Brain {
 
         // Capture the content before deletion so the verification probe has
         // something to search for; also gives us the id for recognition.
-        let memory_id = key_to_id(key);
-        let content = self
-            .get_memory(&memory_id)?
-            .map(|m| m.content)
-            .unwrap_or_default();
+        let (memory_id, content) = self
+            .get_memory_by_key(key)?
+            .map(|m| (m.id, m.content))
+            .unwrap_or_else(|| (key_to_id(key), String::new()));
 
         let store = self
             .rt
             .block_on(self.memory_store.delete_memory_by_key(key))
-            .map_err(|e| Error::Schema(e.to_string()))?;
+            .map_err(|e| Error::Schema(e.to_string()));
+        // After the delete, so no turn can keep an index made before it.
+        self.drop_kept_conversations();
+        let store = store?;
 
         // Recognition sidecar is a separate DB with no FK to memories.
         let recognition_removed = match self.recognition.lock() {
@@ -3313,17 +3285,20 @@ impl Brain {
             Err(_) => false,
         };
 
-        // Verification probe. If the memory never existed, treat probes as
-        // vacuously clear so `fully_forgotten()` keys off `existed`.
+        // Check for residue even when there is no searchable stimulus.
+        let residue = || match self.recognition_residue(&memory_id) {
+            Ok(true) => VerificationStatus::ResidualFound,
+            Ok(false) => VerificationStatus::VerifiedClear,
+            Err(error) => VerificationStatus::VerificationFailed(error.to_string()),
+        };
         let (recall_verification, recognition_verification) = if !store.existed
             || content.is_empty()
         {
-            (
-                VerificationStatus::VerifiedClear,
-                VerificationStatus::VerifiedClear,
-            )
+            (VerificationStatus::VerifiedClear, residue())
         } else {
-            let recall_verification = match self.recall_topk_fts(
+            // A verification probe is not a read by an agent. Never put a
+            // hash of the just-deleted content back in the retrieval log.
+            let recall_verification = match self.topk_candidates(
                 &content,
                 &RecallTopKConfig::default(),
                 Visibility::Private,
@@ -3334,8 +3309,8 @@ impl Brain {
             };
             // Two independent checks, because either alone under-reports:
             // the verdict probe misses residue too weak to win `Recognized`,
-            // and the substrate check misses residue whose `enrolled` row was
-            // removed while fingerprints survived. Residue found by EITHER is
+            // while the direct check covers all tables even for very short
+            // stimuli or a missing enrollment marker. Residue found by EITHER is
             // residue. The verdict probe deliberately uses the UNGUARDED
             // entry point — the public one drops traces whose memory row is
             // gone, which is precisely this state.
@@ -3348,11 +3323,7 @@ impl Brain {
                 {
                     VerificationStatus::ResidualFound
                 }
-                Ok(_) => match self.recognition_residue(&memory_id) {
-                    Ok(true) => VerificationStatus::ResidualFound,
-                    Ok(false) => VerificationStatus::VerifiedClear,
-                    Err(error) => VerificationStatus::VerificationFailed(error.to_string()),
-                },
+                Ok(_) => residue(),
                 Err(error) => VerificationStatus::VerificationFailed(error.to_string()),
             };
             (recall_verification, recognition_verification)
@@ -3382,29 +3353,48 @@ impl Brain {
     /// (right-to-be-forgotten, disk handover): it runs FTS `'optimize'` +
     /// truncating WAL checkpoint + `VACUUM` on `memory.db`, `recognition.db`
     /// (whose pair/gram feature labels quote verbatim content fragments), and
-    /// `graph.sqlite`. After it returns, a byte-scan of those files must not
-    /// find deleted content — enforced by
+    /// `graph.sqlite`. After it returns `Ok`, a byte-scan of those files must
+    /// not find deleted content — enforced by
     /// `crates/spectral-graph/tests/deletion_guarantees.rs` (claim D4).
+    ///
+    /// Every database is attempted. If another connection keeps one in use
+    /// past SQLite's five-second busy timeout, this returns
+    /// [`Error::VacuumBlocked`] naming it, and deleted text may still be on
+    /// disk. Calling `vacuum` again is safe.
     ///
     /// Blocking and O(store size); intended for explicit deletion flows, not
     /// the hot path.
     pub fn vacuum(&self) -> Result<(), Error> {
         self.ensure_writable("vacuum")?;
-        self.sqlite
-            .vacuum()
-            .map_err(|e| Error::Schema(format!("memory store vacuum: {e}")))?;
-        {
-            let engine = self
-                .recognition
-                .lock()
-                .map_err(|e| Error::Schema(format!("recognition lock poisoned: {e}")))?;
-            engine
-                .store()
-                .vacuum()
-                .map_err(|e| Error::Schema(format!("recognition vacuum: {e}")))?;
+        self.drop_kept_conversations();
+        let recognition = self
+            .recognition
+            .lock()
+            .map_err(|e| Error::Schema(format!("recognition lock poisoned: {e}")))
+            .and_then(|engine| {
+                let done = engine.store().vacuum();
+                done.map_err(|e| vacuum_error("recognition", e))
+            });
+        let results = [
+            (
+                "memory.db",
+                self.sqlite.vacuum().map_err(|e| vacuum_error("memory", e)),
+            ),
+            ("recognition.db", recognition),
+            ("graph.sqlite", self.store.vacuum()),
+        ];
+        let mut databases = Vec::new();
+        for (name, result) in results {
+            match result {
+                Err(Error::Sqlite(e)) if is_busy(&e) => databases.push(name),
+                other => other?,
+            }
         }
-        self.store.vacuum()?;
-        Ok(())
+        if databases.is_empty() {
+            Ok(())
+        } else {
+            Err(Error::VacuumBlocked { databases })
+        }
     }
 
     /// List consolidation edges, optionally filtered to a specific target.
@@ -3789,19 +3779,9 @@ impl Brain {
             .retire_conflicting_objects(subject, predicate, keep, agent)
     }
 
-    /// Inspect bounded coverage of fields derived from primary memory rows.
-    /// This is read-only and suitable for health checks.
-    ///
-    /// **It does not cover recognition enrolment.** The report carries
-    /// `missing_content_hash`, `missing_declarative_density` and
-    /// `missing_signature` — there is no field for a memory that is present in
-    /// `memory.db` but absent from the `recognition.db` index. That is exactly
-    /// the tear a crash between the two commits produces (the memory recalls
-    /// but does not recognize), so a clean report here is **not** evidence
-    /// that no tear exists.
-    ///
-    /// Consequently this must not be used to gate
-    /// [`repair_derivations`](Self::repair_derivations) — see that method.
+    /// Inspect at most `limit` primary rows for derivation gaps, including
+    /// absent, unversioned or outdated recognition entries. Orphan detection
+    /// compares all enrolled ids against all live ids even for a partial scan.
     pub fn derivation_health(&self, limit: usize) -> Result<DerivationHealthReport, Error> {
         let memories = self
             .rt
@@ -3816,6 +3796,17 @@ impl Brain {
         } else {
             0
         };
+        let live = self
+            .sqlite
+            .visible_memory_versions(Visibility::Private)
+            .map_err(|e| Error::Schema(e.to_string()))?;
+        let enrolled = self
+            .recognition
+            .lock()
+            .map_err(|e| Error::Schema(e.to_string()))?
+            .store()
+            .enrolled_versions()
+            .map_err(|e| Error::Schema(e.to_string()))?;
         Ok(DerivationHealthReport {
             scanned: memories.len(),
             missing_content_hash: memories
@@ -3830,35 +3821,16 @@ impl Brain {
                 .iter()
                 .filter(|memory| memory.signature.is_none())
                 .count(),
-            orphaned_recognition_entries: match self.recognition.lock() {
-                Ok(engine) => {
-                    use spectral_recognition::RecognitionStore as _;
-                    let live: std::collections::HashSet<&str> =
-                        memories.iter().map(|m| m.id.as_str()).collect();
-                    engine
-                        .store()
-                        .enrolled_ids()
-                        .map(|ids| ids.iter().filter(|id| !live.contains(id.as_str())).count())
-                        .unwrap_or(0)
-                }
-                Err(_) => 0,
-            },
-            missing_recognition_enrollment: match self.recognition.lock() {
-                // A per-memory store error counts as "not enrolled" rather than
-                // being swallowed as "fine". An index we cannot read is a health
-                // problem, and the alternative silently reports a healthy brain.
-                Ok(engine) => {
-                    use spectral_recognition::RecognitionStore as _;
-                    memories
-                        .iter()
-                        .filter(|memory| !engine.store().is_enrolled(&memory.id).unwrap_or(false))
-                        .count()
-                }
-                // A poisoned lock means the index is unusable, so nothing can be
-                // recognised. Reporting zero here would be the exact silent-pass
-                // this field exists to prevent.
-                Err(_) => memories.len(),
-            },
+            orphaned_recognition_entries: enrolled
+                .keys()
+                .filter(|id| !live.contains_key(*id))
+                .count(),
+            missing_recognition_enrollment: memories
+                .iter()
+                .filter(|m| {
+                    m.content_hash.is_none() || enrolled.get(&m.id) != Some(&m.content_hash)
+                })
+                .count(),
             #[cfg(feature = "spectrogram-legacy")]
             missing_spectrogram,
         })
@@ -3867,16 +3839,9 @@ impl Brain {
     /// Idempotently rebuild bounded derived state after a partial ingest or
     /// upgrade. Primary memory rows are never changed or deleted.
     ///
-    /// Re-enrols **every** scanned memory into the recognition index rather
-    /// than diffing first. That looks wasteful and is deliberate:
-    /// [`derivation_health`](Self::derivation_health) has no
-    /// missing-enrolment field, so there is nothing to diff against — the
-    /// unconditional re-enrol is the only thing that repairs a crash tear
-    /// between the `memory.db` commit and the sidecar write.
-    ///
-    /// **Run this on a schedule; do not gate it behind a health check.**
-    /// Gating it on `derivation_health` would skip the repair in precisely
-    /// the case that needs it, while looking like diligence.
+    /// Rebuilds missing or outdated recognition entries from primary content.
+    /// The two databases commit independently, so run this periodically to
+    /// recover a crash between the primary write and enrollment.
     ///
     /// Note also that [`RememberResult::has_no_reported_derivation_error`]
     /// cannot substitute:
@@ -3938,10 +3903,11 @@ impl Brain {
                 }
             }
 
-            self.recognition
+            let mut engine = self
+                .recognition
                 .lock()
-                .map_err(|e| Error::Schema(format!("recognition lock poisoned: {e}")))?
-                .enroll(&memory.id, &memory.content)
+                .map_err(|e| Error::Schema(format!("recognition lock poisoned: {e}")))?;
+            enroll_memory(&mut engine, &memory)
                 .map_err(|e| Error::Schema(format!("recognition repair failed: {e}")))?;
             report.recognition_enrollments_refreshed += 1;
         }
@@ -3963,10 +3929,19 @@ impl Brain {
                 .map_err(|e| Error::Schema(format!("recognition lock poisoned: {e}")))?;
             let enrolled = {
                 use spectral_recognition::RecognitionStore as _;
-                engine.store().enrolled_ids().unwrap_or_default()
+                engine
+                    .store()
+                    .enrolled_ids()
+                    .map_err(|e| Error::Schema(e.to_string()))?
             };
             for id in enrolled {
-                if !live.contains(&id) && engine.forget(&id).unwrap_or(false) {
+                // An enrollment may have arrived after the scan.
+                if !live.contains(&id)
+                    && self.get_memory(&id)?.is_none()
+                    && engine
+                        .forget(&id)
+                        .map_err(|e| Error::Schema(e.to_string()))?
+                {
                     report.orphaned_enrollments_pruned += 1;
                 }
             }
@@ -3978,6 +3953,32 @@ impl Brain {
             report.spectrograms_repaired = self.backfill_spectrograms()?;
         }
         Ok(report)
+    }
+
+    // Primary writes have already committed. A sidecar failure must leave
+    // both a diagnostic and, whenever possible, a durable retry.
+    fn enroll_after_write(&self, key: &str) -> Result<(), String> {
+        use spectral_recognition::RecognitionStore as _;
+        let mut engine = self
+            .recognition
+            .lock()
+            .map_err(|_| "recognition enrollment: lock poisoned".to_string())?;
+        // Read under the recognition lock. A concurrent edit or prune may
+        // have superseded our write, and imported ids need not hash to key.
+        let Some(stored) = self
+            .get_memory_by_key(key)
+            .map_err(|e| format!("recognition enrollment: {e}"))?
+        else {
+            return Ok(());
+        };
+        if let Err(e) = enroll_memory(&mut engine, &stored) {
+            let mut warning = format!("recognition enrollment: {e}");
+            if let Err(retry) = engine.store_mut().mark_pending(&stored.id) {
+                warning.push_str(&format!("; enrolment retry not queued: {retry}"));
+            }
+            return Err(warning);
+        }
+        Ok(())
     }
 
     /// Retry a bounded number of memories whose enrolment previously failed,
@@ -4022,8 +4023,8 @@ impl Brain {
         for id in pending {
             // Content is re-read from the memory store rather than cached in
             // the queue, so no raw text is duplicated at rest.
-            let content = match self.get_memory(&id) {
-                Ok(Some(memory)) => memory.content,
+            let memory = match self.get_memory(&id) {
+                Ok(Some(memory)) => memory,
                 // Gone: stop retrying it.
                 Ok(None) => {
                     if let Ok(mut engine) = self.recognition.lock() {
@@ -4034,7 +4035,7 @@ impl Brain {
                 Err(_) => continue,
             };
             if let Ok(mut engine) = self.recognition.lock() {
-                if engine.enroll(&id, &content).is_ok() {
+                if enroll_memory(&mut engine, &memory).is_ok() {
                     let _ = engine.store_mut().clear_pending(&id);
                     healed += 1;
                 }
@@ -4162,32 +4163,19 @@ impl Brain {
             }
         };
 
-        // Load spectrograms from OTHER wings
-        let all_spectrograms = self
-            .rt
-            .block_on(self.memory_store.load_spectrograms(None, 500))
-            .map_err(|e| Error::Schema(e.to_string()))?;
-
-        let seed_wing = seed.wing.as_deref();
-        let other_wing_fps: Vec<spectral_spectrogram::SpectralFingerprint> = all_spectrograms
+        let candidates: Vec<_> = self
+            .sqlite
+            .cross_wing_spectrograms(seed.wing.as_deref(), visibility, 500)
+            .map_err(|e| Error::Schema(e.to_string()))?
             .iter()
-            .filter(|row| {
-                // Exclude same wing
-                match (row.wing.as_deref(), seed_wing) {
-                    (Some(rw), Some(sw)) => rw != sw,
-                    _ => true,
-                }
-            })
             .map(row_to_fingerprint)
             .collect();
-
-        // Find resonant matches
-        let resonant = spectral_spectrogram::matching::find_resonant(
-            &seed_fp,
-            &other_wing_fps,
-            max_results,
-            tolerances,
-        );
+        let rank = if visibility == Visibility::Private {
+            spectral_spectrogram::matching::find_resonant
+        } else {
+            spectral_spectrogram::matching::find_resonant_shared
+        };
+        let resonant = rank(&seed_fp, &candidates, max_results, tolerances);
 
         // Fetch full memories for resonant matches
         let resonant_ids: Vec<String> = resonant.iter().map(|r| r.memory_id.clone()).collect();
@@ -4481,13 +4469,22 @@ impl Brain {
         &self,
         delivery: &spectral_ingest::TurnDelivery,
     ) -> Result<(), Error> {
+        self.record_linked_delivery(delivery, None)
+    }
+
+    /// Use the same delivery ordering and retry rules for opted-in turns.
+    pub fn record_linked_delivery(
+        &self,
+        delivery: &spectral_ingest::TurnDelivery,
+        situation: Option<spectral_ingest::sqlite_store::encounter::SituationKey>,
+    ) -> Result<(), Error> {
         self.ensure_writable("record_turn_delivery")?;
         if self.async_turn_delivery {
-            let store = Arc::clone(&self.memory_store);
+            let store = Arc::clone(&self.sqlite);
             let d = delivery.clone();
             let handle = self
                 .rt
-                .spawn(async move { store.record_turn_delivery(&d).await });
+                .spawn(async move { store.record_linked_delivery(&d, situation).await });
             let mut pending = self
                 .pending_turn_deliveries
                 .lock()
@@ -4497,7 +4494,7 @@ impl Brain {
             return Ok(());
         }
         self.rt
-            .block_on(self.memory_store.record_turn_delivery(delivery))
+            .block_on(self.sqlite.record_linked_delivery(delivery, situation))
             .map_err(|e| Error::Schema(e.to_string()))
     }
 
@@ -4756,7 +4753,9 @@ impl Brain {
     // ── Activity ingestion ──────────────────────────────────────────
 
     /// Ingest a batch of activity episodes. Idempotent on episode.id (UPSERT).
-    /// Applies the configured RedactionPolicy before storage.
+    /// Applies the configured RedactionPolicy before storage and fingerprinting.
+    /// A key outside the private activity wing cannot be overwritten. Counts
+    /// distinguish inserts and edits, excluding identical replays from both.
     pub fn ingest_activity(
         &self,
         episodes: &[crate::activity::ActivityEpisode],
@@ -4814,11 +4813,23 @@ impl Brain {
                 signature: None,
             };
 
-            let _outcome = self
-                .rt
-                .block_on(self.memory_store.write(&memory, &[]))
+            let outcome = self
+                .sqlite
+                .write_activity(&memory)
                 .map_err(|e| Error::Schema(e.to_string()))?;
-            stats.episodes_inserted += 1;
+            match outcome {
+                spectral_ingest::WriteOutcome::Inserted => stats.episodes_inserted += 1,
+                spectral_ingest::WriteOutcome::ContentUpdated => stats.episodes_updated += 1,
+                spectral_ingest::WriteOutcome::NoOp => {}
+            }
+            // Only the redacted, stored bytes enter recognition. Even a no-op
+            // can heal an activity written before enrollment was supported.
+            if let Err(warning) = self.enroll_after_write(&memory.key) {
+                tracing::warn!("{warning}");
+            }
+        }
+        if stats.episodes_received > stats.episodes_rejected {
+            self.drain_enrolment_retries(ENROLMENT_RETRY_BATCH);
         }
 
         Ok(stats)
@@ -4923,25 +4934,44 @@ impl Brain {
     /// Prune activity episodes older than the cutoff. Returns count pruned.
     pub fn prune_activity_older_than(&self, cutoff: DateTime<Utc>) -> Result<usize, Error> {
         self.ensure_writable("prune_activity_older_than")?;
-        let before = cutoff.to_rfc3339();
-        self.rt
-            .block_on(
-                self.memory_store
-                    .delete_wing_memories_before(&self.activity_wing, &before),
-            )
-            .map_err(|e| Error::Schema(e.to_string()))
+        let ids = self
+            .sqlite
+            .delete_wing_before_returning_ids(&self.activity_wing, &cutoff.to_rfc3339())
+            .map_err(|e| Error::Schema(e.to_string()))?;
+        self.clear_pruned_activity(ids)
     }
 
     /// Keep only the most recent `per_bundle` activity episodes per bundle_id.
     /// Returns count pruned.
     pub fn prune_activity_keep_recent(&self, per_bundle: usize) -> Result<usize, Error> {
         self.ensure_writable("prune_activity_keep_recent")?;
-        self.rt
-            .block_on(
-                self.memory_store
-                    .prune_wing_keeping_recent_per_source(&self.activity_wing, per_bundle),
-            )
-            .map_err(|e| Error::Schema(e.to_string()))
+        let ids = self
+            .sqlite
+            .prune_wing_returning_ids(&self.activity_wing, per_bundle)
+            .map_err(|e| Error::Schema(e.to_string()))?;
+        self.clear_pruned_activity(ids)
+    }
+
+    fn clear_pruned_activity(&self, ids: Vec<String>) -> Result<usize, Error> {
+        if ids.is_empty() {
+            return Ok(0);
+        }
+        let mut engine = self
+            .recognition
+            .lock()
+            .map_err(|e| Error::Schema(e.to_string()))?;
+        let mut absent = Vec::with_capacity(ids.len());
+        for id in &ids {
+            // A writer may already have reused a deleted key.
+            if self.get_memory(id)?.is_none() {
+                absent.push(id.as_str());
+            }
+        }
+        engine
+            .store_mut()
+            .forget_batch(&absent)
+            .map_err(|e| Error::Schema(format!("pruning activity fingerprints: {e}")))?;
+        Ok(ids.len())
     }
 
     // ── AAAK (Always-Active Agent Knowledge) ────────────────────────
@@ -5136,6 +5166,27 @@ impl Brain {
         Ok(report)
     }
 
+    /// Snapshot visible, currently valid memories for repeated document searches.
+    pub fn document_index(
+        &self,
+        visibility: Visibility,
+    ) -> Result<spectral_ingest::document::DocumentIndex, Error> {
+        self.sqlite
+            .document_index(visibility)
+            .map_err(|e| Error::Schema(e.to_string()))
+    }
+
+    /// Bring a [Self::document_index] up to date. Only new and edited
+    /// memories are read and tokenized, and the result equals a new index.
+    pub fn refresh_document_index(
+        &self,
+        index: &mut spectral_ingest::document::DocumentIndex,
+    ) -> Result<spectral_ingest::document::DocumentChanges, Error> {
+        self.sqlite
+            .refresh_document_index(index)
+            .map_err(|e| Error::Schema(e.to_string()))
+    }
+
     pub fn list_all_memories(&self, limit: usize) -> Result<Vec<spectral_ingest::Memory>, Error> {
         self.rt
             .block_on(self.memory_store.list_memories_by_signal(0.0, limit))
@@ -5167,9 +5218,8 @@ impl Brain {
         let Some(wing) = wing else {
             return AnalysisContext::default();
         };
-        // wing_search is bounded (top-signal N) and LRU-cached, so ingest
-        // cost stays flat on large wings — unlike list_wing_memories, which
-        // would materialize the whole wing per remember().
+        // wing_search reads only the top-signal N, unlike list_wing_memories,
+        // which would materialize the whole wing per remember().
         let mems = self
             .rt
             .block_on(
@@ -5311,6 +5361,31 @@ impl Brain {
     }
 }
 
+/// Use the bytes actually stored by ingest (including prefix cleanup).
+fn enroll_memory(
+    engine: &mut spectral_recognition::RecognitionEngine<
+        spectral_recognition::SqliteRecognitionStore,
+    >,
+    memory: &spectral_ingest::Memory,
+) -> anyhow::Result<()> {
+    let hash = blake3::hash(memory.content.as_bytes()).to_hex();
+    engine.enroll_versioned(&memory.id, &memory.content, hash.as_str())
+}
+
+fn is_busy(e: &rusqlite::Error) -> bool {
+    use rusqlite::ErrorCode::{DatabaseBusy, DatabaseLocked};
+    matches!(e.sqlite_error_code(), Some(DatabaseBusy | DatabaseLocked))
+}
+
+/// Keep SQLite errors typed so a busy database can be told from a broken one.
+fn vacuum_error(store: &str, e: anyhow::Error) -> Error {
+    match e.downcast::<rusqlite::Error>() {
+        Ok(e) if is_busy(&e) => Error::Sqlite(e),
+        Ok(e) => Error::Schema(format!("{store} vacuum: {e}")),
+        Err(e) => Error::Schema(format!("{store} vacuum: {e}")),
+    }
+}
+
 fn visibility_to_str(v: Visibility) -> String {
     match v {
         Visibility::Private => "private",
@@ -5319,22 +5394,6 @@ fn visibility_to_str(v: Visibility) -> String {
         Visibility::Public => "public",
     }
     .to_string()
-}
-
-/// Conservative FTS stopword set: pure function words with negligible
-/// content-homograph risk. Deliberately EXCLUDES ambiguous tokens that are
-/// often content in personal memory (e.g. "it"/"IT", "us"/"US", "can",
-/// "may", "will", "march", "in", "on", "at") — dropping those would lose real
-/// matches. These only ever pollute the candidate pool (a turn matching only
-/// "is" has nothing to do with the query).
-const FTS_STOPWORDS: &[&str] = &[
-    "the", "a", "an", "is", "are", "was", "were", "be", "been", "being", "am", "of", "to", "and",
-    "or", "what", "which", "how", "did", "does", "do", "that", "this", "these", "those", "for",
-    "with", "there", "here",
-];
-
-fn is_fts_stopword(w: &str) -> bool {
-    FTS_STOPWORDS.contains(&w)
 }
 
 /// Project a stored [`Memory`] into a [`MemoryHit`] for anticipatory
@@ -5479,7 +5538,7 @@ fn number_word_candidates(raw_query: &str, words: &[String]) -> Vec<String> {
 /// characters are dropped.
 ///
 /// When `drop_stopwords`, also removes conservative function words
-/// ([`FTS_STOPWORDS`]) that only pollute the pool (a turn matching solely on
+/// ([`spectral_ingest::document::is_function_word`]) that only pollute the pool (a turn matching solely on
 /// "is" is unrelated to the query). Guard: if that would empty the query, the
 /// unfiltered words are kept so an all-function-word query still recalls.
 pub(crate) fn fts_query_words_opts(query: &str, drop_stopwords: bool) -> Vec<String> {
@@ -5511,7 +5570,7 @@ pub(crate) fn fts_query_words_opts(query: &str, drop_stopwords: bool) -> Vec<Str
     }
     let filtered: Vec<String> = words
         .iter()
-        .filter(|w| !is_fts_stopword(&w.to_lowercase()))
+        .filter(|w| !spectral_ingest::document::is_function_word(&w.to_lowercase()))
         .cloned()
         .collect();
     // Fallback: never let stopword removal empty a query.

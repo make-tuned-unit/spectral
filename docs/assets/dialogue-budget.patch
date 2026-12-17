@@ -1,0 +1,109 @@
+--- a/crates/spectral-ingest/src/sqlite_store/encounter/dialogue.rs
++++ b/crates/spectral-ingest/src/sqlite_store/encounter/dialogue.rs
+@@ -7,7 +7,7 @@
+ use chrono::{DateTime, Utc};
+ use rusqlite::{params, OptionalExtension, Statement};
+ use spectral_core::visibility::Visibility;
+-use std::collections::{hash_map::Entry, HashMap, HashSet};
++use std::collections::{hash_map::Entry, HashMap, HashSet, VecDeque};
+ 
+ /// A current, visible record chosen for a conversation context.
+ #[derive(Debug, Clone, PartialEq, Eq)]
+@@ -96,20 +96,6 @@
+             })
+             .optional()
+         };
+-        // A record can change between ranking and opening this snapshot.
+-        // Neither old bytes nor a replacement under its key can seed context.
+-        let mut direct = Vec::new();
+-        for hit in hits.iter().take(40) {
+-            let Some((memory, episode)) = load(&hit.id)? else {
+-                continue;
+-            };
+-            let Some(time) = memory.created_at.as_deref().and_then(parse_store_time) else {
+-                continue;
+-            };
+-            if time <= cutoff && memory.key == hit.key && memory.content == hit.content {
+-                direct.push((memory, episode, time));
+-            }
+-        }
+         let mut scan = tx.prepare_cached(&format!(
+             "SELECT m.id, {at} FROM memories m
+              WHERE m.episode_id=?1 AND {VIS_RANK_SQL}>=?2 LIMIT 2049"
+@@ -118,37 +104,64 @@
+         let mut remaining = max_bytes;
+         let mut seen = HashSet::new();
+         let mut selected = Vec::new();
+-        let mut add = |memory: &EncounterMemory, via: Option<&str>| {
++        let mut add = |memory: EncounterMemory, via: Option<&str>| {
+             let cost = memory.content.len() + 1;
+             if cost <= remaining && seen.insert(memory.id.clone()) {
+                 remaining -= cost;
+                 selected.push(DialogueTurn {
+-                    memory: memory.clone(),
++                    memory,
+                     via: via.map(str::to_owned),
+                 });
+             }
+             selected.len() == max_turns || remaining == 0
+         };
+ 
+-        // Two direct candidates, then the previous and next turns of one
+-        // anchor, beginning with the highest ranked. Keep first occurrence.
+-        'selection: for (i, pair) in direct.chunks(2).enumerate() {
+-            for (memory, _, _) in pair {
++        // Read two valid candidates per round. The nth round expands the
++        // nth valid hit, even if the byte budget or deduplication skipped it.
++        // Never fetch the unused tail once the context is full.
++        let mut candidates = hits.iter().take(40);
++        let mut anchors = VecDeque::new();
++        'selection: loop {
++            let mut valid = 0;
++            for hit in candidates.by_ref() {
++                let Some((memory, episode)) = load(&hit.id)? else {
++                    continue;
++                };
++                let Some(time) = memory.created_at.as_deref().and_then(parse_store_time) else {
++                    continue;
++                };
++                // A revision between ranking and this snapshot cannot seed context.
++                if time > cutoff || memory.key != hit.key || memory.content != hit.content {
++                    continue;
++                }
++                anchors.push_back((hit.id.as_str(), episode, time));
+                 if add(memory, None) {
+                     break 'selection;
+                 }
++                valid += 1;
++                if valid == 2 {
++                    break;
++                }
+             }
+-            let (anchor, episode, time) = &direct[i];
+-            let Some(ep) = episode.as_deref().filter(|s| !s.is_empty()) else {
++            if valid == 0 {
++                break;
++            }
++            let Some((id, Some(ep), time)) = anchors.pop_front() else {
+                 continue;
+             };
++            if ep.is_empty() {
++                continue;
++            }
+             let ordered = match timelines.entry(ep) {
+                 Entry::Occupied(entry) => entry.into_mut(),
+-                Entry::Vacant(entry) => entry.insert(timeline(&mut scan, ep, rank, cutoff)?),
++                Entry::Vacant(entry) => {
++                    let records = timeline(&mut scan, entry.key(), rank, cutoff)?;
++                    entry.insert(records)
++                }
+             };
+-            for id in neighbors(ordered, *time, &anchor.id) {
+-                if let Some((memory, _)) = load(id)? {
+-                    if add(&memory, Some(&anchor.id)) {
++            for neighbor in neighbors(ordered, time, id) {
++                if let Some((memory, _)) = load(neighbor)? {
++                    if add(memory, Some(id)) {
+                         break 'selection;
+                     }
+                 }

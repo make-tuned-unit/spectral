@@ -30,21 +30,21 @@
 
 use crate::{
     CompactionTier, ConsolidateOpts, ConsolidationEdge, ConsolidationResult, EntityField, Episode,
-    FieldSource, Fingerprint, FingerprintNeighbor, ForgetReceipt, InvalidSourcePolicy, Memory,
-    MemoryAnnotation, MemoryHit, MemoryStore, RelatedMemory, RetrievalEvent, SkipReason,
-    SpectrogramRow, VocabularyFilterFuture, VocabularyTerm, WriteOutcome,
+    EpisodeJoin, FieldSource, Fingerprint, FingerprintNeighbor, FingerprintPeer, ForgetReceipt,
+    InvalidSourcePolicy, Memory, MemoryAnnotation, MemoryHit, MemoryStore, RelatedMemory,
+    RetrievalEvent, SkipReason, SpectrogramRow, VocabularyFilterFuture, VocabularyTerm,
+    WriteOutcome,
 };
-use lru::LruCache;
 use rusqlite::{params, Connection, OptionalExtension};
 use std::future::Future;
-use std::num::NonZeroUsize;
 use std::path::Path;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 
 use crate::TimeBucket;
 
-const WING_CACHE_CAPACITY: usize = 32;
+mod activity;
+pub mod encounter;
 
 /// Default number of read-only connections opened alongside the write
 /// connection for file-backed databases.
@@ -100,15 +100,18 @@ fn raw_match_term(word: &str) -> String {
     }
 }
 
-/// Parse a timestamp string (SQLite datetime or RFC3339) to epoch seconds.
+/// Stored timestamps can be UTC SQLite datetimes or RFC 3339 with an offset.
+fn parse_store_time(s: &str) -> Option<chrono::DateTime<chrono::Utc>> {
+    chrono::DateTime::parse_from_rfc3339(s)
+        .map(|dt| dt.to_utc())
+        .or_else(|_| {
+            chrono::NaiveDateTime::parse_from_str(s, "%Y-%m-%d %H:%M:%S%.f").map(|dt| dt.and_utc())
+        })
+        .ok()
+}
+
 fn parse_ts(s: &str) -> Option<f64> {
-    if let Ok(dt) = chrono::NaiveDateTime::parse_from_str(s, "%Y-%m-%d %H:%M:%S") {
-        return Some(dt.and_utc().timestamp() as f64);
-    }
-    if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(s) {
-        return Some(dt.timestamp() as f64);
-    }
-    None
+    parse_store_time(s).map(|dt| dt.timestamp() as f64)
 }
 
 /// Configuration for [`SqliteStore`].
@@ -181,9 +184,6 @@ pub struct SqliteStoreConfig {
 }
 
 /// SQLite-backed memory store with FTS5 search.
-///
-/// Includes an LRU cache for wing-scoped memory queries. The cache is
-/// invalidated on writes that affect the cached wing.
 pub struct SqliteStore {
     conn: Arc<Mutex<Connection>>,
     /// Read-only connections used by hot read paths.
@@ -202,13 +202,16 @@ pub struct SqliteStore {
     /// Round-robin cursor into `readers`. Relaxed ordering: this only needs to
     /// spread load, not to be exact.
     next_reader: Arc<std::sync::atomic::AtomicUsize>,
-    /// LRU cache: wing name -> memories for that wing.
-    /// Invalidated by `write()` when the written memory's wing matches a cached entry.
-    wing_cache: Arc<Mutex<LruCache<String, Vec<MemoryHit>>>>,
     /// Whether `fts_search` should RRF-fuse the porter index with the unstemmed
     /// `memories_fts_raw` index. True only when fusion was requested AND the raw
     /// index is present in the file.
     fusion: bool,
+    // Read-only handles may predate per-version observation timestamps.
+    has_observed_at: bool,
+    /// Session pairs are worked out from `memory_sessions` when read. False
+    /// only on a read-only handle to a file that still stores them as rows.
+    session_pairs_derived: bool,
+    has_use_clock: bool,
 }
 
 impl std::fmt::Debug for SqliteStore {
@@ -239,6 +242,38 @@ pub(crate) fn visibility_rank(v: spectral_core::visibility::Visibility) -> i64 {
 /// How long a connection waits for a competing writer before returning
 /// SQLITE_BUSY. SQLite's default is 0 — the first contention fails outright.
 const BUSY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
+// Unary + keeps SQLite on the occurrence key. The outcome index
+// would visit every 'used' member in the entire feedback history.
+const RECORD_TURN_USAGE: &str = "INSERT INTO retrieval_events
+        (query_hash, timestamp, memory_ids_json, method, wing, session_id)
+     SELECT COALESCE(query_hash, ''), ?2,
+        (SELECT json_group_array(memory_id) FROM (
+            SELECT memory_id FROM turn_members
+            WHERE occurrence_id = ?1 AND +outcome = 'used' ORDER BY rank, memory_id
+        )),
+        ?3 || policy,
+        (SELECT m.wing FROM turn_members t JOIN memories m ON m.id = t.memory_id
+         WHERE t.occurrence_id = ?1 AND t.rank = 0),
+        session_id
+     FROM turn_events WHERE occurrence_id = ?1";
+
+// These are external-content FTS tables. Changes to density, signatures,
+// episodes and other metadata leave the indexed document untouched. Include
+// every SQLite spelling of rowid so a moved document still gets reindexed.
+const FTS_UPDATE: &str = "CREATE TRIGGER IF NOT EXISTS memories_au
+    AFTER UPDATE OF key, content, description, rowid, _rowid_, oid ON memories BEGIN
+        INSERT INTO memories_fts(memories_fts, rowid, key, content, description)
+        VALUES ('delete', old.rowid, old.key, old.content, COALESCE(old.description, ''));
+        INSERT INTO memories_fts(rowid, key, content, description)
+        VALUES (new.rowid, new.key, new.content, COALESCE(new.description, ''));
+    END;";
+const RAW_FTS_UPDATE: &str = "CREATE TRIGGER IF NOT EXISTS memories_au_raw
+    AFTER UPDATE OF content, rowid, _rowid_, oid ON memories BEGIN
+        INSERT INTO memories_fts_raw(memories_fts_raw, rowid, content)
+        VALUES ('delete', old.rowid, old.content);
+        INSERT INTO memories_fts_raw(rowid, content) VALUES (new.rowid, new.content);
+    END;";
 
 impl SqliteStore {
     /// Compute an adaptive mmap size based on database file size.
@@ -335,9 +370,12 @@ impl SqliteStore {
             None => Self::compute_mmap_size(path),
         };
 
+        // Only the writer gets a 4 MiB SQLite cache target. Keep the
+        // reader pool and the normal WAL checkpoint interval unchanged.
         conn.execute_batch(&format!(
             "PRAGMA journal_mode = WAL;
              PRAGMA synchronous  = NORMAL;
+             PRAGMA cache_size = -4096;
              PRAGMA temp_store   = MEMORY;
              PRAGMA mmap_size    = {mmap_size};"
         ))?;
@@ -350,6 +388,7 @@ impl SqliteStore {
         Self::migrate_provenance_columns(&conn, fts_tokenizer.as_deref())?;
         Self::migrate_fts_tokenizer(&conn, fts_tokenizer.as_deref())?;
         Self::migrate_fk_cascade(&conn)?;
+        Self::optimize_writes(&conn)?;
         // Enable FK enforcement AFTER all migrations complete (migrate_fk_cascade
         // turns FK OFF for table rebuilds). This is per-connection in SQLite and
         // must be set on every connection before any DML runs.
@@ -373,13 +412,16 @@ impl SqliteStore {
         // Readers open only after every migration above has completed, so they
         // can never observe a half-migrated file.
         let readers = Self::open_reader_pool(path, mmap_size, Self::resolve_read_pool_size(config));
+        let has_observed_at = conn
+            .prepare("SELECT content_observed_at FROM memories LIMIT 0")
+            .is_ok();
         Ok(Self {
+            has_observed_at,
+            has_use_clock: true,
+            session_pairs_derived: true,
             conn: Arc::new(Mutex::new(conn)),
             readers,
             next_reader: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
-            wing_cache: Arc::new(Mutex::new(LruCache::new(
-                NonZeroUsize::new(WING_CACHE_CAPACITY).unwrap(),
-            ))),
             fusion,
         })
     }
@@ -418,13 +460,22 @@ impl SqliteStore {
         // Federated read-time fan-out is exactly the concurrent-read case, so
         // a read-only open gets a pool too. Nothing here mutates the file.
         let readers = Self::open_reader_pool(path, mmap_size, Self::resolve_read_pool_size(config));
+        let has_observed_at = conn
+            .prepare("SELECT content_observed_at FROM memories LIMIT 0")
+            .is_ok();
+        let has_use_clock = conn
+            .prepare("SELECT used_at_utc FROM turn_members LIMIT 0")
+            .is_ok();
+        let session_pairs_derived = conn
+            .prepare("SELECT sessions FROM co_retrieval_state LIMIT 0")
+            .is_ok();
         Ok(Self {
+            has_observed_at,
+            has_use_clock,
+            session_pairs_derived,
             conn: Arc::new(Mutex::new(conn)),
             readers,
             next_reader: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
-            wing_cache: Arc::new(Mutex::new(LruCache::new(
-                NonZeroUsize::new(WING_CACHE_CAPACITY).unwrap(),
-            ))),
             fusion,
         })
     }
@@ -438,18 +489,60 @@ impl SqliteStore {
         Self::migrate_provenance_columns(&conn, fts_tokenizer.as_deref())?;
         Self::migrate_fts_tokenizer(&conn, fts_tokenizer.as_deref())?;
         Self::migrate_fk_cascade(&conn)?;
+        Self::optimize_writes(&conn)?;
         conn.execute_batch("PRAGMA foreign_keys = ON")?;
+        let has_observed_at = conn
+            .prepare("SELECT content_observed_at FROM memories LIMIT 0")
+            .is_ok();
         Ok(Self {
+            has_observed_at,
+            has_use_clock: true,
+            session_pairs_derived: true,
             conn: Arc::new(Mutex::new(conn)),
             // No pool: a second connection to ":memory:" is a *different*
             // database, not another view of this one.
             readers: Vec::new(),
             next_reader: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
-            wing_cache: Arc::new(Mutex::new(LruCache::new(
-                NonZeroUsize::new(WING_CACHE_CAPACITY).unwrap(),
-            ))),
             fusion: false,
         })
+    }
+
+    /// Legacy resonance candidates. Both visibility and wing exclusion
+    /// precede the budget, so an invisible twin cannot displace a candidate.
+    pub fn cross_wing_spectrograms(
+        &self,
+        seed_wing: Option<&str>,
+        visibility: spectral_core::visibility::Visibility,
+        limit: usize,
+    ) -> anyhow::Result<Vec<SpectrogramRow>> {
+        let conn = self.read_conn();
+        let conn = conn.lock().map_err(|e| anyhow::anyhow!("lock: {e}"))?;
+        let mut stmt = conn.prepare_cached(&format!(
+            "SELECT s.memory_id, m.wing, s.entity_density, s.action_type,
+                    s.decision_polarity, s.causal_depth, s.emotional_valence,
+                    s.temporal_specificity, s.novelty, s.peak_dimensions
+             FROM memory_spectrogram s JOIN memories m ON m.id = s.memory_id
+             WHERE {VIS_RANK_SQL} >= ?1 AND (?2 IS NULL OR m.wing IS NOT ?2)
+             ORDER BY s.memory_id LIMIT ?3"
+        ))?;
+        let rows = stmt.query_map(
+            params![visibility_rank(visibility), seed_wing, limit],
+            |row| {
+                Ok(SpectrogramRow {
+                    memory_id: row.get(0)?,
+                    wing: row.get(1)?,
+                    entity_density: row.get(2)?,
+                    action_type: row.get(3)?,
+                    decision_polarity: row.get(4)?,
+                    causal_depth: row.get(5)?,
+                    emotional_valence: row.get(6)?,
+                    temporal_specificity: row.get(7)?,
+                    novelty: row.get(8)?,
+                    peak_dimensions: row.get(9)?,
+                })
+            },
+        )?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     /// Whether stemmed+unstemmed fusion is requested: the explicit config
@@ -483,7 +576,7 @@ impl SqliteStore {
         // so a crash between them can't leave `memories_fts_raw` present-but-empty
         // (which `fusion_index_present` would then treat as built, skipping the
         // repopulate forever).
-        conn.execute_batch(
+        conn.execute_batch(&format!(
             "BEGIN IMMEDIATE;
              CREATE VIRTUAL TABLE memories_fts_raw USING fts5(
                  content,
@@ -496,14 +589,69 @@ impl SqliteStore {
                  INSERT INTO memories_fts_raw(memories_fts_raw, rowid, content)
                  VALUES ('delete', old.rowid, old.content);
              END;
-             CREATE TRIGGER IF NOT EXISTS memories_au_raw AFTER UPDATE ON memories BEGIN
-                 INSERT INTO memories_fts_raw(memories_fts_raw, rowid, content)
-                 VALUES ('delete', old.rowid, old.content);
-                 INSERT INTO memories_fts_raw(rowid, content) VALUES (new.rowid, new.content);
-             END;
+             {RAW_FTS_UPDATE}
              INSERT INTO memories_fts_raw(rowid, content) SELECT rowid, content FROM memories;
              COMMIT;",
+        ))?;
+        Ok(())
+    }
+
+    fn optimize_writes(conn: &Connection) -> anyhow::Result<()> {
+        // The target index already covers links whose halls are equal.
+        // Keep the anchor index only for the remaining links. IS NOT also
+        // preserves legacy rows with a NULL target. The fingerprint hash
+        // already incorporates the wing, which we still verify in SQL.
+        let full_anchor: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_index_list('constellation_fingerprints')
+             WHERE name='idx_fp_wing_anchor_hall' AND partial=0)",
+            [],
+            |row| row.get(0),
         )?;
+        // Include the filter and projected fields so the capped peer
+        // read never needs the table pages holding the memory bodies.
+        let old_peer_index: bool = conn.query_row(
+            "SELECT count(*) = 3 FROM pragma_index_info('idx_memories_wing_recency')",
+            [],
+            |row| row.get(0),
+        )?;
+        let tx = conn.unchecked_transaction()?;
+        if old_peer_index {
+            tx.execute_batch("DROP INDEX IF EXISTS idx_memories_wing_recency")?;
+        }
+        if full_anchor {
+            tx.execute_batch("DROP INDEX IF EXISTS idx_fp_wing_anchor_hall")?;
+        }
+        tx.execute_batch(
+            "CREATE INDEX IF NOT EXISTS idx_memories_wing_recency
+                ON memories(wing, datetime(created_at) DESC, id DESC, signal_score, hall, created_at);
+             DROP INDEX IF EXISTS idx_fp_wing_hash;
+             CREATE INDEX IF NOT EXISTS idx_fp_hash ON constellation_fingerprints(fingerprint_hash);
+             CREATE INDEX IF NOT EXISTS idx_fp_wing_anchor_hall
+                ON constellation_fingerprints(wing, anchor_hall) WHERE anchor_hall IS NOT target_hall;
+             CREATE INDEX IF NOT EXISTS idx_fp_wing_target_hall
+                ON constellation_fingerprints(wing, target_hall);
+             CREATE INDEX IF NOT EXISTS idx_fp_anchor_id ON constellation_fingerprints(anchor_memory_id);
+             CREATE INDEX IF NOT EXISTS idx_fp_target_id ON constellation_fingerprints(target_memory_id);",
+        )?;
+        tx.commit()?;
+        // Upgrade legacy triggers without rebuilding either FTS table. A raw
+        // index can be present even on a handle with fusion disabled.
+        for (name, ddl) in [
+            ("memories_au", FTS_UPDATE),
+            ("memories_au_raw", RAW_FTS_UPDATE),
+        ] {
+            let upgrade: bool = conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='trigger'
+                 AND name=?1 AND sql LIKE '%AFTER UPDATE ON memories%')",
+                [name],
+                |row| row.get(0),
+            )?;
+            if upgrade {
+                let tx = conn.unchecked_transaction()?;
+                tx.execute_batch(&format!("DROP TRIGGER IF EXISTS {name}; {ddl}"))?;
+                tx.commit()?;
+            }
+        }
         Ok(())
     }
 
@@ -572,12 +720,7 @@ impl SqliteStore {
                  INSERT INTO memories_fts(memories_fts, rowid, key, content, description)
                  VALUES ('delete', old.rowid, old.key, old.content, COALESCE(old.description, ''));
              END;
-             CREATE TRIGGER memories_au AFTER UPDATE ON memories BEGIN
-                 INSERT INTO memories_fts(memories_fts, rowid, key, content, description)
-                 VALUES ('delete', old.rowid, old.key, old.content, COALESCE(old.description, ''));
-                 INSERT INTO memories_fts(rowid, key, content, description)
-                 VALUES (new.rowid, new.key, new.content, COALESCE(new.description, ''));
-             END;
+             {FTS_UPDATE}
 
              INSERT INTO memories_fts(rowid, key, content, description)
              SELECT rowid, key, content, COALESCE(description, '') FROM memories;
@@ -658,15 +801,7 @@ impl SqliteStore {
             -- ~0.13 ms (28-35% faster). Index maintenance is ~50% of ingest
             -- cost; see docs/internal/ingest-gap-decomposition-2026-08-03.md.
             CREATE INDEX IF NOT EXISTS idx_memories_signal ON memories(signal_score);
-            -- Recency-ordered wing scan for the capped fingerprint peer read
-            -- (`list_wing_memories_capped`). Expression index matches the query's
-            -- `ORDER BY datetime(created_at) DESC, id DESC` exactly, so the LIMIT
-            -- is satisfied by an index walk instead of sorting the whole wing in
-            -- a temp B-tree — removing the superlinear per-insert cost. Ordering
-            -- is byte-identical, so selected peers (and fingerprints) are unchanged.
-            CREATE INDEX IF NOT EXISTS idx_memories_wing_recency
-                ON memories(wing, datetime(created_at) DESC, id DESC);
-
+            -- optimize_writes installs the peer index after migrations.
             CREATE VIRTUAL TABLE IF NOT EXISTS memories_fts USING fts5(
                 key, content, description,
                 content=memories, content_rowid=rowid{fts_tok}
@@ -680,12 +815,7 @@ impl SqliteStore {
                 INSERT INTO memories_fts(memories_fts, rowid, key, content, description)
                 VALUES ('delete', old.rowid, old.key, old.content, COALESCE(old.description, ''));
             END;
-            CREATE TRIGGER IF NOT EXISTS memories_au AFTER UPDATE ON memories BEGIN
-                INSERT INTO memories_fts(memories_fts, rowid, key, content, description)
-                VALUES ('delete', old.rowid, old.key, old.content, COALESCE(old.description, ''));
-                INSERT INTO memories_fts(rowid, key, content, description)
-                VALUES (new.rowid, new.key, new.content, COALESCE(new.description, ''));
-            END;
+            {FTS_UPDATE}
 
             CREATE TABLE IF NOT EXISTS constellation_fingerprints (
                 id                TEXT PRIMARY KEY,
@@ -700,13 +830,6 @@ impl SqliteStore {
                 FOREIGN KEY (anchor_memory_id) REFERENCES memories(id) ON DELETE CASCADE,
                 FOREIGN KEY (target_memory_id) REFERENCES memories(id) ON DELETE CASCADE
             );
-            CREATE INDEX IF NOT EXISTS idx_fp_hash ON constellation_fingerprints(fingerprint_hash);
-            CREATE INDEX IF NOT EXISTS idx_fp_wing_hash
-                ON constellation_fingerprints(wing, fingerprint_hash);
-            CREATE INDEX IF NOT EXISTS idx_fp_wing_anchor_hall
-                ON constellation_fingerprints(wing, anchor_hall);
-            CREATE INDEX IF NOT EXISTS idx_fp_wing_target_hall
-                ON constellation_fingerprints(wing, target_hall);
 
             CREATE TABLE IF NOT EXISTS memory_spectrogram (
                 memory_id         TEXT PRIMARY KEY,
@@ -734,7 +857,9 @@ impl SqliteStore {
                 updated_at     TEXT NOT NULL DEFAULT (datetime('now'))
             );
             CREATE INDEX IF NOT EXISTS idx_episodes_started_at ON episodes(started_at);
-            CREATE INDEX IF NOT EXISTS idx_episodes_wing ON episodes(wing);
+            -- Both lookup on ingest and per-wing listing use this order.
+            CREATE INDEX IF NOT EXISTS idx_episodes_wing_recent ON episodes(wing, ended_at DESC, id);
+            DROP INDEX IF EXISTS idx_episodes_wing;
 
             CREATE TABLE IF NOT EXISTS memory_annotations (
                 id          TEXT PRIMARY KEY,
@@ -905,12 +1030,32 @@ impl SqliteStore {
                 FOREIGN KEY (memory_id) REFERENCES memories(id)
                     ON DELETE CASCADE
             );
-            CREATE INDEX IF NOT EXISTS idx_turn_members_memory
-                ON turn_members(memory_id);
             CREATE INDEX IF NOT EXISTS idx_turn_members_outcome
                 ON turn_members(outcome);",
         )?;
 
+        // Do not backfill use evidence for old deliveries. Neither the old
+        // bytes nor the visibility of those conversations can be inferred.
+        if conn
+            .prepare("SELECT delivered_hash FROM turn_members LIMIT 0")
+            .is_err()
+        {
+            conn.execute_batch("ALTER TABLE turn_members ADD COLUMN delivered_hash TEXT")?;
+        }
+        if conn
+            .prepare("SELECT scope_rank FROM turn_members LIMIT 0")
+            .is_err()
+        {
+            conn.execute_batch("ALTER TABLE turn_members ADD COLUMN scope_rank INTEGER")?;
+        }
+
+        // Opt-in only. Old turns cannot be retroactively paired with cues.
+        if conn
+            .prepare("SELECT situation_hash FROM turn_members LIMIT 0")
+            .is_err()
+        {
+            conn.execute_batch("ALTER TABLE turn_members ADD COLUMN situation_hash BLOB")?;
+        }
         // voided_at column (turn-void verb, dispatch 2026-08-06n): marks a
         // turn abandoned before adjudication. Additive; NULL for every turn
         // that predates the verb.
@@ -926,6 +1071,30 @@ impl SqliteStore {
         if !has_voided_at {
             conn.execute_batch("ALTER TABLE turn_events ADD COLUMN voided_at TEXT DEFAULT NULL")?;
         }
+
+        encounter::install_use_clock(conn)?;
+
+        // A content hash alone cannot distinguish an old version from
+        // a later, backdated restoration of the same bytes. Break existing
+        // links at edit time, even when the caller edits through another handle.
+        conn.execute_batch(
+            "CREATE INDEX IF NOT EXISTS idx_turn_situation ON turn_members(situation_hash)
+             WHERE situation_hash IS NOT NULL;
+             CREATE TRIGGER IF NOT EXISTS situation_content_change
+             AFTER UPDATE OF content ON memories WHEN OLD.content IS NOT NEW.content
+             BEGIN
+                 UPDATE turn_members SET situation_hash=NULL
+                 WHERE memory_id=OLD.id AND situation_hash IS NOT NULL;
+             END;
+             CREATE TRIGGER IF NOT EXISTS situation_close
+             AFTER UPDATE OF committed_at, voided_at ON turn_events
+             WHEN NEW.committed_at IS NOT NULL OR NEW.voided_at IS NOT NULL
+             BEGIN
+                 UPDATE turn_members SET situation_hash=NULL
+                 WHERE occurrence_id=NEW.occurrence_id AND situation_hash IS NOT NULL
+                   AND (NEW.voided_at IS NOT NULL OR +outcome='unreported');
+             END;",
+        )?;
 
         // declarative_density column
         let mut has_declarative_density = false;
@@ -1051,6 +1220,28 @@ impl SqliteStore {
             CREATE INDEX IF NOT EXISTS idx_memory_sessions_session
                 ON memory_sessions(session_id);",
         )?;
+        // Two memories saved in the same session count as retrieved together
+        // once per session. That is worked out from `memory_sessions` when
+        // read, and `co_retrieval_pairs` holds only retrieval events. Earlier
+        // versions also stored a row for every pair in a session, which is
+        // quadratic. Remove those once, so they are not counted twice.
+        let derived = conn
+            .prepare("SELECT sessions FROM co_retrieval_state LIMIT 0")
+            .is_ok();
+        if !derived {
+            let tx = conn.unchecked_transaction()?;
+            tx.execute_batch(
+                "UPDATE co_retrieval_pairs SET co_count = co_count - (
+                     SELECT count(*) FROM memory_sessions a JOIN memory_sessions b
+                       ON b.session_id = a.session_id
+                      AND b.memory_id = co_retrieval_pairs.memory_id_b
+                     WHERE a.memory_id = co_retrieval_pairs.memory_id_a);
+                 DELETE FROM co_retrieval_pairs WHERE co_count <= 0;
+                 CREATE TABLE co_retrieval_state (sessions INTEGER NOT NULL);
+                 INSERT INTO co_retrieval_state VALUES (1);",
+            )?;
+            tx.commit()?;
+        }
 
         // session_id column on retrieval_events
         let mut has_session_id = false;
@@ -1083,6 +1274,27 @@ impl SqliteStore {
         }
         conn.execute_batch(
             "CREATE INDEX IF NOT EXISTS idx_memories_content_hash ON memories(content_hash)",
+        )?;
+
+        if conn
+            .prepare("SELECT content_observed_at FROM memories LIMIT 0")
+            .is_err()
+        {
+            conn.execute_batch("ALTER TABLE memories ADD COLUMN content_observed_at TEXT")?;
+        }
+
+        // Track only local edits to the scoped recognition projection. This
+        // counter participates in rollback. data_version covers other writers.
+        conn.execute_batch(
+            "CREATE TEMP TABLE IF NOT EXISTS recognition_changes(n INTEGER NOT NULL, last_id TEXT);
+             INSERT INTO recognition_changes(n) SELECT 0 WHERE NOT EXISTS (SELECT 1 FROM recognition_changes);
+             CREATE TEMP TRIGGER IF NOT EXISTS scope_insert AFTER INSERT ON main.memories
+               BEGIN UPDATE recognition_changes SET n=n+1, last_id=NEW.id; END;
+             CREATE TEMP TRIGGER IF NOT EXISTS scope_delete AFTER DELETE ON main.memories
+               BEGIN UPDATE recognition_changes SET n=n+1, last_id=NULL; END;
+             CREATE TEMP TRIGGER IF NOT EXISTS scope_update
+               AFTER UPDATE OF id,key,visibility,content,content_hash,created_at,content_observed_at,valid_from,valid_to ON main.memories
+               BEGIN UPDATE recognition_changes SET n=n+1, last_id=CASE WHEN OLD.id=NEW.id THEN NEW.id END; END;"
         )?;
 
         // Signed-provenance columns (PR #1): authenticated authoring brain and
@@ -1234,16 +1446,7 @@ impl SqliteStore {
                      ALTER TABLE constellation_fingerprints_new RENAME TO constellation_fingerprints",
                 )?;
 
-                // Step 5: Recreate indexes
-                conn.execute_batch(
-                    "CREATE INDEX IF NOT EXISTS idx_fp_hash ON constellation_fingerprints(fingerprint_hash);
-                     CREATE INDEX IF NOT EXISTS idx_fp_wing_hash
-                         ON constellation_fingerprints(wing, fingerprint_hash);
-                     CREATE INDEX IF NOT EXISTS idx_fp_wing_anchor_hall
-                         ON constellation_fingerprints(wing, anchor_hall);
-                     CREATE INDEX IF NOT EXISTS idx_fp_wing_target_hall
-                         ON constellation_fingerprints(wing, target_hall)",
-                )?;
+                // optimize_writes installs the current indexes after migration.
             }
 
             if needs_spec_migration {
@@ -1403,6 +1606,27 @@ impl SqliteStore {
     // against a store that has since changed is unreproducible in principle —
     // you cannot even state what it was measuring.
 
+    /// Snapshot currently valid documents at one clearance. Apply the scope
+    /// before computing *any* corpus statistics, including length and IDF.
+    pub fn document_index(
+        &self,
+        visibility: spectral_core::visibility::Visibility,
+    ) -> anyhow::Result<crate::document::DocumentIndex> {
+        let mut index = crate::document::DocumentIndex::empty(visibility);
+        self.refresh_document_index(&mut index)?;
+        Ok(index)
+    }
+
+    /// Resolve through the unique key index. Imported rows can carry an
+    /// object id instead of the native key-derived id.
+    pub fn memory_by_key(&self, key: &str) -> anyhow::Result<Option<Memory>> {
+        let conn = self.read_conn();
+        let conn = conn.lock().map_err(|e| anyhow::anyhow!("lock: {e}"))?;
+        let sql = format!("SELECT {MEMORY_COLUMNS} FROM memories WHERE key = ?1");
+        let mut stmt = conn.prepare_cached(&sql)?;
+        Ok(stmt.query_row([key], memory_from_row).optional()?)
+    }
+
     /// Mark a memory no longer true in the world as of `valid_to`.
     ///
     /// **Never deletes.** The row stays queryable through
@@ -1418,8 +1642,6 @@ impl SqliteStore {
             "UPDATE memories SET valid_to = ?1, updated_at = datetime('now') WHERE key = ?2",
             params![valid_to, key],
         )?;
-        drop(conn);
-        self.invalidate_wing_cache();
         Ok(n > 0)
     }
 
@@ -1455,8 +1677,6 @@ impl SqliteStore {
             "UPDATE memories SET valid_from = ?1, updated_at = datetime('now') WHERE key = ?2",
             params![valid_from, key],
         )?;
-        drop(conn);
-        self.invalidate_wing_cache();
         Ok(n > 0)
     }
 
@@ -1472,14 +1692,6 @@ impl SqliteStore {
         }
     }
 
-    /// Drop the entire wing read-cache. Call after ANY mutation that changes,
-    /// removes, or adds a memory outside the `MemoryStore` write/delete methods —
-    /// e.g. the federation import/tombstone paths mutate `memories` directly and
-    /// would otherwise keep serving a stale (or deleted) row from `wing_search`.
-    pub(crate) fn invalidate_wing_cache(&self) {
-        wing_cache_clear(&self.wing_cache);
-    }
-
     /// Physically erase logically-deleted content from the database file — the
     /// physical half of "verified forgetting" (deletion-guarantees claim D4).
     ///
@@ -1491,10 +1703,13 @@ impl SqliteStore {
     /// 2. The WAL file — old frames persist until a truncating checkpoint.
     /// 3. Free pages in the main file — reclaimed only by `VACUUM`.
     ///
-    /// This runs all three, in that order. After it returns, a byte-scan of
-    /// the `.db`/`-wal` files must not find deleted content (enforced by
+    /// This runs all three, in that order. After it returns `Ok`, a byte-scan
+    /// of the `.db`/`-wal` files must not find deleted content (enforced by
     /// `deletion_guarantees.rs`, claim D4). Blocking and O(db size); intended
     /// for explicit right-to-be-forgotten flows, not the hot path.
+    ///
+    /// Returns SQLite's busy error if another connection keeps the WAL in use
+    /// past the busy timeout. Deleted content may then still be on disk.
     pub fn vacuum(&self) -> anyhow::Result<()> {
         let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("lock: {e}"))?;
         // Merge FTS5 segments so logically-deleted term entries are dropped
@@ -1505,33 +1720,36 @@ impl SqliteStore {
                 "INSERT INTO memories_fts_raw(memories_fts_raw) VALUES('optimize')",
             )?;
         }
-        // Truncate the WAL (drops old frames containing pre-delete pages),
-        // then rebuild the main file (drops free pages). wal_checkpoint is a
-        // statement returning a row; VACUUM must run outside a transaction.
-        conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
-        conn.execute_batch("VACUUM")?;
-        // In WAL mode, VACUUM writes the rebuilt image through the WAL — the
-        // main file keeps its pre-vacuum pages until a checkpoint moves the
-        // new image in and truncates. Without this final checkpoint the
-        // deleted bytes survive in the main file (caught by the D4 byte-scan).
-        conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
+        rebuild(&conn)?;
         Ok(())
     }
 }
 
-/// Drop a single wing's cached entry (a mutation confined to one known wing).
-/// Recovers a poisoned lock: the cache is derived state, so clearing it after a
-/// panic is always safe — skipping would serve stale rows forever.
-fn wing_cache_pop(cache: &Arc<Mutex<LruCache<String, Vec<MemoryHit>>>>, wing: &str) {
-    cache.lock().unwrap_or_else(|e| e.into_inner()).pop(wing);
+/// Rewrite a database file without its free pages or old WAL frames.
+/// `VACUUM` must run outside a transaction.
+pub fn rebuild(conn: &Connection) -> rusqlite::Result<()> {
+    // Drop old frames first. This also stops before the O(db size) rewrite
+    // when a reader would keep the result stuck in the WAL.
+    truncate_wal(conn)?;
+    conn.execute_batch("VACUUM")?;
+    // In WAL mode, VACUUM writes the rebuilt image through the WAL — the
+    // main file keeps its pre-vacuum pages until a checkpoint moves the
+    // new image in and truncates. Without this final checkpoint the
+    // deleted bytes survive in the main file (caught by the D4 byte-scan).
+    truncate_wal(conn)
 }
 
-/// Drop every cached wing (a mutation whose affected wing(s) aren't cheaply known,
-/// or that spans many). Correctness over cache-hit rate — these paths are rare
-/// relative to reads, so the next `wing_search` simply repopulates.
-fn wing_cache_clear(cache: &Arc<Mutex<LruCache<String, Vec<MemoryHit>>>>) {
-    // Recover a poisoned lock: clearing derived cache state is always safe.
-    cache.lock().unwrap_or_else(|e| e.into_inner()).clear();
+/// SQLite reports a blocked checkpoint in the first column of its result row
+/// and still returns success, so the row has to be read.
+fn truncate_wal(conn: &Connection) -> rusqlite::Result<()> {
+    let blocked: bool = conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get(0))?;
+    if blocked {
+        return Err(rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_BUSY),
+            Some("another connection is using the write-ahead log".into()),
+        ));
+    }
+    Ok(())
 }
 
 /// Standard column list for memory queries.
@@ -1594,6 +1812,11 @@ fn memory_from_row(row: &rusqlite::Row) -> rusqlite::Result<Memory> {
     })
 }
 
+fn document_row<'a>(key: &'a str, text: &'a str) -> (&'a str, &'a str, &'a str) {
+    let (title, body) = text.split_once('\n').unwrap_or(("", text));
+    (key, title, body)
+}
+
 fn memory_hit_from_row(row: &rusqlite::Row, hits: usize) -> rusqlite::Result<MemoryHit> {
     let device_blob: Option<Vec<u8>> = row.get(8)?;
     let device_id = device_blob.and_then(|b| <[u8; 32]>::try_from(b.as_slice()).ok());
@@ -1619,94 +1842,343 @@ fn memory_hit_from_row(row: &rusqlite::Row, hits: usize) -> rusqlite::Result<Mem
     })
 }
 
+/// Admit only labels this audience may see. A `Private` audience admits every
+/// label, so it needs no predicate. Use this inside the query, before `LIMIT`.
+/// Filtering afterwards lets rows the caller may not see use up the results.
+fn visible_clause(visibility: spectral_core::visibility::Visibility) -> String {
+    match visibility_rank(visibility) {
+        0 => String::new(),
+        rank => format!(" AND {VIS_RANK_SQL} >= {rank}"),
+    }
+}
+
+/// The same words as a MATCH expression for each full-text index.
+struct WordQuery {
+    stemmed: String,
+    raw: String,
+}
+
+impl WordQuery {
+    /// See [`MAX_FTS_TERMS`]: this is the single chokepoint that caps them.
+    fn new(words: &[String]) -> Self {
+        let words = &words[..words.len().min(MAX_FTS_TERMS)];
+        let join = |term: fn(&str) -> String| {
+            let terms = words.iter().filter(|w| !w.is_empty()).map(|w| term(w));
+            terms.collect::<Vec<_>>().join(" OR ")
+        };
+        Self {
+            stemmed: join(stemmed_match_term),
+            raw: join(raw_match_term),
+        }
+    }
+}
+
+/// Rank by words with BM25, over everything or within one wing. Notes already
+/// merged into a summary are left out.
+fn word_search(
+    conn: &Connection,
+    fusion: bool,
+    words: &WordQuery,
+    max_results: usize,
+    visibility: spectral_core::visibility::Visibility,
+    wing: Option<&str>,
+) -> anyhow::Result<Vec<MemoryHit>> {
+    if words.stemmed.is_empty() {
+        return Ok(Vec::new());
+    }
+    // The unary + keeps the full-text index driving the query. The wing's own
+    // index would probe it once for every note in the wing.
+    let scope = format!(
+        "{}{}",
+        visible_clause(visibility),
+        if wing.is_some() {
+            " AND +m.wing = ?3"
+        } else {
+            ""
+        }
+    );
+    let search = |table: &str, weights: &str, columns: &str| {
+        // `, m.id` is a total order on top of bm25: without it the row
+        // that survives `LIMIT` among equally-scored documents is
+        // whatever SQLite's plan happens to emit first. `id` is
+        // `key_to_id(key)` — a fixed-width hash of the memory key, so
+        // the order reproduces across independently-built brains, and
+        // it is the same key the fusion path already tiebreaks on.
+        format!(
+            "SELECT {columns}
+             FROM {table} f
+             JOIN memories m ON m.rowid = f.rowid
+             WHERE {table} MATCH ?1
+               AND m.key NOT IN (SELECT source_key FROM consolidation_edges)
+               {scope}
+             ORDER BY bm25({table}{weights}), m.id LIMIT ?2"
+        )
+    };
+    let columns = format!("m.{}", MEMORY_COLUMNS.replace(", ", ", m."));
+    const WEIGHTS: &str = ", 1.0, 1.0, 0.5";
+
+    if !fusion {
+        let mut stmt = conn.prepare(&search("memories_fts", WEIGHTS, &columns))?;
+        let limit = max_results as i64;
+        let mut bound: Vec<&dyn rusqlite::ToSql> = vec![&words.stemmed, &limit];
+        bound.extend(wing.iter().map(|w| w as &dyn rusqlite::ToSql));
+        let rows = stmt.query_map(bound.as_slice(), |row| memory_hit_from_row(row, 0))?;
+        return Ok(rows.collect::<rusqlite::Result<_>>()?);
+    }
+
+    // ── Stemmed + unstemmed RRF fusion ──
+    // Pull a deeper list from each channel so fusion can promote a
+    // channel-specific winner that sits just past `max_results` in the
+    // other channel, then fuse by rank and take the top `max_results`.
+    let depth = (max_results.saturating_mul(2)).max(50) as i64;
+    // Each channel's RESULT POSITION is the RRF input, so an
+    // untiebroken channel ORDER BY perturbs the fused score for every
+    // tied document — the `.then(a.0.cmp(&b.0))` below only breaks
+    // ties in the fused score, one layer too late. Same `m.id` key.
+    let ranked_ids = |table: &str, weights: &str, query: &str| -> anyhow::Result<Vec<String>> {
+        let mut stmt = conn.prepare(&search(table, weights, "m.id"))?;
+        let mut bound: Vec<&dyn rusqlite::ToSql> = vec![&query, &depth];
+        bound.extend(wing.iter().map(|w| w as &dyn rusqlite::ToSql));
+        let rows = stmt.query_map(bound.as_slice(), |r| r.get::<_, String>(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    };
+    let porter = ranked_ids("memories_fts", WEIGHTS, &words.stemmed)?;
+    let raw = ranked_ids("memories_fts_raw", "", &words.raw)?;
+
+    // RRF (Cormack 2009), k=60. Rank-based → no normalization across the
+    // two BM25 scales. Deterministic tie-break by id.
+    const RRF_K: f64 = 60.0;
+    let mut score: std::collections::HashMap<String, f64> = std::collections::HashMap::new();
+    for list in [&porter, &raw] {
+        for (rank, id) in list.iter().enumerate() {
+            *score.entry(id.clone()).or_insert(0.0) += 1.0 / (RRF_K + (rank + 1) as f64);
+        }
+    }
+    let mut fused: Vec<(String, f64)> = score.into_iter().collect();
+    fused.sort_by(|a, b| {
+        b.1.partial_cmp(&a.1)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then(a.0.cmp(&b.0))
+    });
+    fused.truncate(max_results);
+    if fused.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    // Fetch the fused ids and re-emit in fused order.
+    let placeholders = fused.iter().map(|_| "?").collect::<Vec<_>>().join(",");
+    let sql = format!("SELECT {columns} FROM memories m WHERE m.id IN ({placeholders})");
+    let mut stmt = conn.prepare(&sql)?;
+    let ids = rusqlite::params_from_iter(fused.iter().map(|(id, _)| id));
+    let rows = stmt.query_map(ids, |row| memory_hit_from_row(row, 0))?;
+    let mut by_id = std::collections::HashMap::new();
+    for row in rows {
+        let hit = row?;
+        by_id.insert(hit.id.clone(), hit);
+    }
+    Ok(fused
+        .into_iter()
+        .filter_map(|(id, _)| by_id.remove(&id))
+        .collect())
+}
+
+/// Memories retrieved with `?1`, one row per stored pair and one per shared
+/// session, unless the last rebuild left sessions out.
+fn co_retrieval_neighbors(sessions: bool) -> &'static str {
+    if sessions {
+        "SELECT memory_id_b AS rid, co_count AS n FROM co_retrieval_pairs WHERE memory_id_a = ?1
+         UNION ALL
+         SELECT memory_id_a, co_count FROM co_retrieval_pairs WHERE memory_id_b = ?1
+         UNION ALL
+         SELECT b.memory_id, 1 FROM memory_sessions a JOIN memory_sessions b
+           ON b.session_id = a.session_id AND b.memory_id <> a.memory_id
+         WHERE a.memory_id = ?1 AND (SELECT sessions FROM co_retrieval_state)"
+    } else {
+        "SELECT memory_id_b AS rid, co_count AS n FROM co_retrieval_pairs WHERE memory_id_a = ?1
+         UNION ALL
+         SELECT memory_id_a, co_count FROM co_retrieval_pairs WHERE memory_id_b = ?1"
+    }
+}
+
+/// Record that a memory was saved in a session. Returns how many memories it
+/// now shares the session with, or 0 if it was already recorded.
+fn join_session(conn: &Connection, memory_id: &str, session_id: &str) -> anyhow::Result<usize> {
+    let inserted = conn
+        .prepare_cached(
+            "INSERT OR IGNORE INTO memory_sessions (memory_id, session_id) VALUES (?1, ?2)",
+        )?
+        .execute(params![memory_id, session_id])?;
+    if inserted == 0 {
+        return Ok(0);
+    }
+    let peers: i64 = conn
+        .prepare_cached("SELECT count(*) - 1 FROM memory_sessions WHERE session_id = ?1")?
+        .query_row(params![session_id], |row| row.get(0))?;
+    Ok(peers as usize)
+}
+
+/// [`MemoryStore::join_episode`] in one statement, so concurrent saves into
+/// one episode all count.
+fn join_episode(conn: &Connection, join: &EpisodeJoin) -> anyhow::Result<()> {
+    conn.prepare_cached(
+        "INSERT INTO episodes (id, started_at, ended_at, memory_count, wing, summary_preview,
+                               created_at, updated_at)
+         VALUES (?1, ?2, ?2, 1, ?3, ?4, datetime('now'), datetime('now'))
+         ON CONFLICT(id) DO UPDATE SET
+            ended_at = excluded.ended_at,
+            memory_count = episodes.memory_count + 1,
+            summary_preview = CASE
+                WHEN ?5 > 0.5 AND episodes.summary_preview IS NOT NULL
+                 AND (length(CAST(episodes.summary_preview AS BLOB)) < 10 OR ?5 > 0.8)
+                THEN excluded.summary_preview ELSE episodes.summary_preview END,
+            updated_at = datetime('now')",
+    )?
+    .execute(params![
+        join.id,
+        join.at,
+        join.wing,
+        join.preview,
+        join.signal_score
+    ])?;
+    Ok(())
+}
+
+/// What one save writes besides the memory row and its links.
+#[derive(Debug, Clone, Copy)]
+pub struct SaveExtras<'a> {
+    pub episode: &'a EpisodeJoin,
+    pub declarative_density: f64,
+    pub session_id: Option<&'a str>,
+}
+
+/// The stored fields that a memory's signature covers.
+#[derive(Debug, Clone, Copy)]
+pub struct StoredVersion<'a> {
+    pub key: &'a str,
+    pub content_hash: &'a str,
+    pub created_at: &'a str,
+    pub visibility: &'a str,
+}
+
+impl SqliteStore {
+    /// Save a memory with its links, episode, session, declarative density
+    /// and signature in one transaction. Either all of it is saved or none.
+    ///
+    /// `sign` returns the brain ID and signature for the stored version. As
+    /// before, it runs on every save of a row stored under `memory.id`. A row
+    /// imported under another ID keeps its author's signature, though it
+    /// takes this save's density and session.
+    pub fn write_remembered(
+        &self,
+        memory: &Memory,
+        fingerprints: &[Fingerprint],
+        extras: SaveExtras<'_>,
+        sign: impl FnOnce(StoredVersion<'_>) -> ([u8; 32], Vec<u8>),
+    ) -> anyhow::Result<WriteOutcome> {
+        let mut conn = self.conn.lock().map_err(|e| anyhow::anyhow!("lock: {e}"))?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        join_episode(&tx, extras.episode)?;
+        let outcome = write_memory_in_tx(&tx, memory, fingerprints)?;
+        // An imported row keeps its own ID, so find the row by key.
+        type Stored = (String, Option<String>, Option<String>, String);
+        let (id, hash, created_at, visibility): Stored = tx
+            .prepare_cached(
+                "SELECT id, content_hash, created_at, visibility FROM memories WHERE key = ?1",
+            )?
+            .query_row(params![memory.key], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+            })?;
+        if let Some(session) = extras.session_id.filter(|s| !s.is_empty()) {
+            join_session(&tx, &id, session)?;
+        }
+        tx.prepare_cached("UPDATE memories SET declarative_density = ?1 WHERE id = ?2")?
+            .execute(params![extras.declarative_density, id])?;
+        let own = id == memory.id;
+        if let (true, Some(content_hash), Some(created_at)) = (own, hash, created_at) {
+            let (brain, signature) = sign(StoredVersion {
+                key: &memory.key,
+                content_hash: &content_hash,
+                created_at: &created_at,
+                visibility: &visibility,
+            });
+            tx.prepare_cached(
+                "UPDATE memories SET source_brain_id = ?1, signature = ?2 WHERE id = ?3",
+            )?
+            .execute(params![&brain[..], signature, id])?;
+        }
+        tx.commit()?;
+        Ok(outcome)
+    }
+}
+
 /// The per-memory transactional write body shared by [`MemoryStore::write`]
 /// (its own transaction) and the batched override (one transaction per
-/// batch). Returns the outcome and the STORED wing, so the caller can
-/// invalidate the wing cache after its commit.
+/// batch).
 fn write_memory_in_tx(
     tx: &rusqlite::Transaction<'_>,
     memory: &Memory,
     fingerprints: &[Fingerprint],
-) -> anyhow::Result<(WriteOutcome, Option<String>)> {
+) -> anyhow::Result<WriteOutcome> {
     // Compute content hash of incoming content.
     let incoming_hash = blake3::hash(memory.content.as_bytes()).to_hex().to_string();
 
-    // Probe for existing row. Also read the STORED wing: a content update
-    // keeps the row's existing wing, but the incoming `memory.wing` may
-    // differ (classification is content-driven), so cache invalidation
-    // must target the stored wing, not just the incoming one.
-    // `prepare_cached`, not `query_row`: this probe runs on EVERY write,
-    // and `query_row` re-parses the SQL each time. Same fix as the
-    // per-member insert in the turn delivery path.
-    let existing: Option<(Option<String>, String, Option<String>)> = tx
-        .prepare_cached("SELECT content_hash, content, wing FROM memories WHERE key = ?1")
-        .and_then(|mut stmt| {
-            stmt.query_row(params![memory.key], |row| {
-                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
-            })
+    // Only read the previous document for legacy rows without a hash.
+    // An imported row's ID may differ from the ID derived from its key.
+    let existing = tx
+        .prepare_cached(
+            "SELECT id, content_hash, CASE WHEN content_hash IS NULL THEN content END
+             FROM memories WHERE key = ?1",
+        )?
+        .query_row(params![memory.key], |row| {
+            let hash = row.get::<_, Option<String>>(1)?;
+            let backfill = hash.is_none();
+            let revision = match hash {
+                Some(h) => h,
+                None => blake3::hash(row.get_ref(2)?.as_str()?.as_bytes())
+                    .to_hex()
+                    .to_string(),
+            };
+            Ok((row.get::<_, String>(0)?, revision, backfill))
         })
-        .ok();
-    let stored_wing: Option<String> = existing.as_ref().and_then(|(_, _, w)| w.clone());
+        .optional()?;
 
     let outcome = match existing {
         None => {
-            // Case 1: No existing row — insert.
-            if memory.created_at.is_some() {
-                tx.prepare_cached(
-                            "INSERT INTO memories (id, key, content, wing, hall, signal_score, visibility,
-                                                   source, device_id, confidence, created_at, content_hash,
-                                                   source_brain_id, signature)
-                             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
-                        )?
-                        .execute(
-                            params![
-                                memory.id,
-                                memory.key,
-                                memory.content,
-                                memory.wing,
-                                memory.hall,
-                                memory.signal_score,
-                                memory.visibility,
-                                memory.source,
-                                memory.device_id.as_ref().map(|b| b.as_slice()),
-                                memory.confidence,
-                                memory.created_at,
-                                incoming_hash,
-                                memory.source_brain_id.as_ref().map(|b| b.as_slice()),
-                                memory.signature.as_deref(),
-                            ],
-                        )?;
+            // Include the episode in the insert so the row and episode
+            // index need no immediate update. Preserve the DB creation-time
+            // default when an explicit timestamp was not supplied.
+            let sql = if memory.created_at.is_some() {
+                "INSERT INTO memories (id, key, content, wing, hall, signal_score, visibility,
+                    source, device_id, confidence, content_hash, source_brain_id, signature,
+                    episode_id, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)"
             } else {
-                tx.prepare_cached(
-                    "INSERT INTO memories (id, key, content, wing, hall, signal_score, visibility,
-                                                   source, device_id, confidence, content_hash,
-                                                   source_brain_id, signature)
-                             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
-                )?
-                .execute(params![
-                    memory.id,
-                    memory.key,
-                    memory.content,
-                    memory.wing,
-                    memory.hall,
-                    memory.signal_score,
-                    memory.visibility,
-                    memory.source,
-                    memory.device_id.as_ref().map(|b| b.as_slice()),
-                    memory.confidence,
-                    incoming_hash,
-                    memory.source_brain_id.as_ref().map(|b| b.as_slice()),
-                    memory.signature.as_deref(),
-                ])?;
-            }
-
-            // Set episode_id if provided
-            if let Some(ref ep_id) = memory.episode_id {
-                tx.execute(
-                    "UPDATE memories SET episode_id = ?1 WHERE id = ?2",
-                    params![ep_id, memory.id],
-                )?;
-            }
+                "INSERT INTO memories (id, key, content, wing, hall, signal_score, visibility,
+                    source, device_id, confidence, content_hash, source_brain_id, signature,
+                    episode_id, content_observed_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)"
+            };
+            let observed_at = memory
+                .created_at
+                .is_none()
+                .then(|| chrono::Utc::now().to_rfc3339());
+            tx.prepare_cached(sql)?.execute(params![
+                memory.id,
+                memory.key,
+                memory.content,
+                memory.wing,
+                memory.hall,
+                memory.signal_score,
+                memory.visibility,
+                memory.source,
+                memory.device_id.as_ref().map(|b| b.as_slice()),
+                memory.confidence,
+                incoming_hash,
+                memory.source_brain_id.as_ref().map(|b| b.as_slice()),
+                memory.signature.as_deref(),
+                memory.episode_id,
+                memory.created_at.as_ref().or(observed_at.as_ref()),
+            ])?;
             // Set compaction_tier if provided
             if let Some(tier) = memory.compaction_tier {
                 tx.execute(
@@ -1722,89 +2194,134 @@ fn write_memory_in_tx(
                 )?;
             }
 
-            // Write fingerprints for new memory.
-            for fp in fingerprints {
-                tx.execute(
-                    "INSERT OR IGNORE INTO constellation_fingerprints
-                             (id, fingerprint_hash, anchor_memory_id, target_memory_id,
-                              wing, anchor_hall, target_hall, time_delta_bucket, created_at)
-                             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, datetime('now'))",
-                    params![
-                        fp.id,
-                        fp.hash,
-                        fp.anchor_memory_id,
-                        fp.target_memory_id,
-                        fp.wing,
-                        fp.anchor_hall,
-                        fp.target_hall,
-                        fp.time_delta_bucket,
-                    ],
-                )?;
-            }
-
             WriteOutcome::Inserted
         }
-        Some((existing_hash, existing_content, _)) => {
-            // Resolve effective hash: use stored hash, or compute from existing content if NULL.
-            let effective_existing_hash = existing_hash.unwrap_or_else(|| {
-                blake3::hash(existing_content.as_bytes())
-                    .to_hex()
-                    .to_string()
-            });
-
-            if effective_existing_hash == incoming_hash {
-                // Case 2: Same content — true no-op. Preserve all fields.
-                // Backfill content_hash if it was NULL.
-                tx.execute(
-                    "UPDATE memories SET content_hash = ?1 WHERE key = ?2 AND content_hash IS NULL",
-                    params![incoming_hash, memory.key],
-                )?;
-                // Skip fingerprint rewrites entirely.
-                WriteOutcome::NoOp
-            } else {
-                // Case 3: Content differs — update content only, preserve everything else.
-                tx.execute(
-                            "UPDATE memories SET content = ?1, content_hash = ?2, updated_at = datetime('now') WHERE key = ?3",
-                            params![memory.content, incoming_hash, memory.key],
-                        )?;
-
-                // Rewrite fingerprints (content changed, so fingerprints may differ).
-                // Get the memory id for the existing row.
-                let mem_id: String = tx.query_row(
-                    "SELECT id FROM memories WHERE key = ?1",
-                    params![memory.key],
-                    |row| row.get(0),
-                )?;
-                // Delete old fingerprints for this memory.
-                tx.execute(
-                            "DELETE FROM constellation_fingerprints WHERE anchor_memory_id = ?1 OR target_memory_id = ?1",
-                            params![mem_id],
-                        )?;
-                // Write new fingerprints.
-                for fp in fingerprints {
+        Some((mem_id, revision, backfill)) => {
+            if revision == incoming_hash {
+                if backfill {
                     tx.execute(
-                        "INSERT OR IGNORE INTO constellation_fingerprints
-                                 (id, fingerprint_hash, anchor_memory_id, target_memory_id,
-                                  wing, anchor_hall, target_hall, time_delta_bucket, created_at)
-                                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, datetime('now'))",
-                        params![
-                            fp.id,
-                            fp.hash,
-                            fp.anchor_memory_id,
-                            fp.target_memory_id,
-                            fp.wing,
-                            fp.anchor_hall,
-                            fp.target_hall,
-                            fp.time_delta_bucket,
-                        ],
+                        "UPDATE memories SET content_hash = ?1 WHERE key = ?2 AND content_hash IS NULL",
+                        params![incoming_hash, memory.key],
                     )?;
                 }
+                WriteOutcome::NoOp
+            } else {
+                // Row creation still anchors the signed identity. Encounter
+                // chronology instead follows this revision's time and episode.
+                tx.execute(
+                    "UPDATE memories SET content = ?1, content_hash = ?2, updated_at = datetime('now'),
+                         content_observed_at = ?4, episode_id = ?5 WHERE key = ?3",
+                    params![memory.content, incoming_hash, memory.key,
+                        memory.created_at.clone().unwrap_or_else(|| chrono::Utc::now().to_rfc3339()),
+                        memory.episode_id],
+                )?;
 
+                tx.prepare_cached(
+                    "DELETE FROM constellation_fingerprints WHERE anchor_memory_id = ?1 OR target_memory_id = ?1",
+                )?.execute(params![mem_id])?;
                 WriteOutcome::ContentUpdated
             }
         }
     };
-    Ok((outcome, stored_wing))
+
+    if outcome != WriteOutcome::NoOp && !fingerprints.is_empty() {
+        let mut insert = tx.prepare_cached(
+            "INSERT OR IGNORE INTO constellation_fingerprints
+             (id, fingerprint_hash, anchor_memory_id, target_memory_id,
+              wing, anchor_hall, target_hall, time_delta_bucket, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, datetime('now'))",
+        )?;
+        for fp in fingerprints {
+            insert.execute(params![
+                fp.id,
+                fp.hash,
+                fp.anchor_memory_id,
+                fp.target_memory_id,
+                fp.wing,
+                fp.anchor_hall,
+                fp.target_hall,
+                fp.time_delta_bucket,
+            ])?;
+        }
+    }
+    Ok(outcome)
+}
+
+impl SqliteStore {
+    fn write_one(
+        &self,
+        memory: &Memory,
+        fingerprints: &[Fingerprint],
+    ) -> anyhow::Result<WriteOutcome> {
+        let mut conn = self.conn.lock().map_err(|e| anyhow::anyhow!("lock: {e}"))?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let outcome = write_memory_in_tx(&tx, memory, fingerprints)?;
+        tx.commit()?;
+        Ok(outcome)
+    }
+}
+
+impl SqliteStore {
+    /// Persist the optional observation fingerprint in the very same transaction
+    /// as delivery. Plain turns carry no fingerprint.
+    pub fn record_linked_delivery(
+        &self,
+        delivery: &crate::TurnDelivery,
+        situation: Option<encounter::SituationKey>,
+    ) -> Pin<Box<dyn Future<Output = anyhow::Result<()>> + Send + '_>> {
+        let d = delivery.clone();
+        let conn = self.conn.clone();
+        Box::pin(async move {
+            let mut conn = conn.lock().map_err(|e| anyhow::anyhow!("lock: {e}"))?;
+            let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            // INSERT OR IGNORE: re-recording the same occurrence is a no-op
+            // rather than an error, so a retrying caller cannot duplicate a
+            // delivery or reset already-committed outcomes.
+            let created = tx
+                .prepare_cached(
+                    "INSERT OR IGNORE INTO turn_events \
+                    (occurrence_id, delivery_digest, query_hash, session_id, policy, delivered_at) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                )?
+                .execute(params![
+                    d.occurrence_id,
+                    d.delivery_digest,
+                    d.query_hash,
+                    d.session_id,
+                    d.policy,
+                    d.delivered_at
+                ])?;
+            // A replay cannot attach a new situation or new members to
+            // a previously recorded occurrence, even after a deletion.
+            if created == 0 {
+                return Ok(());
+            }
+            {
+                // Prepare ONCE and reuse. A `tx.execute` per member re-parses
+                // and re-plans the statement for every row; at k=40 members per
+                // turn that dominated the delivery write and doubled recall p95
+                // (measured — see docs/internal/turn-latency-gate-2026-07-31.md).
+                let mut stmt = tx.prepare_cached(
+                    "INSERT OR IGNORE INTO turn_members \
+                        (occurrence_id, rank, memory_id, memory_key, outcome, delivered_hash, scope_rank, situation_hash) \
+                     VALUES (?1, ?2, ?3, ?4, 'unreported', ?5, ?6, ?7)",
+                )?;
+                for (rank, memory_id, memory_key, hash) in &d.members {
+                    stmt.execute(params![
+                        d.occurrence_id,
+                        *rank as i64,
+                        memory_id,
+                        memory_key,
+                        hash,
+                        visibility_rank(d.visibility),
+                        situation.as_ref().map(|s| s.0.as_slice())
+                    ])?;
+                }
+            }
+            tx.commit()?;
+            Ok(())
+        })
+    }
 }
 
 impl MemoryStore for SqliteStore {
@@ -1819,8 +2336,6 @@ impl MemoryStore for SqliteStore {
                 "UPDATE memories SET wing = ?1 WHERE key = ?2",
                 rusqlite::params![wing, key],
             )?;
-            // The wing cache keys off wing values; a reassignment invalidates it.
-            self.wing_cache.lock().map(|mut c| c.clear()).ok();
             Ok(n > 0)
         })
     }
@@ -1906,40 +2421,22 @@ impl MemoryStore for SqliteStore {
     ) -> Pin<Box<dyn Future<Output = anyhow::Result<WriteOutcome>> + Send + '_>> {
         let memory = memory.clone();
         let fingerprints = fingerprints.to_vec();
-        let conn = self.conn.clone();
-        let wing_cache = self.wing_cache.clone();
+        Box::pin(async move { self.write_one(&memory, &fingerprints) })
+    }
 
-        Box::pin(async move {
-            let mut conn = conn.lock().map_err(|e| anyhow::anyhow!("lock: {e}"))?;
-
-            let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-            let (outcome, stored_wing) = write_memory_in_tx(&tx, &memory, &fingerprints)?;
-            tx.commit()?;
-
-            // Invalidate the wing cache for BOTH the incoming wing and the stored
-            // wing. On a content update the row keeps its stored wing while the
-            // incoming classification may differ; invalidating only the incoming
-            // wing would leave the stored wing serving pre-update content.
-            if outcome != WriteOutcome::NoOp {
-                if let Some(ref wing) = memory.wing {
-                    wing_cache_pop(&wing_cache, wing);
-                }
-                if let Some(ref wing) = stored_wing {
-                    wing_cache_pop(&wing_cache, wing);
-                }
-            }
-
-            Ok(outcome)
-        })
+    fn write_borrowed<'a>(
+        &'a self,
+        memory: &'a Memory,
+        fingerprints: &'a [Fingerprint],
+    ) -> Pin<Box<dyn Future<Output = anyhow::Result<WriteOutcome>> + Send + 'a>> {
+        Box::pin(async move { self.write_one(memory, fingerprints) })
     }
 
     fn write_batch<'a>(
         &'a self,
         items: &'a [(Memory, Vec<Fingerprint>)],
     ) -> Pin<Box<dyn Future<Output = anyhow::Result<Vec<WriteOutcome>>> + Send + 'a>> {
-        let items = items.to_vec();
         let conn = self.conn.clone();
-        let wing_cache = self.wing_cache.clone();
         Box::pin(async move {
             let mut conn = conn.lock().map_err(|e| anyhow::anyhow!("lock: {e}"))?;
             // ONE transaction for the whole batch — the R7 trade, explicit at
@@ -1948,25 +2445,10 @@ impl MemoryStore for SqliteStore {
             // intra-batch duplicate keys behave exactly as sequential writes.
             let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
             let mut outcomes = Vec::with_capacity(items.len());
-            let mut wings_to_pop: Vec<String> = Vec::new();
-            for (memory, fingerprints) in &items {
-                let (outcome, stored_wing) = write_memory_in_tx(&tx, memory, fingerprints)?;
-                if outcome != WriteOutcome::NoOp {
-                    if let Some(ref wing) = memory.wing {
-                        wings_to_pop.push(wing.clone());
-                    }
-                    if let Some(wing) = stored_wing {
-                        wings_to_pop.push(wing);
-                    }
-                }
-                outcomes.push(outcome);
+            for (memory, fingerprints) in items {
+                outcomes.push(write_memory_in_tx(&tx, memory, fingerprints)?);
             }
             tx.commit()?;
-            wings_to_pop.sort();
-            wings_to_pop.dedup();
-            for wing in &wings_to_pop {
-                wing_cache_pop(&wing_cache, wing);
-            }
             Ok(outcomes)
         })
     }
@@ -2027,6 +2509,40 @@ impl MemoryStore for SqliteStore {
         })
     }
 
+    fn fingerprint_peers(
+        &self,
+        wing: &str,
+        min_signal: f64,
+        limit: Option<usize>,
+    ) -> Pin<Box<dyn Future<Output = anyhow::Result<Vec<FingerprintPeer>>> + Send + '_>> {
+        let wing = wing.to_owned();
+        let conn = self.read_conn();
+        Box::pin(async move {
+            let conn = conn.lock().map_err(|e| anyhow::anyhow!("lock: {e}"))?;
+            // Match list_wing_memories[_capped], including the differing
+            // tiebreaks, without materializing documents or signature blobs.
+            let sql = if limit.is_some() {
+                "SELECT id, hall, created_at FROM memories WHERE wing=?1 AND signal_score>=?2
+                 ORDER BY datetime(created_at) DESC, id DESC LIMIT ?3"
+            } else {
+                "SELECT id, hall, created_at FROM memories WHERE wing=?1 AND signal_score>=?2
+                 ORDER BY signal_score DESC, id LIMIT ?3"
+            };
+            let mut stmt = conn.prepare_cached(sql)?;
+            let rows = stmt.query_map(
+                params![wing, min_signal, limit.map_or(-1, |n| n as i64)],
+                |r| {
+                    Ok(FingerprintPeer {
+                        id: r.get(0)?,
+                        hall: r.get(1)?,
+                        created_at: r.get(2).ok(),
+                    })
+                },
+            )?;
+            Ok(rows.collect::<rusqlite::Result<_>>()?)
+        })
+    }
+
     fn list_memories_by_signal(
         &self,
         min_signal: f64,
@@ -2050,17 +2566,23 @@ impl MemoryStore for SqliteStore {
         })
     }
 
-    fn fingerprint_search(
+    fn fingerprint_search_scoped(
         &self,
         wing: &str,
         hall: &str,
         hashes: &[String],
         max_results: usize,
+        visibility: spectral_core::visibility::Visibility,
     ) -> Pin<Box<dyn Future<Output = anyhow::Result<Vec<MemoryHit>>> + Send + '_>> {
         let wing = wing.to_string();
         let hall = hall.to_string();
         let hashes = hashes.to_vec();
         let conn = self.read_conn();
+        let mut visible = visible_clause(visibility);
+        if !visible.is_empty() {
+            visible =
+                format!(" AND memory_id IN (SELECT m.id FROM memories m WHERE TRUE{visible})");
+        }
 
         Box::pin(async move {
             let conn = conn.lock().map_err(|e| anyhow::anyhow!("lock: {e}"))?;
@@ -2079,13 +2601,17 @@ impl MemoryStore for SqliteStore {
 
             let sql = format!(
                 "WITH matched_pairs AS (
-                    SELECT DISTINCT anchor_memory_id, target_memory_id
+                    SELECT anchor_memory_id, target_memory_id
                     FROM constellation_fingerprints
                     WHERE wing = ?1 AND fingerprint_hash IN ({hash_placeholders})
                     UNION
-                    SELECT DISTINCT anchor_memory_id, target_memory_id
+                    SELECT anchor_memory_id, target_memory_id
                     FROM constellation_fingerprints
-                    WHERE wing = ?1 AND (anchor_hall = ?2 OR target_hall = ?2)
+                    WHERE wing = ?1 AND target_hall = ?2
+                    UNION
+                    SELECT anchor_memory_id, target_memory_id
+                    FROM constellation_fingerprints
+                    WHERE wing = ?1 AND anchor_hall = ?2 AND anchor_hall IS NOT target_hall
                 ),
                 memory_scores AS (
                     SELECT memory_id, COUNT(*) AS hits FROM (
@@ -2093,14 +2619,14 @@ impl MemoryStore for SqliteStore {
                         UNION ALL
                         SELECT target_memory_id AS memory_id FROM matched_pairs
                     )
-                    -- Exclude consolidated sources BEFORE the LIMIT. Filtering after
-                    -- (in the outer query) shrank the result below max_results when
-                    -- top-hit memories were consolidated, hiding lower-ranked but
-                    -- valid matches. Mirrors fts_search.
+                    -- Exclude consolidated sources and anything this audience may
+                    -- not see BEFORE the LIMIT. Filtering after it shrank the
+                    -- result below max_results, hiding lower-ranked but valid
+                    -- matches. Mirrors fts_search_scoped.
                     WHERE memory_id NOT IN (
                         SELECT id FROM memories
                         WHERE key IN (SELECT source_key FROM consolidation_edges)
-                    )
+                    ){visible}
                     GROUP BY memory_id
                     ORDER BY hits DESC, memory_id
                     LIMIT ?{limit_param}
@@ -2145,75 +2671,46 @@ impl MemoryStore for SqliteStore {
         })
     }
 
-    fn wing_search(
+    fn wing_search_scoped(
         &self,
         wing: &str,
-        query_terms: &[String],
+        query_words: &[String],
         max_results: usize,
+        visibility: spectral_core::visibility::Visibility,
     ) -> Pin<Box<dyn Future<Output = anyhow::Result<Vec<MemoryHit>>> + Send + '_>> {
         let wing = wing.to_string();
-        let query_terms = query_terms.to_vec();
+        let words = WordQuery::new(query_words);
         let conn = self.read_conn();
-        let wing_cache = self.wing_cache.clone();
-
+        let fusion = self.fusion;
         Box::pin(async move {
-            // Full wing set, signal-ordered — from cache or DB. The cache holds
-            // the untruncated, un-boosted set so different queries can reuse it.
-            let mut all_results: Option<Vec<MemoryHit>> = None;
-            if let Ok(mut cache) = wing_cache.lock() {
-                if let Some(cached) = cache.get(&wing) {
-                    all_results = Some(cached.clone());
-                }
-            }
-            let mut all_results = match all_results {
-                Some(r) => r,
-                None => {
-                    let fetched = {
-                        let conn = conn.lock().map_err(|e| anyhow::anyhow!("lock: {e}"))?;
-                        let sql = format!(
-                            "SELECT {MEMORY_COLUMNS} FROM memories WHERE wing = ?1
-                             ORDER BY signal_score DESC, id"
-                        );
-                        let mut stmt = conn.prepare(&sql)?;
-                        let rows =
-                            stmt.query_map(params![wing], |row| memory_hit_from_row(row, 0))?;
-                        let mut fetched = Vec::new();
-                        for row in rows {
-                            fetched.push(row?);
-                        }
-                        fetched
-                    };
-                    if let Ok(mut cache) = wing_cache.lock() {
-                        cache.put(wing, fetched.clone());
+            let conn = conn.lock().map_err(|e| anyhow::anyhow!("lock: {e}"))?;
+            let mut hits =
+                word_search(&conn, fusion, &words, max_results, visibility, Some(&wing))?;
+            if hits.len() < max_results {
+                let sql = format!(
+                    "SELECT {MEMORY_COLUMNS} FROM memories m
+                     WHERE wing = ?1{}
+                       AND key NOT IN (SELECT source_key FROM consolidation_edges)
+                     ORDER BY signal_score DESC, id LIMIT ?2",
+                    visible_clause(visibility),
+                );
+                let mut stmt = conn.prepare_cached(&sql)?;
+                let rows = stmt.query_map(params![wing, max_results as i64], |row| {
+                    memory_hit_from_row(row, 0)
+                })?;
+                let found: std::collections::HashSet<String> =
+                    hits.iter().map(|hit| hit.id.clone()).collect();
+                for row in rows {
+                    let hit = row?;
+                    if hits.len() == max_results {
+                        break;
                     }
-                    fetched
+                    if !found.contains(&hit.id) {
+                        hits.push(hit);
+                    }
                 }
-            };
-
-            // Query-term boost: stable re-rank by how many distinct query
-            // terms each memory mentions. No memory is dropped (recall is
-            // unchanged); within equal match counts the signal_score order is
-            // preserved (stable sort). This makes Tier-2 wing retrieval
-            // query-aware instead of a signal-ordered wing dump.
-            let terms: Vec<String> = query_terms
-                .iter()
-                .filter(|t| t.len() > 1)
-                .map(|t| t.to_lowercase())
-                .collect();
-            if !terms.is_empty() {
-                all_results.sort_by_cached_key(|hit| {
-                    let haystack =
-                        format!("{} {}", hit.key.to_lowercase(), hit.content.to_lowercase());
-                    let matches = terms
-                        .iter()
-                        .filter(|t| haystack.contains(t.as_str()))
-                        .count();
-                    std::cmp::Reverse(matches)
-                });
             }
-
-            all_results.truncate(max_results);
-            Ok(all_results)
+            Ok(hits)
         })
     }
 
@@ -2223,144 +2720,12 @@ impl MemoryStore for SqliteStore {
         max_results: usize,
         visibility: spectral_core::visibility::Visibility,
     ) -> Pin<Box<dyn Future<Output = anyhow::Result<Vec<MemoryHit>>> + Send + '_>> {
-        // See [`MAX_FTS_TERMS`]: this is the single chokepoint that caps them.
-        let query_words = &query_words[..query_words.len().min(MAX_FTS_TERMS)];
-        let query = query_words
-            .iter()
-            .filter(|w| !w.is_empty())
-            .map(|w| stemmed_match_term(w))
-            .collect::<Vec<_>>()
-            .join(" OR ");
-        let raw_query = query_words
-            .iter()
-            .filter(|w| !w.is_empty())
-            .map(|w| raw_match_term(w))
-            .collect::<Vec<_>>()
-            .join(" OR ");
+        let words = WordQuery::new(query_words);
         let conn = self.read_conn();
         let fusion = self.fusion;
-        // The visibility predicate lives in SQL, BEFORE the LIMIT. Filtering
-        // after the limit (as the callers used to) means inadmissible rows
-        // consume the candidate budget: a brain whose best-matching rows are
-        // Private returns NOTHING to a Team query even when it holds matching
-        // Team content. A Private context admits every label, so it needs no
-        // predicate and the plan is unchanged for the common case.
-        let vis_rank = visibility_rank(visibility);
-        let vis_clause = if vis_rank == 0 {
-            String::new()
-        } else {
-            format!(" AND {VIS_RANK_SQL} >= {vis_rank}")
-        };
-
         Box::pin(async move {
-            if query.is_empty() {
-                return Ok(Vec::new());
-            }
             let conn = conn.lock().map_err(|e| anyhow::anyhow!("lock: {e}"))?;
-
-            if !fusion {
-                // `, m.id` is a total order on top of bm25: without it the row
-                // that survives `LIMIT` among equally-scored documents is
-                // whatever SQLite's plan happens to emit first. `id` is
-                // `key_to_id(key)` — a fixed-width hash of the memory key, so
-                // the order reproduces across independently-built brains, and
-                // it is the same key the fusion path already tiebreaks on.
-                let sql = format!(
-                    "SELECT m.{cols}
-                     FROM memories_fts fts
-                     JOIN memories m ON m.rowid = fts.rowid
-                     WHERE memories_fts MATCH ?1
-                       AND m.key NOT IN (SELECT source_key FROM consolidation_edges)
-                       {vis_clause}
-                     ORDER BY bm25(memories_fts, 1.0, 1.0, 0.5), m.id LIMIT ?2",
-                    cols = MEMORY_COLUMNS.replace(", ", ", m."),
-                );
-                let mut stmt = conn.prepare(&sql)?;
-                let rows = stmt.query_map(params![query, max_results as i64], |row| {
-                    memory_hit_from_row(row, 0)
-                })?;
-                let mut results = Vec::new();
-                for row in rows {
-                    results.push(row?);
-                }
-                return Ok(results);
-            }
-
-            // ── Stemmed + unstemmed RRF fusion ──
-            // Pull a deeper list from each channel so fusion can promote a
-            // channel-specific winner that sits just past `max_results` in the
-            // other channel, then fuse by rank and take the top `max_results`.
-            let depth = (max_results.saturating_mul(2)).max(50) as i64;
-            // Each channel's RESULT POSITION is the RRF input, so an
-            // untiebroken channel ORDER BY perturbs the fused score for every
-            // tied document — the `.then(a.0.cmp(&b.0))` below only breaks
-            // ties in the fused score, one layer too late. Same `m.id` key.
-            let ranked_ids =
-                |table: &str, weights: &str, mq: &str| -> anyhow::Result<Vec<String>> {
-                    let sql = format!(
-                        "SELECT m.id
-                     FROM {table} f
-                     JOIN memories m ON m.rowid = f.rowid
-                     WHERE {table} MATCH ?1
-                       AND m.key NOT IN (SELECT source_key FROM consolidation_edges)
-                       {vis_clause}
-                     ORDER BY bm25({table}{weights}), m.id LIMIT ?2"
-                    );
-                    let mut stmt = conn.prepare(&sql)?;
-                    let rows = stmt.query_map(params![mq, depth], |r| r.get::<_, String>(0))?;
-                    let mut out = Vec::new();
-                    for r in rows {
-                        out.push(r?);
-                    }
-                    Ok(out)
-                };
-            let porter = ranked_ids("memories_fts", ", 1.0, 1.0, 0.5", &query)?;
-            let raw = ranked_ids("memories_fts_raw", "", &raw_query)?;
-
-            // RRF (Cormack 2009), k=60. Rank-based → no normalization across the
-            // two BM25 scales. Deterministic tie-break by id.
-            const RRF_K: f64 = 60.0;
-            let mut score: std::collections::HashMap<String, f64> =
-                std::collections::HashMap::new();
-            for list in [&porter, &raw] {
-                for (rank, id) in list.iter().enumerate() {
-                    *score.entry(id.clone()).or_insert(0.0) += 1.0 / (RRF_K + (rank + 1) as f64);
-                }
-            }
-            let mut fused: Vec<(String, f64)> = score.into_iter().collect();
-            fused.sort_by(|a, b| {
-                b.1.partial_cmp(&a.1)
-                    .unwrap_or(std::cmp::Ordering::Equal)
-                    .then(a.0.cmp(&b.0))
-            });
-            fused.truncate(max_results);
-            if fused.is_empty() {
-                return Ok(Vec::new());
-            }
-
-            // Fetch the fused ids and re-emit in fused order.
-            let placeholders = fused.iter().map(|_| "?").collect::<Vec<_>>().join(",");
-            let sql = format!(
-                "SELECT m.{cols} FROM memories m WHERE m.id IN ({placeholders})",
-                cols = MEMORY_COLUMNS.replace(", ", ", m."),
-            );
-            let mut stmt = conn.prepare(&sql)?;
-            let params_vec: Vec<&dyn rusqlite::ToSql> = fused
-                .iter()
-                .map(|(id, _)| id as &dyn rusqlite::ToSql)
-                .collect();
-            let rows = stmt.query_map(params_vec.as_slice(), |row| memory_hit_from_row(row, 0))?;
-            let mut by_id: std::collections::HashMap<String, MemoryHit> =
-                std::collections::HashMap::new();
-            for r in rows {
-                let hit = r?;
-                by_id.insert(hit.id.clone(), hit);
-            }
-            let results = fused
-                .into_iter()
-                .filter_map(|(id, _)| by_id.remove(&id))
-                .collect();
-            Ok(results)
+            word_search(&conn, fusion, &words, max_results, visibility, None)
         })
     }
 
@@ -2497,12 +2862,10 @@ impl MemoryStore for SqliteStore {
     ) -> Pin<Box<dyn Future<Output = anyhow::Result<Option<String>>> + Send + '_>> {
         let key = key.to_string();
         let conn = self.conn.clone();
-        let wing_cache = self.wing_cache.clone();
 
         Box::pin(async move {
             let conn = conn.lock().map_err(|e| anyhow::anyhow!("lock: {e}"))?;
 
-            // Read current wing before update (for cache invalidation)
             let wing: Option<String> = conn
                 .query_row(
                     "SELECT wing FROM memories WHERE key = ?1",
@@ -2525,12 +2888,6 @@ impl MemoryStore for SqliteStore {
                 return Ok(None);
             }
 
-            // Invalidate wing cache for the reinforced memory's wing.
-            // Recover a poisoned lock — skipping would serve the stale score.
-            if let Some(ref w) = wing {
-                wing_cache.lock().unwrap_or_else(|e| e.into_inner()).pop(w);
-            }
-
             Ok(wing)
         })
     }
@@ -2542,7 +2899,6 @@ impl MemoryStore for SqliteStore {
     ) -> Pin<Box<dyn Future<Output = anyhow::Result<usize>> + Send + 'a>> {
         let keys: Vec<String> = keys.to_vec();
         let conn = self.conn.clone();
-        let wing_cache = self.wing_cache.clone();
 
         Box::pin(async move {
             if keys.is_empty() {
@@ -2555,22 +2911,9 @@ impl MemoryStore for SqliteStore {
             // common recall write-back (<= k keys) is a single chunk, unchanged.
             const CHUNK: usize = 900;
             let mut total_updated = 0usize;
-            let mut all_wings: Vec<String> = Vec::new();
 
             for chunk in keys.chunks(CHUNK) {
                 let placeholders = vec!["?"; chunk.len()].join(",");
-
-                // Collect affected wings (for cache invalidation) — replaces the
-                // per-key SELECT the single-key path issues.
-                let sql = format!(
-                    "SELECT DISTINCT wing FROM memories
-                     WHERE key IN ({placeholders}) AND wing IS NOT NULL"
-                );
-                let mut stmt = conn.prepare(&sql)?;
-                let rows = stmt.query_map(rusqlite::params_from_iter(chunk.iter()), |row| {
-                    row.get::<_, String>(0)
-                })?;
-                all_wings.extend(rows.filter_map(Result::ok));
 
                 // One UPDATE per chunk. Same MIN(+strength, 1.0) semantics.
                 let sql = format!(
@@ -2587,13 +2930,6 @@ impl MemoryStore for SqliteStore {
                 }
                 total_updated += conn.execute(&sql, params.as_slice())?;
             }
-
-            // Recover a poisoned lock — skipping would serve stale scores.
-            let mut cache = wing_cache.lock().unwrap_or_else(|e| e.into_inner());
-            for w in &all_wings {
-                cache.pop(w);
-            }
-            drop(cache);
 
             Ok(total_updated)
         })
@@ -2822,22 +3158,7 @@ impl MemoryStore for SqliteStore {
     ) -> Pin<Box<dyn Future<Output = anyhow::Result<usize>> + Send + '_>> {
         let wing = wing.to_string();
         let before = before.to_string();
-        let conn = self.conn.clone();
-        let wing_cache = self.wing_cache.clone();
-
-        Box::pin(async move {
-            let conn = conn.lock().map_err(|e| anyhow::anyhow!("lock: {e}"))?;
-            // datetime() on both sides: `created_at` mixes SQLite and RFC3339
-            // formats; a raw string compare would delete the wrong rows at a day
-            // boundary. This is a DELETE, so the mis-compare is destructive.
-            let deleted = conn.execute(
-                "DELETE FROM memories WHERE wing = ?1 AND datetime(created_at) < datetime(?2)",
-                params![wing, before],
-            )?;
-            drop(conn);
-            wing_cache_pop(&wing_cache, &wing);
-            Ok(deleted)
-        })
+        Box::pin(async move { Ok(self.delete_wing_before_returning_ids(&wing, &before)?.len()) })
     }
 
     fn delete_memory_by_key(
@@ -2846,7 +3167,6 @@ impl MemoryStore for SqliteStore {
     ) -> Pin<Box<dyn Future<Output = anyhow::Result<ForgetReceipt>> + Send + '_>> {
         let key = key.to_string();
         let conn = self.conn.clone();
-        let wing_cache = self.wing_cache.clone();
         Box::pin(async move {
             use rusqlite::OptionalExtension;
             let mut conn = conn.lock().map_err(|e| anyhow::anyhow!("lock: {e}"))?;
@@ -2952,12 +3272,6 @@ impl MemoryStore for SqliteStore {
                 }
             }
             tx.commit()?;
-            drop(conn);
-
-            // Right-to-be-forgotten: the wing read-cache must not keep serving the
-            // deleted memory. Clear it wholesale — the row's wing isn't loaded here
-            // and a forget must be certain, not best-effort.
-            wing_cache_clear(&wing_cache);
 
             // FTS is a shadow of the memories row; the trigger removed it.
             receipt.fts_rows = receipt.memory_rows;
@@ -2975,19 +3289,13 @@ impl MemoryStore for SqliteStore {
         let sbid = source_brain_id.to_vec();
         let sig = signature.to_vec();
         let conn = self.conn.clone();
-        let wing_cache = self.wing_cache.clone();
         Box::pin(async move {
             let conn = conn.lock().map_err(|e| anyhow::anyhow!("lock: {e}"))?;
-            let n = conn.execute(
-                "UPDATE memories SET source_brain_id = ?1, signature = ?2 WHERE id = ?3",
-                params![sbid, sig, memory_id],
-            )?;
-            drop(conn);
-            // source_brain_id/signature are served fields on a cached MemoryHit;
-            // the wing isn't loaded here, so clear the cache.
-            if n > 0 {
-                wing_cache_clear(&wing_cache);
-            }
+            let n = conn
+                .prepare_cached(
+                    "UPDATE memories SET source_brain_id = ?1, signature = ?2 WHERE id = ?3",
+                )?
+                .execute(params![sbid, sig, memory_id])?;
             Ok(n)
         })
     }
@@ -2998,52 +3306,7 @@ impl MemoryStore for SqliteStore {
         keep: usize,
     ) -> Pin<Box<dyn Future<Output = anyhow::Result<usize>> + Send + '_>> {
         let wing = wing.to_string();
-        let conn = self.conn.clone();
-        let wing_cache = self.wing_cache.clone();
-
-        Box::pin(async move {
-            let conn = conn.lock().map_err(|e| anyhow::anyhow!("lock: {e}"))?;
-
-            // Get distinct sources in this wing
-            let sources: Vec<String> = {
-                let mut src_stmt = conn.prepare(
-                    "SELECT DISTINCT source FROM memories WHERE wing = ?1 AND source IS NOT NULL",
-                )?;
-                let sources: Vec<String> = src_stmt
-                    .query_map(params![wing], |row| row.get(0))?
-                    .filter_map(|r| r.ok())
-                    .collect();
-                sources
-            };
-
-            let mut total_deleted = 0;
-            // One transaction + one prepared DELETE across all sources, rather than
-            // an autocommit (+ statement recompile) per source.
-            let tx = conn.unchecked_transaction()?;
-            {
-                // datetime() so the "recent per source" ranking is correct across
-                // mixed created_at formats — otherwise "keep the N most recent"
-                // keeps/deletes the wrong rows at a day boundary (a DELETE).
-                let mut del_stmt = tx.prepare(
-                    // `id DESC` tiebreak: without it, which rows survive a
-                    // same-second tie is decided by SQLite's plan — an unpinned
-                    // boundary on a DELETE (R18).
-                    "DELETE FROM memories WHERE wing = ?1 AND source = ?2 AND id NOT IN (\
-                         SELECT id FROM memories WHERE wing = ?1 AND source = ?2 \
-                         ORDER BY datetime(created_at) DESC, id DESC LIMIT ?3\
-                     )",
-                )?;
-                for source in &sources {
-                    total_deleted += del_stmt.execute(params![wing, source, keep as i64])?;
-                }
-            }
-            tx.commit()?;
-            drop(conn);
-            if total_deleted > 0 {
-                wing_cache_pop(&wing_cache, &wing);
-            }
-            Ok(total_deleted)
-        })
+        Box::pin(async move { Ok(self.prune_wing_returning_ids(&wing, keep)?.len()) })
     }
 
     fn write_episode(
@@ -3054,7 +3317,7 @@ impl MemoryStore for SqliteStore {
         let conn = self.conn.clone();
         Box::pin(async move {
             let conn = conn.lock().map_err(|e| anyhow::anyhow!("lock: {e}"))?;
-            conn.execute(
+            conn.prepare_cached(
                 "INSERT INTO episodes (id, started_at, ended_at, memory_count, wing, summary_preview, created_at, updated_at)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, datetime('now'), datetime('now'))
                  ON CONFLICT(id) DO UPDATE SET
@@ -3062,6 +3325,7 @@ impl MemoryStore for SqliteStore {
                     memory_count = excluded.memory_count,
                     summary_preview = excluded.summary_preview,
                     updated_at = datetime('now')",
+            )?.execute(
                 params![
                     episode.id,
                     episode.started_at,
@@ -3075,6 +3339,16 @@ impl MemoryStore for SqliteStore {
         })
     }
 
+    fn join_episode<'a>(
+        &'a self,
+        join: &'a EpisodeJoin,
+    ) -> Pin<Box<dyn Future<Output = anyhow::Result<()>> + Send + 'a>> {
+        Box::pin(async move {
+            let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("lock: {e}"))?;
+            join_episode(&conn, join)
+        })
+    }
+
     fn find_recent_episode(
         &self,
         wing: &str,
@@ -3085,7 +3359,7 @@ impl MemoryStore for SqliteStore {
         let conn = self.read_conn();
         Box::pin(async move {
             let conn = conn.lock().map_err(|e| anyhow::anyhow!("lock: {e}"))?;
-            let mut stmt = conn.prepare(
+            let mut stmt = conn.prepare_cached(
                 "SELECT id, started_at, ended_at, memory_count, wing, summary_preview
                  FROM episodes WHERE wing = ?1 AND ended_at > ?2
                  ORDER BY ended_at DESC, id LIMIT 1",
@@ -3267,16 +3541,10 @@ impl MemoryStore for SqliteStore {
     ) -> Pin<Box<dyn Future<Output = anyhow::Result<()>> + Send + '_>> {
         let memory_id = memory_id.to_string();
         let conn = self.conn.clone();
-        let wing_cache = self.wing_cache.clone();
         Box::pin(async move {
             let conn = conn.lock().map_err(|e| anyhow::anyhow!("lock: {e}"))?;
-            conn.execute(
-                "UPDATE memories SET declarative_density = ?1 WHERE id = ?2",
-                params![density, memory_id],
-            )?;
-            drop(conn);
-            // declarative_density is a served field on a cached MemoryHit.
-            wing_cache_clear(&wing_cache);
+            conn.prepare_cached("UPDATE memories SET declarative_density = ?1 WHERE id = ?2")?
+                .execute(params![density, memory_id])?;
             Ok(())
         })
     }
@@ -3289,16 +3557,12 @@ impl MemoryStore for SqliteStore {
         let memory_id = memory_id.to_string();
         let tier_str = tier.as_str().to_string();
         let conn = self.conn.clone();
-        let wing_cache = self.wing_cache.clone();
         Box::pin(async move {
             let conn = conn.lock().map_err(|e| anyhow::anyhow!("lock: {e}"))?;
             conn.execute(
                 "UPDATE memories SET compaction_tier = ?1 WHERE id = ?2",
                 params![tier_str, memory_id],
             )?;
-            drop(conn);
-            // compaction_tier is a served field on a cached MemoryHit.
-            wing_cache_clear(&wing_cache);
             Ok(())
         })
     }
@@ -3414,49 +3678,7 @@ impl MemoryStore for SqliteStore {
         &self,
         delivery: &crate::TurnDelivery,
     ) -> Pin<Box<dyn Future<Output = anyhow::Result<()>> + Send + '_>> {
-        let d = delivery.clone();
-        let conn = self.conn.clone();
-        Box::pin(async move {
-            let mut conn = conn.lock().map_err(|e| anyhow::anyhow!("lock: {e}"))?;
-            let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-            // INSERT OR IGNORE: re-recording the same occurrence is a no-op
-            // rather than an error, so a retrying caller cannot duplicate a
-            // delivery or reset already-committed outcomes.
-            tx.execute(
-                "INSERT OR IGNORE INTO turn_events \
-                    (occurrence_id, delivery_digest, query_hash, session_id, policy, delivered_at) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                params![
-                    d.occurrence_id,
-                    d.delivery_digest,
-                    d.query_hash,
-                    d.session_id,
-                    d.policy,
-                    d.delivered_at
-                ],
-            )?;
-            {
-                // Prepare ONCE and reuse. A `tx.execute` per member re-parses
-                // and re-plans the statement for every row; at k=40 members per
-                // turn that dominated the delivery write and doubled recall p95
-                // (measured — see docs/internal/turn-latency-gate-2026-07-31.md).
-                let mut stmt = tx.prepare_cached(
-                    "INSERT OR IGNORE INTO turn_members \
-                        (occurrence_id, rank, memory_id, memory_key, outcome) \
-                     VALUES (?1, ?2, ?3, ?4, 'unreported')",
-                )?;
-                for (rank, memory_id, memory_key) in &d.members {
-                    stmt.execute(params![
-                        d.occurrence_id,
-                        *rank as i64,
-                        memory_id,
-                        memory_key
-                    ])?;
-                }
-            }
-            tx.commit()?;
-            Ok(())
-        })
+        self.record_linked_delivery(delivery, None)
     }
 
     fn commit_turn_outcomes(
@@ -3467,7 +3689,11 @@ impl MemoryStore for SqliteStore {
         committed_at: &str,
     ) -> Pin<Box<dyn Future<Output = anyhow::Result<usize>> + Send + '_>> {
         let occurrence_id = occurrence_id.to_string();
-        let outcomes = outcomes.to_vec();
+        let outcomes: Vec<_> = outcomes
+            .iter()
+            .filter(|(_, outcome)| *outcome != crate::LedgerOutcome::Unreported)
+            .cloned()
+            .collect();
         let committed_at = committed_at.to_string();
         let conn = self.conn.clone();
         Box::pin(async move {
@@ -3478,50 +3704,99 @@ impl MemoryStore for SqliteStore {
             // nothing at all. Reinforcement is additive, so a second pass would
             // silently double-count the same evidence.
             let row: Option<(Option<String>, Option<String>)> = tx
-                .query_row(
+                .prepare_cached(
                     "SELECT committed_at, voided_at FROM turn_events WHERE occurrence_id = ?1",
-                    params![occurrence_id],
-                    |r| Ok((r.get(0)?, r.get(1)?)),
-                )
+                )?
+                .query_row(params![occurrence_id], |r| Ok((r.get(0)?, r.get(1)?)))
                 .optional()?;
-            if let Some((committed, voided)) = &row {
-                if voided.is_some() {
-                    anyhow::bail!(
-                        "turn {occurrence_id} was voided (aborted before adjudication); \
-                         committing outcomes for it would fabricate evidence"
-                    );
+            let Some((committed, voided)) = row else {
+                anyhow::bail!("outcomes for unknown turn {occurrence_id}");
+            };
+            if voided.is_some() {
+                anyhow::bail!("turn {occurrence_id} was voided (aborted before adjudication)");
+            }
+            let mut reported = std::collections::HashMap::new();
+            for (key, outcome) in &outcomes {
+                if reported.insert(key.as_str(), outcome.as_str()).is_some() {
+                    anyhow::bail!("duplicate outcome for {key:?} in turn {occurrence_id}");
                 }
-                if committed.is_some() {
-                    return Ok(0);
+            }
+            if committed.is_some() {
+                let mut stmt = tx.prepare_cached(
+                    "SELECT memory_key, outcome FROM turn_members
+                     WHERE occurrence_id = ?1 AND outcome <> 'unreported'",
+                )?;
+                let mut rows = stmt.query([&occurrence_id])?;
+                while let Some(member) = rows.next()? {
+                    let key: String = member.get(0)?;
+                    let outcome: String = member.get(1)?;
+                    if reported.remove(key.as_str()) != Some(outcome.as_str()) {
+                        anyhow::bail!("conflicting outcome replay for turn {occurrence_id}");
+                    }
                 }
+                if !reported.is_empty() {
+                    anyhow::bail!("conflicting outcome replay for turn {occurrence_id}");
+                }
+                return Ok(0);
             }
 
             let mut changed = 0usize;
-            for (memory_key, outcome) in &outcomes {
-                let n = tx.execute(
+            {
+                let mut set_outcome = tx.prepare_cached(
                     "UPDATE turn_members SET outcome = ?1 \
                      WHERE occurrence_id = ?2 AND memory_key = ?3",
-                    params![outcome.as_str(), occurrence_id, memory_key],
                 )?;
-                changed += n;
-                // Reinforce ONLY Used, and only inside this same transaction so
-                // the ledger and the signal scores can never disagree.
-                if matches!(outcome, crate::LedgerOutcome::Used) && n > 0 {
-                    tx.execute(
-                        "UPDATE memories SET \
-                            signal_score = MIN(1.0, signal_score + ?1), \
-                            last_reinforced_at = datetime('now'), \
-                            updated_at = datetime('now') \
-                         WHERE key = ?2",
-                        params![reinforce_strength, memory_key],
-                    )?;
+                let mut reinforce = tx.prepare_cached(
+                    "UPDATE memories SET \
+                        signal_score = MIN(1.0, signal_score + ?1), \
+                        last_reinforced_at = datetime('now'), \
+                        updated_at = datetime('now') \
+                     WHERE key = ?2 AND EXISTS (
+                        SELECT 1 FROM turn_members t WHERE t.occurrence_id = ?3
+                        AND t.memory_key = memories.key AND t.memory_id = memories.id
+                        AND t.delivered_hash = memories.content_hash
+                     )",
+                )?;
+                for (memory_key, outcome) in &outcomes {
+                    let n = set_outcome.execute(params![
+                        outcome.as_str(),
+                        occurrence_id,
+                        memory_key
+                    ])?;
+                    if n != 1 {
+                        anyhow::bail!(
+                            "turn {occurrence_id} did not deliver {memory_key:?} or it was forgotten"
+                        );
+                    }
+                    changed += n;
+                    // Feedback may arrive after an edit. A key alone cannot
+                    // identify the version the agent actually used. Abort the
+                    // entire commit if that version is no longer verifiable.
+                    if matches!(outcome, crate::LedgerOutcome::Used) {
+                        let reinforced = reinforce.execute(params![
+                            reinforce_strength,
+                            memory_key,
+                            occurrence_id
+                        ])?;
+                        if reinforced != 1 {
+                            anyhow::bail!(
+                                "cannot verify delivered version of {memory_key:?} in turn {occurrence_id}"
+                            );
+                        }
+                    }
                 }
             }
 
-            tx.execute(
-                "UPDATE turn_events SET committed_at = ?1 WHERE occurrence_id = ?2",
-                params![committed_at, occurrence_id],
-            )?;
+            // Derive the event from the recorded delivery, never from the
+            // caller's mutable receipt. Even an empty used set is evidence.
+            // The same transaction and replay gate protect all three writes.
+            tx.prepare_cached(RECORD_TURN_USAGE)?.execute(params![
+                occurrence_id,
+                committed_at,
+                crate::TURN_EVENT_METHOD_PREFIX
+            ])?;
+            tx.prepare_cached("UPDATE turn_events SET committed_at = ?1 WHERE occurrence_id = ?2")?
+                .execute(params![committed_at, occurrence_id])?;
             tx.commit()?;
             Ok(changed)
         })
@@ -3697,7 +3972,6 @@ impl MemoryStore for SqliteStore {
         let id = id.to_string();
         let description = description.to_string();
         let conn = self.conn.clone();
-        let wing_cache = self.wing_cache.clone();
         Box::pin(async move {
             let conn = conn.lock().map_err(|e| anyhow::anyhow!("lock: {e}"))?;
             let rows_affected = conn.execute(
@@ -3709,9 +3983,6 @@ impl MemoryStore for SqliteStore {
             if rows_affected == 0 {
                 anyhow::bail!("memory not found: {id}");
             }
-            drop(conn);
-            // description is a served field on a cached MemoryHit.
-            wing_cache_clear(&wing_cache);
             Ok(())
         })
     }
@@ -3822,14 +4093,11 @@ impl MemoryStore for SqliteStore {
         let conn = self.read_conn();
         Box::pin(async move {
             let conn = conn.lock().map_err(|e| anyhow::anyhow!("lock: {e}"))?;
-            let mut stmt = conn.prepare(
-                "SELECT memory_id_b AS related_id, co_count FROM co_retrieval_pairs \
-                     WHERE memory_id_a = ?1 \
-                 UNION ALL \
-                 SELECT memory_id_a AS related_id, co_count FROM co_retrieval_pairs \
-                     WHERE memory_id_b = ?1 \
-                 ORDER BY co_count DESC, related_id LIMIT ?2",
-            )?;
+            let mut stmt = conn.prepare_cached(&format!(
+                "SELECT rid, sum(n) AS co_count FROM ({}) \
+                 GROUP BY rid ORDER BY co_count DESC, rid LIMIT ?2",
+                co_retrieval_neighbors(self.session_pairs_derived)
+            ))?;
             let rows: Vec<RelatedMemory> = stmt
                 .query_map(params![memory_id, limit as i64], |row| {
                     Ok(RelatedMemory {
@@ -3893,29 +4161,40 @@ impl MemoryStore for SqliteStore {
             // occ(X) = sum of co_count over pairs containing X, and total = sum
             // of all co_count. High occ(B) (a popular memory) drives lift DOWN,
             // suppressing the popularity bias that raw co_count ranking has.
-            let mut stmt = conn.prepare(
-                "WITH occ AS (
-                    SELECT id, SUM(cc) AS occ FROM (
-                        SELECT memory_id_a AS id, co_count AS cc FROM co_retrieval_pairs
-                        UNION ALL
-                        SELECT memory_id_b AS id, co_count AS cc FROM co_retrieval_pairs
-                    ) GROUP BY id
-                 ),
-                 tot AS (SELECT SUM(co_count) AS total FROM co_retrieval_pairs),
+            // Sessions add C(n, 2) pairs to the total, and n - 1 to the
+            // count of each of their n members.
+            let sessions = if self.session_pairs_derived {
+                "SELECT session_id, count(*) AS n FROM memory_sessions
+                 WHERE (SELECT sessions FROM co_retrieval_state) GROUP BY session_id"
+            } else {
+                "SELECT NULL AS session_id, 0 AS n WHERE FALSE"
+            };
+            let occ = |id: &str| {
+                format!(
+                    "((SELECT coalesce(sum(co_count), 0) FROM co_retrieval_pairs
+                        WHERE memory_id_a = {id} OR memory_id_b = {id})
+                    + (SELECT coalesce(sum(s.n - 1), 0) FROM memory_sessions m
+                        JOIN sizes s USING (session_id) WHERE m.memory_id = {id}))"
+                )
+            };
+            let mut stmt = conn.prepare_cached(&format!(
+                "WITH sizes AS MATERIALIZED ({sessions}),
+                 tot AS (SELECT (SELECT coalesce(sum(co_count), 0) FROM co_retrieval_pairs)
+                              + (SELECT coalesce(sum(n * (n - 1) / 2), 0) FROM sizes) AS total),
                  neighbors AS (
-                    SELECT memory_id_b AS rid, co_count FROM co_retrieval_pairs WHERE memory_id_a = ?1
-                    UNION ALL
-                    SELECT memory_id_a AS rid, co_count FROM co_retrieval_pairs WHERE memory_id_b = ?1
+                    SELECT rid, sum(n) AS co_count FROM ({}) GROUP BY rid
                  )
                  SELECT n.rid, n.co_count,
                         (n.co_count * (SELECT total FROM tot) * 1.0) /
-                        (NULLIF((SELECT occ FROM occ WHERE id = ?1), 0) *
-                         NULLIF((SELECT occ FROM occ WHERE id = n.rid), 0)) AS lift
+                        (NULLIF({}, 0) * NULLIF({}, 0)) AS lift
                  FROM neighbors n
                  WHERE n.co_count >= ?2
                  ORDER BY lift DESC, n.co_count DESC, n.rid
                  LIMIT ?3",
-            )?;
+                co_retrieval_neighbors(self.session_pairs_derived),
+                occ("?1"),
+                occ("n.rid"),
+            ))?;
             let rows: Vec<RelatedMemory> = stmt
                 .query_map(
                     params![memory_id, min_co_count as i64, limit as i64],
@@ -4014,28 +4293,31 @@ impl MemoryStore for SqliteStore {
                 }
             }
 
-            // A write-time session is one additional observation that its
-            // member memories belong together. Count each pair once per
-            // originating session; unlike recall events this is not amplified
-            // by repeated queries.
-            let mut session_stmt = conn.prepare(
-                "SELECT a.memory_id, b.memory_id
-                 FROM memory_sessions a
-                 JOIN memory_sessions b
-                   ON a.session_id = b.session_id AND a.memory_id < b.memory_id",
-            )?;
-            let session_pairs: Vec<(String, String)> = session_stmt
-                .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
-                .collect::<Result<_, _>>()?;
-            drop(session_stmt);
-            for pair in session_pairs {
-                *pair_counts.entry(pair).or_insert(0) += 1;
+            // A method-filtered rebuild describes retrieval events only.
+            // Session membership is independent of delivery and reported use.
+            // Otherwise each session is one more observation that its members
+            // belong together, counted once per session when read rather than
+            // stored. Report every pair the index now has.
+            let sessions = method_prefixes.is_empty();
+            let mut pairs = pair_counts.len();
+            if sessions {
+                let mut session_stmt = conn.prepare(
+                    "SELECT DISTINCT a.memory_id, b.memory_id
+                     FROM memory_sessions a
+                     JOIN memory_sessions b
+                       ON a.session_id = b.session_id AND a.memory_id < b.memory_id",
+                )?;
+                let mut rows = session_stmt.query([])?;
+                while let Some(row) = rows.next()? {
+                    let pair = (row.get(0)?, row.get(1)?);
+                    pairs += usize::from(!pair_counts.contains_key(&pair));
+                }
             }
-
             // Atomic truncate-and-rewrite
             let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
 
             tx.execute("DELETE FROM co_retrieval_pairs", [])?;
+            tx.execute("UPDATE co_retrieval_state SET sessions = ?1", [sessions])?;
 
             let now = chrono::Utc::now().to_rfc3339();
             {
@@ -4052,7 +4334,7 @@ impl MemoryStore for SqliteStore {
 
             tx.commit()?;
 
-            Ok(pair_counts.len())
+            Ok(pairs)
         })
     }
 
@@ -4065,46 +4347,8 @@ impl MemoryStore for SqliteStore {
         let session_id = session_id.to_string();
         let conn = self.conn.clone();
         Box::pin(async move {
-            let mut conn = conn.lock().map_err(|e| anyhow::anyhow!("lock: {e}"))?;
-            let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-            let inserted = tx.execute(
-                "INSERT OR IGNORE INTO memory_sessions (memory_id, session_id) VALUES (?1, ?2)",
-                params![memory_id, session_id],
-            )?;
-            if inserted == 0 {
-                tx.commit()?;
-                return Ok(0);
-            }
-
-            let peers: Vec<String> = {
-                let mut stmt = tx.prepare(
-                    "SELECT memory_id FROM memory_sessions
-                     WHERE session_id = ?1 AND memory_id <> ?2",
-                )?;
-                let rows = stmt
-                    .query_map(params![session_id, memory_id], |row| row.get(0))?
-                    .collect::<Result<_, _>>()?;
-                rows
-            };
-            let now = chrono::Utc::now().to_rfc3339();
-            for peer in &peers {
-                let (a, b) = if memory_id < *peer {
-                    (memory_id.as_str(), peer.as_str())
-                } else {
-                    (peer.as_str(), memory_id.as_str())
-                };
-                tx.execute(
-                    "INSERT INTO co_retrieval_pairs
-                         (memory_id_a, memory_id_b, co_count, last_updated)
-                     VALUES (?1, ?2, 1, ?3)
-                     ON CONFLICT(memory_id_a, memory_id_b) DO UPDATE SET
-                         co_count = co_count + 1,
-                         last_updated = excluded.last_updated",
-                    params![a, b, now],
-                )?;
-            }
-            tx.commit()?;
-            Ok(peers.len())
+            let conn = conn.lock().map_err(|e| anyhow::anyhow!("lock: {e}"))?;
+            join_session(&conn, &memory_id, &session_id)
         })
     }
 
@@ -4219,7 +4463,6 @@ impl MemoryStore for SqliteStore {
         let target_key = target_key.to_string();
         let opts = opts.clone();
         let conn = self.conn.clone();
-        let wing_cache = self.wing_cache.clone();
 
         Box::pin(async move {
             let conn = conn.lock().map_err(|e| anyhow::anyhow!("lock: {e}"))?;
@@ -4334,10 +4577,6 @@ impl MemoryStore for SqliteStore {
                 )?;
 
                 tx.commit()?;
-                drop(conn);
-                // Edges exclude sources from search and the target's signal changed;
-                // both affect wing_search output.
-                wing_cache_clear(&wing_cache);
                 Ok(ConsolidationResult {
                     consolidated,
                     skipped,
@@ -4445,8 +4684,61 @@ impl MemoryStore for SqliteStore {
 }
 
 #[cfg(test)]
+mod session_pairs_tests;
+
+#[cfg(test)]
+mod tests_support {
+    use super::Memory;
+
+    pub fn memory(id: &str, wing: &str) -> Memory {
+        Memory {
+            id: id.into(),
+            key: id.into(),
+            content: format!("content for {id}"),
+            wing: Some(wing.into()),
+            hall: Some("fact".into()),
+            signal_score: 0.8,
+            visibility: "private".into(),
+            source: None,
+            device_id: None,
+            confidence: 1.0,
+            created_at: None,
+            last_reinforced_at: None,
+            episode_id: None,
+            compaction_tier: None,
+            declarative_density: None,
+            description: None,
+            description_generated_at: None,
+            content_hash: None,
+            source_brain_id: None,
+            signature: None,
+        }
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn feedback_reads_only_members_of_the_reported_turn() -> anyhow::Result<()> {
+        let store = SqliteStore::open_in_memory()?;
+        let conn = store.conn.lock().unwrap();
+        let sql = format!("EXPLAIN QUERY PLAN {RECORD_TURN_USAGE}");
+        let plan = conn
+            .prepare(&sql)?
+            .query_map(["turn", "time", "method"], |row| row.get::<_, String>(3))?
+            .collect::<rusqlite::Result<Vec<_>>>()?
+            .join("\n");
+        assert!(
+            plan.lines()
+                .any(|line| line.contains("SEARCH turn_members ")
+                    && line.contains("occurrence_id=?"))
+                && !plan.contains("idx_turn_members_outcome"),
+            "{plan}"
+        );
+        Ok(())
+    }
 
     #[tokio::test]
     async fn delete_memory_by_key_purges_substrates() {
@@ -4572,14 +4864,14 @@ mod tests {
             "term overlap should outrank signal, signal breaks ties"
         );
 
-        // Second call hits the LRU cache — the boost must still apply.
+        // Another question ranks the same wing by its own words.
         let cached = store
             .wing_search("apollo", &["off-topic".to_string()], 3)
             .await
             .unwrap();
         assert_eq!(
             cached[0].id, "m1",
-            "cache-path search must re-rank by the new query's terms"
+            "each search must rank by its own query's words"
         );
     }
 
@@ -4680,6 +4972,89 @@ mod tests {
             "signal_score should be preserved at 0.8, got {}",
             results[0].signal_score
         );
+    }
+
+    #[test]
+    fn legacy_fts_triggers_upgrade_without_reindexing_metadata() {
+        let store = SqliteStore::open_in_memory().unwrap();
+        let conn = store.conn();
+        SqliteStore::ensure_fusion_index(&conn).unwrap();
+        conn.execute_batch(
+            "INSERT INTO memories(id,key,content) VALUES('id','orchid','rainfall');
+             DROP TRIGGER memories_au;
+             DROP TRIGGER memories_au_raw;
+             CREATE TRIGGER memories_au AFTER UPDATE ON memories BEGIN SELECT 1; END;
+             CREATE TRIGGER memories_au_raw AFTER UPDATE ON memories BEGIN SELECT 1; END;
+             DROP INDEX idx_fp_anchor_id;
+             DROP INDEX idx_fp_target_id;
+             DROP INDEX idx_fp_hash;
+             CREATE INDEX idx_fp_wing_hash ON constellation_fingerprints(wing, fingerprint_hash);",
+        )
+        .unwrap();
+        SqliteStore::optimize_writes(&conn).unwrap();
+        SqliteStore::optimize_writes(&conn).unwrap();
+        let count = |table: &str, word: &str| {
+            conn.query_row(
+                &format!("SELECT COUNT(*) FROM {table} WHERE {table} MATCH ?1"),
+                [word],
+                |r| r.get::<_, i64>(0),
+            )
+            .unwrap()
+        };
+        let before = conn.total_changes();
+        conn.execute_batch(
+            "UPDATE memories SET signal_score=0.91, signature=x'1234', episode_id='day'",
+        )
+        .unwrap();
+        assert_eq!(conn.total_changes() - before, 1);
+        for table in ["memories_fts", "memories_fts_raw"] {
+            assert_eq!(count(table, "rainfall"), 1);
+        }
+        conn.execute_batch(
+            "UPDATE memories SET key='fern', description='botany', content='sunlight', rowid=53",
+        )
+        .unwrap();
+        assert_eq!(count("memories_fts", "orchid"), 0);
+        assert_eq!(count("memories_fts", "fern"), 1);
+        assert_eq!(count("memories_fts", "botany"), 1);
+        for table in ["memories_fts", "memories_fts_raw"] {
+            assert_eq!(count(table, "rainfall"), 0);
+            assert_eq!(count(table, "sunlight"), 1);
+        }
+        let plan = conn.prepare("EXPLAIN QUERY PLAN DELETE FROM constellation_fingerprints WHERE anchor_memory_id=?1 OR target_memory_id=?1").unwrap()
+            .query_map(["id"], |row| row.get::<_, String>(3)).unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>().unwrap().join(" ");
+        assert!(
+            plan.contains("idx_fp_anchor_id") && plan.contains("idx_fp_target_id"),
+            "{plan}"
+        );
+    }
+
+    #[test]
+    fn change_hint_rolls_back_and_rejects_renames_and_deletes() {
+        let store = SqliteStore::open_in_memory().unwrap();
+        store
+            .conn()
+            .execute_batch(
+                "INSERT INTO memories(id,key,content,visibility,content_hash)
+             VALUES('old','k','rainfall','public','h');
+             BEGIN; UPDATE memories SET visibility='private'; ROLLBACK;",
+            )
+            .unwrap();
+        let n = store.recognition_revision().unwrap().0;
+        assert_eq!(n, 1);
+        assert_eq!(
+            store.changed_visibility(n, "old", "h").unwrap(),
+            Some(spectral_core::visibility::Visibility::Public)
+        );
+        assert_eq!(store.changed_visibility(n, "old", "wrong").unwrap(), None);
+        store
+            .conn()
+            .execute_batch("UPDATE memories SET id='new'")
+            .unwrap();
+        assert_eq!(store.changed_visibility(n + 1, "new", "h").unwrap(), None);
+        store.conn().execute_batch("DELETE FROM memories").unwrap();
+        assert_eq!(store.changed_visibility(n + 2, "new", "h").unwrap(), None);
     }
 
     #[tokio::test]
@@ -5273,7 +5648,7 @@ mod tests {
         assert_eq!(count, 1);
     }
 
-    // ── Wing cache tests ─────────────────────────────────────────────
+    // ── Wing search tests ────────────────────────────────────────────
 
     /// R-06/R-13/R-16: every ORDER BY that feeds a truncation must carry a
     /// unique tiebreak, or SQLite is free to return equal-ranked rows in any
@@ -5366,87 +5741,30 @@ mod tests {
         }
     }
 
+    /// Topic search reads the database every time, so a write from this or any
+    /// other process shows in the next search.
     #[tokio::test]
-    async fn wing_cache_serves_repeated_queries() {
-        let store = SqliteStore::open_in_memory().unwrap();
+    async fn wing_search_follows_every_write_and_forget() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("memory.db");
+        let store = SqliteStore::open(&path).unwrap();
+        let other = SqliteStore::open(&path).unwrap();
+        async fn ids(store: &SqliteStore) -> Vec<String> {
+            let found = store.wing_search("apollo", &[], 10).await.unwrap();
+            found.into_iter().map(|hit| hit.id).collect()
+        }
         store
             .write(&make_mem("m1", "k1", "apollo"), &[])
             .await
             .unwrap();
-
-        // First call — cache miss, queries SQLite
-        let r1 = store.wing_search("apollo", &[], 10).await.unwrap();
-        assert_eq!(r1.len(), 1);
-
-        // Second call — should hit cache (same result)
-        let r2 = store.wing_search("apollo", &[], 10).await.unwrap();
-        assert_eq!(r2.len(), 1);
-        assert_eq!(r2[0].id, r1[0].id);
-
-        // Verify cache is populated
-        let cache = store.wing_cache.lock().unwrap();
-        assert!(cache.peek(&"apollo".to_string()).is_some());
-    }
-
-    #[tokio::test]
-    async fn wing_cache_invalidated_on_write() {
-        let store = SqliteStore::open_in_memory().unwrap();
-        store
-            .write(&make_mem("m1", "k1", "apollo"), &[])
-            .await
-            .unwrap();
-
-        // Populate cache
-        let r1 = store.wing_search("apollo", &[], 10).await.unwrap();
-        assert_eq!(r1.len(), 1);
-
-        // Write to same wing — should invalidate cache
-        store
+        assert_eq!(ids(&store).await, ["m1"]);
+        other
             .write(&make_mem("m2", "k2", "apollo"), &[])
             .await
             .unwrap();
-
-        // Cache entry should be gone
-        {
-            let cache = store.wing_cache.lock().unwrap();
-            assert!(cache.peek(&"apollo".to_string()).is_none());
-        }
-
-        // Next query should see the new memory
-        let r2 = store.wing_search("apollo", &[], 10).await.unwrap();
-        assert_eq!(r2.len(), 2);
-    }
-
-    #[tokio::test]
-    async fn wing_cache_invalidated_on_forget() {
-        // Regression: `delete_memory_by_key` returned a full ForgetReceipt while
-        // the wing cache kept serving the deleted memory from `wing_search` — a
-        // right-to-be-forgotten violation.
-        let store = SqliteStore::open_in_memory().unwrap();
-        store
-            .write(&make_mem("m1", "k1", "apollo"), &[])
-            .await
-            .unwrap();
-
-        // Prime the cache.
-        assert_eq!(store.wing_search("apollo", &[], 10).await.unwrap().len(), 1);
-        assert!(store
-            .wing_cache
-            .lock()
-            .unwrap()
-            .peek(&"apollo".to_string())
-            .is_some());
-
-        // Forget it — the receipt claims a purge, so the cache must not survive.
-        let receipt = store.delete_memory_by_key("k1").await.unwrap();
-        assert!(receipt.existed);
-        assert_eq!(receipt.memory_rows, 1);
-
-        let after = store.wing_search("apollo", &[], 10).await.unwrap();
-        assert!(
-            after.is_empty(),
-            "a forgotten memory must not be served from the wing cache"
-        );
+        assert_eq!(ids(&store).await, ["m1", "m2"]);
+        assert!(other.delete_memory_by_key("k1").await.unwrap().existed);
+        assert_eq!(ids(&store).await, ["m2"]);
     }
 
     #[tokio::test]
@@ -5486,31 +5804,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn wing_cache_size_bounded() {
-        let store = SqliteStore::open_in_memory().unwrap();
-
-        // Write memories for 33 different wings
-        for i in 0..33 {
-            let wing = format!("wing-{i}");
-            store
-                .write(&make_mem(&format!("m{i}"), &format!("k{i}"), &wing), &[])
-                .await
-                .unwrap();
-            // Populate cache for this wing
-            store.wing_search(&wing, &[], 10).await.unwrap();
-        }
-
-        // Cache should have at most WING_CACHE_CAPACITY entries
-        let cache = store.wing_cache.lock().unwrap();
-        assert!(cache.len() <= WING_CACHE_CAPACITY);
-        // The oldest entry (wing-0) should have been evicted
-        assert!(cache.peek(&"wing-0".to_string()).is_none());
-        // The newest entry should still be present
-        assert!(cache.peek(&"wing-32".to_string()).is_some());
-    }
-
-    #[tokio::test]
-    async fn wing_cache_thread_safe() {
+    async fn wing_search_is_thread_safe() {
         use std::sync::Arc;
 
         let store = Arc::new(SqliteStore::open_in_memory().unwrap());
@@ -6694,6 +6988,136 @@ mod tests {
         let m = make_mem("m1", "k1", "w");
         mem.write(&m, &[]).await.unwrap();
         assert!(mem.get_memory("m1").await.unwrap().is_some());
+    }
+
+    #[tokio::test]
+    async fn projected_peers_match_full_rows_in_both_orders() {
+        let store = SqliteStore::open_in_memory().unwrap();
+        for (id, score, at, wing) in [
+            ("x", 0.9, "2026-03-05 09:00:00", "other"),
+            ("a", 0.6, "2026-03-01T09:00:00Z", "w"),
+            ("b", 0.5, "2026-03-01T06:00:00-03:00", "w"),
+            ("c", 0.9, "2026-01-01 12:00:00", "w"),
+            ("d", 0.4, "2026-03-03 09:00:00", "w"),
+        ] {
+            let mut m = make_mem(id, id, wing);
+            m.content = "paragraph ".repeat(6500);
+            m.signal_score = score;
+            m.created_at = Some(at.into());
+            m.hall = (id != "b").then(|| "fact".to_owned());
+            store.write_borrowed(&m, &[]).await.unwrap();
+        }
+        for cap in [Some(0), Some(1), Some(2), Some(64), None] {
+            let full = match cap {
+                Some(n) => store.list_wing_memories_capped("w", 0.5, n).await.unwrap(),
+                None => store.list_wing_memories("w", 0.5).await.unwrap(),
+            };
+            let peers = store.fingerprint_peers("w", 0.5, cap).await.unwrap();
+            assert_eq!(
+                peers,
+                full.into_iter()
+                    .map(FingerprintPeer::from)
+                    .collect::<Vec<_>>()
+            );
+        }
+        let conn = store.conn();
+        for (sql, index) in [
+            (
+                "SELECT id,hall,created_at FROM memories WHERE wing='w' AND signal_score>=0.5
+              ORDER BY datetime(created_at) DESC, id DESC LIMIT 65",
+                "COVERING INDEX idx_memories_wing_recency",
+            ),
+            (
+                "SELECT id,summary_preview FROM episodes WHERE wing='w' AND ended_at>'2025'
+              ORDER BY ended_at DESC, id LIMIT 1",
+                "idx_episodes_wing_recent",
+            ),
+        ] {
+            let mut stmt = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
+            let plan = stmt
+                .query_map([], |r| r.get::<_, String>(3))
+                .unwrap()
+                .collect::<rusqlite::Result<Vec<_>>>()
+                .unwrap()
+                .join(" ");
+            assert!(
+                plan.contains(index) && !plan.contains("TEMP B-TREE"),
+                "{plan}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn link_index_upgrade_preserves_votes_across_collisions_ties_and_nulls() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("memory.db");
+        {
+            let db = SqliteStore::open(&path).unwrap();
+            for id in ["a", "b", "c", "d", "e"] {
+                db.write(&make_mem(id, id, "w"), &[]).await.unwrap();
+            }
+            db.conn().execute_batch(
+                "DROP INDEX idx_fp_hash;
+                 DROP INDEX idx_fp_wing_anchor_hall;
+                 DROP INDEX idx_memories_wing_recency;
+                 DROP INDEX idx_episodes_wing_recent;
+                 CREATE INDEX idx_episodes_wing ON episodes(wing);
+                 CREATE INDEX idx_memories_wing_recency ON memories(wing, datetime(created_at) DESC, id DESC);
+                 CREATE INDEX idx_fp_wing_hash ON constellation_fingerprints(wing,fingerprint_hash);
+                 CREATE INDEX idx_fp_wing_anchor_hall ON constellation_fingerprints(wing,anchor_hall);
+                 INSERT INTO constellation_fingerprints
+                     (id,fingerprint_hash,anchor_memory_id,target_memory_id,wing,anchor_hall,target_hall)
+                 VALUES ('ab','hit','a','b','w','fact','fact'),
+                        ('ab-copy','other','a','b','w','fact','advice'),
+                        ('bc','other','b','c','w','fact',NULL),
+                        ('ca','other','c','a','w',NULL,'fact'),
+                        ('cd','hit','c','d','w','event','advice'),
+                        ('de','hit','d','e','other','fact','fact'),
+                        ('ae','other','a','e','w','event','event');"
+            ).unwrap();
+        }
+        // A pair contributes just once even when the hash, both halls and
+        // an independently stored copy all match. Ties sort by memory ID.
+        for read_only in [true, false, false, true] {
+            let db = SqliteStore::open_with_config(
+                &path,
+                &SqliteStoreConfig {
+                    read_only,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            let hits = db
+                .fingerprint_search("w", "fact", &["hit".into(), "hit".into()], 10)
+                .await
+                .unwrap();
+            let scores: Vec<_> = hits.iter().map(|h| (h.id.as_str(), h.hits)).collect();
+            assert_eq!(scores, [("c", 3), ("a", 2), ("b", 2), ("d", 1)]);
+            if !read_only {
+                let conn = db.conn();
+                let partial: bool = conn
+                    .query_row(
+                        "SELECT partial FROM pragma_index_list('constellation_fingerprints')
+                    WHERE name='idx_fp_wing_anchor_hall'",
+                        [],
+                        |row| row.get(0),
+                    )
+                    .unwrap();
+                assert!(partial);
+                let columns: i64 = conn
+                    .query_row(
+                        "SELECT count(*) FROM pragma_index_info('idx_memories_wing_recency')",
+                        [],
+                        |row| row.get(0),
+                    )
+                    .unwrap();
+                assert_eq!(columns, 6);
+                let check: String = conn
+                    .query_row("PRAGMA integrity_check", [], |row| row.get(0))
+                    .unwrap();
+                assert_eq!(check, "ok");
+            }
+        }
     }
 
     #[tokio::test]
@@ -8996,6 +9420,43 @@ mod visibility_pushdown {
                 !got.contains(&leaked.to_string()),
                 "{leaked} content leaked into a Public-scoped store query: {got:?}"
             );
+        }
+    }
+
+    /// The wing and fingerprint tiers state the rule in SQL too, before `LIMIT`.
+    #[tokio::test]
+    async fn every_tier_applies_the_scope_before_its_limit() {
+        let store = store_with_one_memory_per_label();
+        store
+            .conn()
+            .execute(
+                "INSERT INTO constellation_fingerprints
+                    (id, fingerprint_hash, anchor_memory_id, target_memory_id,
+                     wing, anchor_hall, target_hall, time_delta_bucket)
+                 SELECT a.id || b.id, 'h', a.id, b.id, 'w', 'fact', 'fact', 'same_day'
+                 FROM memories a JOIN memories b ON a.id < b.id",
+                [],
+            )
+            .unwrap();
+        let (words, hashes) = ([TERM.to_string()], ["h".to_string()]);
+        for (scope, want) in [
+            (Visibility::Private, 4),
+            (Visibility::Team, 3),
+            (Visibility::Org, 2),
+            (Visibility::Public, 1),
+        ] {
+            for limit in [want, 10] {
+                let by_word = store.wing_search_scoped("w", &words, limit, scope);
+                let by_signal = store.wing_search_scoped("w", &[], limit, scope);
+                let by_link = store.fingerprint_search_scoped("w", "fact", &hashes, limit, scope);
+                for hits in [by_word.await, by_signal.await, by_link.await] {
+                    let hits = hits.unwrap();
+                    assert_eq!(hits.len(), want, "{scope:?}");
+                    let rank = visibility_rank(scope);
+                    let labels = &["private", "team", "org", "public"][rank as usize..];
+                    assert!(hits.iter().all(|h| labels.contains(&&*h.visibility)));
+                }
+            }
         }
     }
 

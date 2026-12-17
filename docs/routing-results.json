@@ -1,0 +1,213 @@
+{
+  "bootstrap_draws": 10000,
+  "collections": {
+    "arguana": {
+      "archive_sha256": "cfdf79adce27a401b3cd3ea267903134dbfab2c6afeb95d7fe5724a00bf7557b",
+      "baseline_sha256": "021838ddf5db7ebd88e68a70b8d7e3d1ea209f052db6e79443c6c31e698262ca",
+      "means": {
+        "bm25": {
+          "mrr@10": 0.3132457,
+          "ndcg@10": 0.3931392,
+          "recall@100": 0.8904694
+        },
+        "passage": {
+          "mrr@10": 0.3575213,
+          "ndcg@10": 0.4466966,
+          "recall@100": 0.9516358
+        },
+        "routed": {
+          "mrr@10": 0.4511953,
+          "ndcg@10": 0.5416094,
+          "recall@100": 0.9751067
+        },
+        "tfidf": {
+          "mrr@10": 0.4511953,
+          "ndcg@10": 0.5416094,
+          "recall@100": 0.9751067
+        }
+      },
+      "queries": 1406,
+      "rankings_sha256": "77a9b20b6269e2ee5da8285198a3b14bf48b8871894f08b341332a0961ab2a6b",
+      "routed_minus_fixed_ndcg@10": {
+        "bm25": {
+          "delta": 0.1484702,
+          "groups": 1406,
+          "losses": 163,
+          "paired_95pct": [
+            0.1346128,
+            0.1623787
+          ],
+          "ties": 570,
+          "wins": 673
+        },
+        "passage": {
+          "delta": 0.0949128,
+          "groups": 1406,
+          "losses": 181,
+          "paired_95pct": [
+            0.0829,
+            0.1066119
+          ],
+          "ties": 641,
+          "wins": 584
+        },
+        "tfidf": {
+          "delta": 0.0,
+          "groups": 1406,
+          "losses": 0,
+          "paired_95pct": [
+            0.0,
+            0.0
+          ],
+          "ties": 1406,
+          "wins": 0
+        }
+      },
+      "routes": {
+        "tfidf": 1406
+      }
+    },
+    "nfcorpus": {
+      "archive_sha256": "efe5be03f8c5b86a5870102d0599d227c8c6e2484328e68c6522560385671b0b",
+      "baseline_sha256": "239fc9becb32aef9a75b5f0d01530dacb867b559c363ea0dec1d50ce3584684a",
+      "means": {
+        "bm25": {
+          "mrr@10": 0.5232382,
+          "ndcg@10": 0.3224123,
+          "recall@100": 0.2490846
+        },
+        "passage": {
+          "mrr@10": 0.546162,
+          "ndcg@10": 0.3385293,
+          "recall@100": 0.2692163
+        },
+        "routed": {
+          "mrr@10": 0.546678,
+          "ndcg@10": 0.3381813,
+          "recall@100": 0.2690051
+        },
+        "tfidf": {
+          "mrr@10": 0.5282115,
+          "ndcg@10": 0.3206428,
+          "recall@100": 0.2486999
+        }
+      },
+      "queries": 323,
+      "rankings_sha256": "b6258ffa58c0dfdf3a5b2967c5bb8543273327e5306cb6cfaa1bb3c5c072c4e2",
+      "routed_minus_fixed_ndcg@10": {
+        "bm25": {
+          "delta": 0.0157689,
+          "groups": 317,
+          "losses": 56,
+          "paired_95pct": [
+            0.006376,
+            0.0261428
+          ],
+          "ties": 168,
+          "wins": 99
+        },
+        "passage": {
+          "delta": -0.000348,
+          "groups": 317,
+          "losses": 2,
+          "paired_95pct": [
+            -0.0011769,
+            0.0002758
+          ],
+          "ties": 320,
+          "wins": 1
+        },
+        "tfidf": {
+          "delta": 0.0175385,
+          "groups": 317,
+          "losses": 54,
+          "paired_95pct": [
+            0.0075773,
+            0.0282702
+          ],
+          "ties": 166,
+          "wins": 103
+        }
+      },
+      "routes": {
+        "passage": 320,
+        "tfidf": 3
+      }
+    },
+    "scifact": {
+      "archive_sha256": "536e14446a0ba56ed1398ab1055f39fe852686ecad24a6306c80c490fa8e0165",
+      "baseline_sha256": "7995492f77065124f223617ee8e6c1124e94d8d9da1b0144148c91a867f9c493",
+      "means": {
+        "bm25": {
+          "mrr@10": 0.6523479,
+          "ndcg@10": 0.6888471,
+          "recall@100": 0.9313333
+        },
+        "passage": {
+          "mrr@10": 0.6744286,
+          "ndcg@10": 0.7114272,
+          "recall@100": 0.9386667
+        },
+        "routed": {
+          "mrr@10": 0.6756508,
+          "ndcg@10": 0.711519,
+          "recall@100": 0.9386667
+        },
+        "tfidf": {
+          "mrr@10": 0.6174497,
+          "ndcg@10": 0.6618219,
+          "recall@100": 0.9232222
+        }
+      },
+      "queries": 300,
+      "rankings_sha256": "83e802a7d072da71610805c983c483977bb2b8cf4c3752ab9fd2998de6b2104f",
+      "routed_minus_fixed_ndcg@10": {
+        "bm25": {
+          "delta": 0.0226718,
+          "groups": 250,
+          "losses": 27,
+          "paired_95pct": [
+            0.0065702,
+            0.0394554
+          ],
+          "ties": 227,
+          "wins": 46
+        },
+        "passage": {
+          "delta": 9.17e-05,
+          "groups": 250,
+          "losses": 2,
+          "paired_95pct": [
+            -0.0015849,
+            0.0018413
+          ],
+          "ties": 296,
+          "wins": 2
+        },
+        "tfidf": {
+          "delta": 0.0496971,
+          "groups": 250,
+          "losses": 33,
+          "paired_95pct": [
+            0.0245409,
+            0.0749038
+          ],
+          "ties": 194,
+          "wins": 73
+        }
+      },
+      "routes": {
+        "passage": 296,
+        "tfidf": 4
+      }
+    }
+  },
+  "evaluation": "test-informed follow-up",
+  "macro_ndcg@10": {
+    "bm25": 0.4681329,
+    "passage": 0.4988844,
+    "routed": 0.5304366,
+    "tfidf": 0.5080247
+  },
+  "seed": 210408663
+}

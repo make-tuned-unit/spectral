@@ -312,3 +312,193 @@ fn centroid_of_an_empty_segment_has_no_peaks_and_a_tie_broken_rhythm() {
     );
     assert_eq!(c.hour, 8);
 }
+
+#[test]
+fn matching_calendar_with_no_shared_topics_cannot_lock() {
+    let mut t = CentroidTracker::new(CentroidConfig::default());
+    t.enroll(centroid("payroll", 1, 3, &[10, 20]));
+    t.enroll(centroid("garden", 4, 6, &[30, 40]));
+    for p in 100..110 {
+        assert!(t.observe(&cue(1, 3, [p, 0, 0, 0]), false).is_empty());
+        assert!(t.current_lock().is_none());
+    }
+}
+
+// Independent full scan: recompute frequencies and all three sums on every
+// cue, then sort every score. Exercise live enrollment as well as boundaries.
+fn exhaustive_winner(
+    catalog: &[Centroid],
+    live: &[u16],
+    input: &Cue,
+    cfg: &CentroidConfig,
+) -> Option<(usize, f64)> {
+    let mut freq = std::collections::HashMap::new();
+    for c in catalog {
+        for &p in &c.peaks {
+            *freq.entry(p).or_insert(0usize) += 1;
+        }
+    }
+    let weight = |p: &u16| {
+        if catalog.len() == 1 {
+            1.0
+        } else {
+            (catalog.len() as f64 / *freq.get(p).unwrap_or(&1) as f64).ln()
+        }
+    };
+    let mass: f64 = live.iter().map(weight).sum();
+    let mut ranked = Vec::new();
+    for (i, c) in catalog.iter().enumerate() {
+        let mut peaks: Vec<_> = c.peaks.iter().copied().collect();
+        peaks.sort_unstable();
+        let total: f64 = peaks.iter().map(weight).sum();
+        let common: f64 = live
+            .iter()
+            .filter(|p| c.peaks.contains(p))
+            .map(weight)
+            .sum();
+        let topic = if mass == 0.0 {
+            0.0
+        } else {
+            common / (mass + 0.15 * (total - common).max(0.0))
+        };
+        let day = if c.dow == input.0[1] { cfg.w_dow } else { 0.0 };
+        let hour = if c.hour.abs_diff(input.0[2]) <= 1 {
+            cfg.w_hour
+        } else {
+            0.0
+        };
+        ranked.push((i, day + hour + cfg.w_topic * topic, common > 0.0));
+    }
+    ranked.sort_by(|a, b| b.1.total_cmp(&a.1));
+    let &(i, best, evidence) = ranked.first()?;
+    let second = ranked.get(1).map_or(0.0, |score| score.1);
+    (evidence && best >= cfg.lock_threshold && best >= cfg.lock_margin * second)
+        .then_some((i, best))
+}
+
+#[test]
+fn incremental_scoring_matches_full_scan_after_enrollment_and_boundaries() {
+    use spectral_recognition::StreamEvent::*;
+    let cfg = CentroidConfig {
+        lock_margin: 1.1,
+        ..Default::default()
+    };
+    let mut tracker = CentroidTracker::new(cfg.clone());
+    let mut catalog = Vec::new();
+    let mut live = Vec::new();
+    let mut current: Option<usize> = None;
+    let mut changes = [0; 3];
+    for tick in 0..1024 {
+        let boundary = tick % 16 == 0;
+        if boundary {
+            current = None;
+            live.clear();
+        }
+        // Start without references and add routines mid-session. Each
+        // enrollment changes the weights of past and future observations.
+        if tick == 2 || tick % 13 == 5 {
+            let i = catalog.len() as u16;
+            let c = centroid(
+                &i.to_string(),
+                i % 7,
+                i % 8,
+                &[1, 2 + i % 3, 10 + i % 7, 100 + i, 300 + i],
+            );
+            tracker.enroll(c.clone());
+            catalog.push(c);
+        }
+        let n = catalog.len().max(1) as u16;
+        let step = tick % 16;
+        let i = (tick / 16 * 11 + step / 6) % n;
+        let peaks = match step {
+            0 => [1, 0, 1, 0],
+            1..=5 => [100 + i, 1, 100 + i, 2 + i % 3],
+            6..=10 => [100 + i, 300 + i, 10 + i % 7, 1],
+            _ => [1000 + tick, 2000 + tick, 3000 + tick, 0],
+        };
+        let input = cue(i % 7, i % 8, peaks);
+        for p in peaks {
+            if p != 0 && !live.contains(&p) {
+                live.push(p);
+            }
+        }
+        let next = if step == 0 {
+            None
+        } else {
+            exhaustive_winner(&catalog, &live, &input, &cfg)
+        };
+        let events = tracker.observe(&input, boundary);
+        match (current, next) {
+            (None, Some((idx, score))) => {
+                changes[0] += 1;
+                assert_eq!(
+                    events,
+                    [LockAcquired {
+                        segment_id: idx.to_string(),
+                        offset: step as usize + 1,
+                        score
+                    }]
+                );
+            }
+            (Some(prev), Some((idx, score))) if prev != idx => {
+                changes[1] += 1;
+                assert_eq!(
+                    events,
+                    [LockTransferred {
+                        from: prev.to_string(),
+                        to: idx.to_string(),
+                        score
+                    }]
+                );
+            }
+            (Some(prev), None) => {
+                changes[2] += 1;
+                assert_eq!(
+                    events,
+                    [LockLost {
+                        segment_id: prev.to_string(),
+                        at_offset: step as usize + 1
+                    }]
+                );
+            }
+            _ => assert!(events.is_empty()),
+        }
+        current = next.map(|(i, _)| i);
+        assert_eq!(
+            lock_id(&tracker),
+            current.map(|i| i.to_string()),
+            "tick {tick}"
+        );
+    }
+    assert!(changes.iter().all(|&n| n > 0), "{changes:?}");
+}
+
+#[test]
+fn a_timing_only_runner_up_still_prevents_an_ambiguous_lock() {
+    use spectral_recognition::StreamEvent;
+    let mut t = CentroidTracker::new(CentroidConfig {
+        w_topic: 0.4,
+        ..Default::default()
+    });
+    t.enroll(centroid("topic", 4, 7, &[30]));
+    t.enroll(centroid("schedule", 1, 1, &[40]));
+    // 0.40 vs 0.35 falls short of the 1.3x margin.
+    for _ in 0..3 {
+        assert!(t.observe(&cue(1, 1, [30, 0, 0, 0]), false).is_empty());
+    }
+    assert!(t.current_lock().is_none());
+
+    // No new peaks. The changed time removes the timing-only competitor.
+    let later = cue(4, 7, [30, 0, 0, 0]);
+    assert!(matches!(
+        t.observe(&later, false).as_slice(),
+        [StreamEvent::LockAcquired { offset: 4, .. }]
+    ));
+    assert!(t.observe(&later, false).is_empty());
+    // An equally good routine creates a tie despite identical input and time.
+    t.enroll(centroid("also", 4, 7, &[30]));
+    assert!(matches!(
+        t.observe(&later, false).as_slice(),
+        [StreamEvent::LockLost { at_offset: 6, .. }]
+    ));
+}

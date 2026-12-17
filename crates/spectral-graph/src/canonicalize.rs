@@ -5,6 +5,8 @@
 //! using exact and fuzzy string matching against ontology aliases.
 
 use spectral_core::entity_id::EntityId;
+use std::borrow::Cow;
+use std::collections::HashMap;
 
 use crate::ontology::{Ontology, OntologyEntity};
 
@@ -158,6 +160,7 @@ const MIN_WORD_LEN: usize = 3;
 #[derive(Debug)]
 pub struct Canonicalizer<'a> {
     ontology: &'a Ontology,
+    aliases: Cow<'a, AliasIndex>,
     fuzzy_threshold: f64,
 }
 
@@ -166,6 +169,17 @@ impl<'a> Canonicalizer<'a> {
     pub fn new(ontology: &'a Ontology) -> Self {
         Self {
             ontology,
+            aliases: Cow::Owned(AliasIndex::new(ontology)),
+            fuzzy_threshold: DEFAULT_FUZZY_THRESHOLD,
+        }
+    }
+
+    /// Reuse an index already built from this same ontology.
+    pub(crate) fn prepared(ontology: &'a Ontology, aliases: &'a AliasIndex) -> Self {
+        debug_assert_eq!(aliases.entities, ontology.entities.len());
+        Self {
+            ontology,
+            aliases: Cow::Borrowed(aliases),
             fuzzy_threshold: DEFAULT_FUZZY_THRESHOLD,
         }
     }
@@ -185,7 +199,7 @@ impl<'a> Canonicalizer<'a> {
             };
         }
 
-        let aliases = self.build_alias_index();
+        let aliases = &*self.aliases;
         let words = extract_words(text);
 
         if words.is_empty() {
@@ -195,7 +209,7 @@ impl<'a> Canonicalizer<'a> {
             };
         }
 
-        let max_alias_words = aliases.iter().map(|a| a.word_count).max().unwrap_or(1);
+        let max_alias_words = aliases.max_words;
         let mut consumed = vec![false; words.len()];
         let mut matched = Vec::new();
         let mut unresolved = Vec::new();
@@ -211,14 +225,14 @@ impl<'a> Canonicalizer<'a> {
                 let candidate = &text[span_start..span_end];
                 let candidate_lower = candidate.to_lowercase();
 
-                if let Some(entry) = aliases.iter().find(|a| a.alias_lower == candidate_lower) {
-                    let entity_id = self.ontology.entity_id_for(entry.entity);
+                if let Some(entity) = self.exact(&candidate_lower) {
+                    let entity_id = self.ontology.entity_id_for(entity);
                     matched.push(MatchedMention {
                         mention: candidate.to_string(),
                         span: (span_start, span_end),
                         entity_id,
-                        entity_type: entry.entity.entity_type.clone(),
-                        canonical: entry.entity.canonical.clone(),
+                        entity_type: entity.entity_type.clone(),
+                        canonical: entity.canonical.clone(),
                         match_kind: MatchKind::Exact,
                     });
                     for c in consumed.iter_mut().skip(start).take(window_size) {
@@ -238,10 +252,13 @@ impl<'a> Canonicalizer<'a> {
                 continue;
             }
 
-            let (best_score, best_entity) = self.best_fuzzy_match(word);
+            // A threshold of zero or below accepts no word that resembles
+            // nothing, rather than panic.
+            let Some((best_score, entity)) = self.best_fuzzy_match(word) else {
+                continue;
+            };
 
             if best_score >= self.fuzzy_threshold {
-                let entity = best_entity.unwrap();
                 let entity_id = self.ontology.entity_id_for(entity);
                 matched.push(MatchedMention {
                     mention: word.to_string(),
@@ -252,7 +269,6 @@ impl<'a> Canonicalizer<'a> {
                     match_kind: MatchKind::Fuzzy { score: best_score },
                 });
             } else if best_score >= NEAREST_THRESHOLD {
-                let entity = best_entity.unwrap();
                 unresolved.push(UnresolvedMention {
                     mention: word.to_string(),
                     span: (start, end),
@@ -278,27 +294,21 @@ impl<'a> Canonicalizer<'a> {
         let mention_lower = mention.to_lowercase();
 
         // Try exact match first
-        for entity in &self.ontology.entities {
-            let all_aliases = std::iter::once(&entity.canonical).chain(entity.aliases.iter());
-            for alias in all_aliases {
-                if alias.to_lowercase() == mention_lower {
-                    let entity_id = self.ontology.entity_id_for(entity);
-                    return Some(MatchedMention {
-                        mention: mention.to_string(),
-                        span: (0, mention.len()),
-                        entity_id,
-                        entity_type: entity.entity_type.clone(),
-                        canonical: entity.canonical.clone(),
-                        match_kind: MatchKind::Exact,
-                    });
-                }
-            }
+        if let Some(entity) = self.exact(&mention_lower) {
+            let entity_id = self.ontology.entity_id_for(entity);
+            return Some(MatchedMention {
+                mention: mention.to_string(),
+                span: (0, mention.len()),
+                entity_id,
+                entity_type: entity.entity_type.clone(),
+                canonical: entity.canonical.clone(),
+                match_kind: MatchKind::Exact,
+            });
         }
 
         // Try fuzzy match
-        let (best_score, best_entity) = self.best_fuzzy_match(mention);
+        let (best_score, entity) = self.best_fuzzy_match(mention)?;
         if best_score >= self.fuzzy_threshold {
-            let entity = best_entity.unwrap();
             let entity_id = self.ontology.entity_id_for(entity);
             return Some(MatchedMention {
                 mention: mention.to_string(),
@@ -315,9 +325,8 @@ impl<'a> Canonicalizer<'a> {
 
     /// Find the nearest match for a mention (for error reporting).
     pub fn find_nearest(&self, mention: &str) -> Option<NearestMatch> {
-        let (best_score, best_entity) = self.best_fuzzy_match(mention);
+        let (best_score, entity) = self.best_fuzzy_match(mention)?;
         if best_score >= NEAREST_THRESHOLD {
-            let entity = best_entity.unwrap();
             Some(NearestMatch {
                 canonical: entity.canonical.clone(),
                 entity_type: entity.entity_type.clone(),
@@ -328,55 +337,126 @@ impl<'a> Canonicalizer<'a> {
         }
     }
 
-    fn best_fuzzy_match(&self, mention: &str) -> (f64, Option<&'a OntologyEntity>) {
+    /// The first entity, in ontology order, with this lowercase name.
+    fn exact(&self, lower: &str) -> Option<&'a OntologyEntity> {
+        let &entity = self.aliases.exact.get(lower)?;
+        Some(&self.ontology.entities[entity])
+    }
+
+    /// The highest similarity above zero and the first entity, in ontology
+    /// order, to reach it. Every caller discards a best below `cutoff`, so a name that
+    /// provably cannot reach it, or cannot beat the best so far, is skipped.
+    fn best_fuzzy_match(&self, mention: &str) -> Option<(f64, &'a OntologyEntity)> {
         let mention_lower = mention.to_lowercase();
+        let letters = sorted_chars(&mention_lower);
+        let cutoff = self.fuzzy_threshold.min(NEAREST_THRESHOLD);
         let mut best_score = 0.0f64;
         let mut best_entity: Option<&'a OntologyEntity> = None;
 
-        for entity in &self.ontology.entities {
-            let all_aliases = std::iter::once(&entity.canonical).chain(entity.aliases.iter());
-            for alias in all_aliases {
-                let score =
-                    strsim::normalized_damerau_levenshtein(&mention_lower, &alias.to_lowercase());
-                if score > best_score {
-                    best_score = score;
-                    best_entity = Some(entity);
-                }
+        for alias in &self.aliases.entries {
+            // Lengths alone first, then the characters both share. A bound
+            // is exact arithmetic on whole numbers, and the margin covers
+            // rounding in the score it bounds.
+            let beaten = |bound: f64| {
+                let bound = bound + 1e-9;
+                bound < cutoff || bound <= best_score
+            };
+            if beaten(length_bound(letters.len(), alias.letters.len()))
+                || beaten(similarity_bound(&letters, &alias.letters))
+            {
+                continue;
+            }
+            let score = strsim::normalized_damerau_levenshtein(&mention_lower, &alias.lower);
+            if score > best_score {
+                best_score = score;
+                best_entity = Some(&self.ontology.entities[alias.entity]);
             }
         }
 
-        (best_score, best_entity)
-    }
-
-    fn build_alias_index(&self) -> Vec<AliasEntry<'a>> {
-        let mut entries = Vec::new();
-        for entity in &self.ontology.entities {
-            // Canonical is implicitly an alias
-            let canonical_lower = entity.canonical.to_lowercase();
-            let word_count = canonical_lower.split_whitespace().count();
-            entries.push(AliasEntry {
-                alias_lower: canonical_lower,
-                word_count,
-                entity,
-            });
-            for alias in &entity.aliases {
-                let alias_lower = alias.to_lowercase();
-                let word_count = alias_lower.split_whitespace().count();
-                entries.push(AliasEntry {
-                    alias_lower,
-                    word_count,
-                    entity,
-                });
-            }
-        }
-        entries
+        Some((best_score, best_entity?))
     }
 }
 
-struct AliasEntry<'a> {
-    alias_lower: String,
-    word_count: usize,
-    entity: &'a OntologyEntity,
+/// Every name of an ontology, lowercased once: canonical names and aliases in
+/// ontology order, and the first entity for each exact name.
+#[derive(Debug, Clone)]
+pub(crate) struct AliasIndex {
+    entries: Vec<AliasEntry>,
+    exact: HashMap<String, usize>,
+    max_words: usize,
+    entities: usize,
+}
+
+impl AliasIndex {
+    pub(crate) fn new(ontology: &Ontology) -> Self {
+        let mut entries = Vec::new();
+        let mut exact = HashMap::new();
+        let mut max_words = None;
+        for (index, entity) in ontology.entities.iter().enumerate() {
+            // Canonical is implicitly an alias
+            for name in std::iter::once(&entity.canonical).chain(&entity.aliases) {
+                let lower = name.to_lowercase();
+                let words = lower.split_whitespace().count();
+                max_words = max_words.max(Some(words));
+                exact.entry(lower.clone()).or_insert(index);
+                entries.push(AliasEntry {
+                    letters: sorted_chars(&lower),
+                    lower,
+                    entity: index,
+                });
+            }
+        }
+        Self {
+            entries,
+            exact,
+            max_words: max_words.unwrap_or(1),
+            entities: ontology.entities.len(),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct AliasEntry {
+    lower: String,
+    letters: Vec<char>,
+    entity: usize,
+}
+
+fn sorted_chars(text: &str) -> Vec<char> {
+    let mut letters: Vec<char> = text.chars().collect();
+    letters.sort_unstable();
+    letters
+}
+
+/// The similarity two strings of these lengths could reach at most.
+fn length_bound(a: usize, b: usize) -> f64 {
+    if a.max(b) == 0 {
+        return 1.0;
+    }
+    a.min(b) as f64 / a.max(b) as f64
+}
+
+/// An upper bound on normalized Damerau-Levenshtein similarity. Each edit
+/// changes the multiset of characters by at most one, so the distance is at
+/// least the larger multiset difference.
+fn similarity_bound(a: &[char], b: &[char]) -> f64 {
+    let longest = a.len().max(b.len());
+    if longest == 0 {
+        return 1.0;
+    }
+    let (mut i, mut j, mut shared) = (0, 0, 0);
+    while i < a.len() && j < b.len() {
+        match a[i].cmp(&b[j]) {
+            std::cmp::Ordering::Less => i += 1,
+            std::cmp::Ordering::Greater => j += 1,
+            std::cmp::Ordering::Equal => {
+                shared += 1;
+                i += 1;
+                j += 1;
+            }
+        }
+    }
+    shared as f64 / longest as f64
 }
 
 /// Extract word boundaries from text. Returns (byte_start, byte_end) pairs.
@@ -397,3 +477,7 @@ fn extract_words(text: &str) -> Vec<(usize, usize)> {
     }
     words
 }
+
+#[cfg(test)]
+#[path = "canonicalize/reference_tests.rs"]
+mod reference_tests;

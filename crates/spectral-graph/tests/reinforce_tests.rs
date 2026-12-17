@@ -148,7 +148,7 @@ fn reinforce_returns_not_found_for_missing_keys() {
 }
 
 #[test]
-fn reinforce_invalidates_wing_cache() {
+fn reinforce_shows_in_the_next_recall() {
     let tmp = TempDir::new().unwrap();
     let brain = open_brain(&tmp);
 
@@ -160,7 +160,6 @@ fn reinforce_invalidates_wing_cache() {
         )
         .unwrap();
 
-    // Populate wing cache by recalling
     let r1 = brain
         .recall("apollo weather cache", Visibility::Private)
         .unwrap();
@@ -175,14 +174,14 @@ fn reinforce_invalidates_wing_cache() {
         })
         .unwrap();
 
-    // Recall again — cache should be invalidated, showing updated score
+    // The next recall shows the new score.
     let r2 = brain
         .recall("apollo weather cache", Visibility::Private)
         .unwrap();
     assert!(!r2.memory_hits.is_empty());
     assert!(
         r2.memory_hits[0].signal_score > score1,
-        "expected higher score after reinforce+cache invalidation"
+        "expected higher score after reinforce"
     );
 }
 

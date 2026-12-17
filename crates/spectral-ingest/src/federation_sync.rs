@@ -575,10 +575,6 @@ pub fn import_pack_with_policy(
         }
         tx.commit()?;
     }
-    // This path mutates `memories` directly (bypassing the store's write/delete
-    // methods), so the wing read-cache would otherwise keep serving pre-import
-    // rows — or a tombstoned row that was just deleted.
-    store.invalidate_wing_cache();
     outcome.merged = merged;
     Ok(outcome)
 }
@@ -589,10 +585,7 @@ pub fn import_pack_with_policy(
 /// same object cannot resurrect it.
 pub fn tombstone(store: &SqliteStore, wing_id: &str, target_hash: &str) -> Result<()> {
     ensure_sync_tables(store)?;
-    apply_tombstone(store, wing_id, target_hash)?;
-    // Hard-deletes a `memories` row directly; drop the stale wing read-cache.
-    store.invalidate_wing_cache();
-    Ok(())
+    apply_tombstone(store, wing_id, target_hash)
 }
 
 fn apply_tombstone(store: &SqliteStore, wing_id: &str, target_hash: &str) -> Result<()> {

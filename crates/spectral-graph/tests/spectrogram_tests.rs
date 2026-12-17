@@ -270,3 +270,42 @@ fn cross_wing_match_respects_visibility() {
         );
     }
 }
+
+#[test]
+fn hidden_twin_does_not_displace_the_visible_cross_wing_neighbor() {
+    let tmp = TempDir::new().unwrap();
+    let brain = brain_with_spectrogram(&tmp);
+    let seed = "We decided to move the ledger export to Tuesday";
+    let save = |key: &str, text: &str, visibility| {
+        brain
+            .remember_with(
+                key,
+                text,
+                spectral_graph::brain::RememberOpts {
+                    wing: Some(key.into()),
+                    visibility,
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+    };
+    save("ledger", seed, Visibility::Public);
+    save(
+        "garden",
+        "We decided to move the garden picnic indoors",
+        Visibility::Public,
+    );
+    let top = || {
+        brain
+            .recall_cross_wing("ledger export Tuesday", Visibility::Public, 1)
+            .unwrap()
+            .resonant_memories
+            .into_iter()
+            .map(|r| (r.memory.key, r.resonance_score, r.matched_dimensions))
+            .collect::<Vec<_>>()
+    };
+    let public = top();
+    assert_eq!(public[0].0, "garden");
+    save("twin", seed, Visibility::Private);
+    assert_eq!(top(), public);
+}

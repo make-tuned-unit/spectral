@@ -1,0 +1,162 @@
+{
+  "logs": {
+    "bpi_12_w": {
+      "cases": 9658,
+      "cutoff": "2012-01-15T00:17:03Z",
+      "distinct_windows": 3039,
+      "evidence_sha256": "58cee7896c29b979f15486257c071061899764bf6eaac09c61131f16b705a687",
+      "excluded": {
+        "overlap": 812
+      },
+      "history": 5626,
+      "methods": {
+        "cue_majority": {
+          "accuracy_when_answered": null,
+          "answered": 0,
+          "correct": 0,
+          "correct_per_probe": 0.0,
+          "coverage": 0.0
+        },
+        "last_transition": {
+          "accuracy_when_answered": 0.787291,
+          "answered": 17484,
+          "correct": 13765,
+          "correct_per_probe": 0.787291,
+          "coverage": 1.0
+        },
+        "pooled_sequence": {
+          "accuracy_when_answered": 0.780002,
+          "answered": 17432,
+          "correct": 13597,
+          "correct_per_probe": 0.777682,
+          "coverage": 0.997026
+        },
+        "sequence_majority": {
+          "accuracy_when_answered": 0.813911,
+          "answered": 11962,
+          "correct": 9736,
+          "correct_per_probe": 0.556852,
+          "coverage": 0.684168
+        }
+      },
+      "probes": 17484,
+      "sequence_minus_baseline": {
+        "cue_majority": {
+          "both_answered": 0,
+          "changed": 0,
+          "difference": null,
+          "losses": 0,
+          "paired_95pct": null,
+          "wins": 0
+        },
+        "last_transition": {
+          "both_answered": 11962,
+          "changed": 162,
+          "difference": -0.005099,
+          "losses": 110,
+          "paired_95pct": [
+            -0.007164,
+            -0.003121
+          ],
+          "wins": 49
+        },
+        "pooled_sequence": {
+          "both_answered": 11962,
+          "changed": 0,
+          "difference": 0.0,
+          "losses": 0,
+          "paired_95pct": [
+            0.0,
+            0.0
+          ],
+          "wins": 0
+        }
+      },
+      "sha256": "11a936ee00eb159df7c971da7f12209ed395b71398e53c21ed4883cd0fe3be4d",
+      "test": 3220,
+      "test_cases_with_probes": 2270
+    },
+    "helpdesk": {
+      "cases": 3804,
+      "cutoff": "2012-01-10T18:59:44Z",
+      "distinct_windows": 49,
+      "evidence_sha256": "fed72cc1c4760841c4a693cd5d3ff7362c2d25b1771b6c8610f0949493bd23f5",
+      "excluded": {
+        "ambiguous_time": 90,
+        "overlap": 38
+      },
+      "history": 2446,
+      "methods": {
+        "cue_majority": {
+          "accuracy_when_answered": 0.660481,
+          "answered": 1455,
+          "correct": 961,
+          "correct_per_probe": 0.625244,
+          "coverage": 0.946649
+        },
+        "last_transition": {
+          "accuracy_when_answered": 0.637557,
+          "answered": 1523,
+          "correct": 971,
+          "correct_per_probe": 0.63175,
+          "coverage": 0.990891
+        },
+        "pooled_sequence": {
+          "accuracy_when_answered": 0.650825,
+          "answered": 1515,
+          "correct": 986,
+          "correct_per_probe": 0.641509,
+          "coverage": 0.985686
+        },
+        "sequence_majority": {
+          "accuracy_when_answered": 0.661357,
+          "answered": 1444,
+          "correct": 955,
+          "correct_per_probe": 0.62134,
+          "coverage": 0.939493
+        }
+      },
+      "probes": 1537,
+      "sequence_minus_baseline": {
+        "cue_majority": {
+          "both_answered": 1444,
+          "changed": 0,
+          "difference": 0.0,
+          "losses": 0,
+          "paired_95pct": [
+            0.0,
+            0.0
+          ],
+          "wins": 0
+        },
+        "last_transition": {
+          "both_answered": 1444,
+          "changed": 0,
+          "difference": 0.0,
+          "losses": 0,
+          "paired_95pct": [
+            0.0,
+            0.0
+          ],
+          "wins": 0
+        },
+        "pooled_sequence": {
+          "both_answered": 1444,
+          "changed": 0,
+          "difference": 0.0,
+          "losses": 0,
+          "paired_95pct": [
+            0.0,
+            0.0
+          ],
+          "wins": 0
+        }
+      },
+      "sha256": "1306e06414481a1debd845ea760b5ce8331d087ddc67d7f7ec300b4bea3f41b7",
+      "test": 1230,
+      "test_cases_with_probes": 1146
+    }
+  },
+  "paired_case_draws": 5000,
+  "seed": 161202130
+}

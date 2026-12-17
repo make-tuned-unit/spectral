@@ -236,6 +236,86 @@ fn insert_mention_distinct_entities_both_kept() {
 }
 
 #[test]
+fn scoped_neighborhood_keeps_the_original_entity_and_switches_edges_at_retirement() {
+    let store = GraphStore::in_memory().unwrap();
+    let mut alice = make_entity("person", "alice");
+    let former = make_entity("project", "former");
+    let current = make_entity("project", "current");
+    let first = Utc::now();
+    let switch = first + chrono::Duration::seconds(2);
+    for entity in [&alice, &former, &current] {
+        store.upsert_entity(entity).unwrap();
+    }
+    let mut fact = Triple {
+        from: alice.id,
+        to: former.id,
+        predicate: "leads".into(),
+        confidence: 1.0,
+        source_doc_id: None,
+        source_brain_id: *BrainIdentity::generate().brain_id(),
+        asserted_at: first,
+        visibility: Visibility::Private,
+        weight: 1.0,
+    };
+    store.insert_triple_superseding(&fact).unwrap();
+    // Reasserting a fact through Brain also upserts its two endpoints.
+    alice.created_at = switch;
+    alice.updated_at = switch;
+    store.upsert_entity(&alice).unwrap();
+    fact.to = current.id;
+    fact.asserted_at = switch;
+    assert_eq!(store.insert_triple_superseding(&fact).unwrap(), 1);
+    for (at, target) in [(first, former.id), (switch, current.id)] {
+        let hood = store
+            .neighborhood_scoped(&alice.id, 2, Visibility::Private, at)
+            .unwrap();
+        assert_eq!(hood.triples.len(), 1);
+        assert_eq!(hood.triples[0].to, target);
+        let hidden = store
+            .neighborhood_scoped(&alice.id, 2, Visibility::Public, at)
+            .unwrap();
+        assert!(hidden.entities.is_empty() && hidden.triples.is_empty());
+    }
+}
+
+#[test]
+fn scoped_neighborhood_uses_mention_time_and_only_counts_visible_documents() {
+    let store = GraphStore::in_memory().unwrap();
+    let mut entity = make_entity("project", "cobalt");
+    entity.visibility = Visibility::Public;
+    store.upsert_entity(&entity).unwrap();
+    for i in 0..100u8 {
+        store
+            .upsert_document(&[i; 32], "internal", Visibility::Private)
+            .unwrap();
+        store.insert_mention(&[i; 32], &entity.id, 0, 6).unwrap();
+    }
+    let id = [255; 32];
+    store
+        .upsert_document(&id, "announcement", Visibility::Public)
+        .unwrap();
+    let before_link = Utc::now();
+    std::thread::sleep(std::time::Duration::from_millis(2));
+    store.insert_mention(&id, &entity.id, 0, 6).unwrap();
+    let after_link = Utc::now();
+    // Re-ingesting the same document must preserve the first link.
+    std::thread::sleep(std::time::Duration::from_millis(2));
+    store
+        .upsert_document(&id, "announcement", Visibility::Public)
+        .unwrap();
+    store.insert_mention(&id, &entity.id, 0, 6).unwrap();
+    let now = store
+        .neighborhood_scoped(&entity.id, 1, Visibility::Public, after_link)
+        .unwrap();
+    assert_eq!(now.documents.len(), 1);
+    assert_eq!(now.documents[0].id, id);
+    let earlier = store
+        .neighborhood_scoped(&entity.id, 1, Visibility::Public, before_link)
+        .unwrap();
+    assert!(earlier.documents.is_empty());
+}
+
+#[test]
 fn neighborhood_surfaces_mentioning_documents() {
     let store = GraphStore::in_memory().unwrap();
     let alice = make_entity("person", "alice");

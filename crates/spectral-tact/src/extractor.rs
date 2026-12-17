@@ -2,8 +2,7 @@
 
 use sha2::{Digest, Sha256};
 
-use crate::classifier::extract_query_terms;
-use crate::{MemoryHit, MemoryStore, RetrievalMethod, TactConfig};
+use crate::{MemoryHit, MemoryStore, RetrievalMethod, TactConfig, Visibility};
 
 const ALL_HALLS: &[&str] = &["fact", "preference", "discovery", "advice", "event"];
 const TIME_BUCKETS: &[&str] = &["same_day", "same_week", "same_month", "older"];
@@ -20,15 +19,19 @@ pub fn make_fingerprint_hash(
     hex_encode(&hash[..8])
 }
 
-/// Run the multi-tier search pipeline.
+/// Run the multi-tier search pipeline. Every tier looks only at what
+/// `visibility` may see, so a tier is skipped when it has nothing for this
+/// audience rather than when it has nothing at all.
 pub async fn search(
     user_msg: &str,
     wing: &Option<String>,
     hall: &Option<String>,
     config: &TactConfig,
     store: &dyn MemoryStore,
+    visibility: Visibility,
 ) -> anyhow::Result<(Vec<MemoryHit>, RetrievalMethod)> {
     let max = config.max_results;
+    let query_words = extract_fts_words(user_msg);
 
     // Tier 1: Fingerprint search.
     //
@@ -57,12 +60,13 @@ pub async fn search(
         // on the query the hashes already span every anchor, so pass the first.
         let probe_hall = anchors[0];
         let results = store
-            .fingerprint_search(w, probe_hall, &hashes, max)
+            .fingerprint_search_scoped(w, probe_hall, &hashes, max, visibility)
             .await?;
 
         if !results.is_empty() {
-            let query_words = extract_fts_words(user_msg);
-            let fts_results = store.fts_search(&query_words, max).await?;
+            let fts_results = store
+                .fts_search_scoped(&query_words, max, visibility)
+                .await?;
             let merged = merge_dedup(results, fts_results, max);
             return Ok((merged, RetrievalMethod::Fingerprint));
         }
@@ -70,17 +74,19 @@ pub async fn search(
 
     // Tier 2: Wing-only search.
     if let Some(w) = wing {
-        let terms = extract_query_terms(user_msg);
-        let results = store.wing_search(w, &terms, max).await?;
+        let results = store
+            .wing_search_scoped(w, &query_words, max, visibility)
+            .await?;
         if !results.is_empty() {
             return Ok((results, RetrievalMethod::WingOnly));
         }
     }
 
     // Tier 3: FTS fallback.
-    let query_words = extract_fts_words(user_msg);
     if !query_words.is_empty() {
-        let results = store.fts_search(&query_words, max).await?;
+        let results = store
+            .fts_search_scoped(&query_words, max, visibility)
+            .await?;
         if !results.is_empty() {
             return Ok((results, RetrievalMethod::Fts));
         }

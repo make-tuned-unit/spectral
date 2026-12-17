@@ -44,7 +44,9 @@ fn no_hint_reproduces_prior_behaviour() {
     // of real queries.
     let q = "what should I look at next";
     let without = brain.tact_retrieve_with_k(q, 10).unwrap();
-    let hinted_none = brain.tact_retrieve_with_k_scoped(q, 10, None).unwrap();
+    let hinted_none = brain
+        .tact_retrieve_with_k_scoped(q, 10, None, Visibility::Private)
+        .unwrap();
     assert_eq!(
         without.iter().map(|h| &h.key).collect::<Vec<_>>(),
         hinted_none.iter().map(|h| &h.key).collect::<Vec<_>>(),
@@ -58,7 +60,7 @@ fn ambient_hint_supplies_scope_the_query_does_not_name() {
     let q = "what should I look at next";
 
     let scoped = brain
-        .tact_retrieve_with_k_scoped(q, 10, Some("getladle"))
+        .tact_retrieve_with_k_scoped(q, 10, Some("getladle"), Visibility::Private)
         .unwrap();
 
     assert!(!scoped.is_empty(), "ambient scope returned nothing");
@@ -81,7 +83,12 @@ fn a_named_wing_in_the_query_overrides_the_ambient_hint() {
     // The explicit mention must win — ambient context is a fallback, not an
     // override.
     let scoped = brain
-        .tact_retrieve_with_k_scoped("polybot retry settings", 10, Some("getladle"))
+        .tact_retrieve_with_k_scoped(
+            "polybot retry settings",
+            10,
+            Some("getladle"),
+            Visibility::Private,
+        )
         .unwrap();
     assert!(!scoped.is_empty());
     assert!(

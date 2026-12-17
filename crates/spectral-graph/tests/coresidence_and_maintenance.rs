@@ -374,11 +374,17 @@ fn the_fingerprint_peer_cap_actually_bounds_fan_out() {
         let mut b = brain(&tmp);
         b.set_max_fingerprint_peers(cap);
         // A cluster of mutually-similar memories, so fan-out has peers to find.
+        // Filed under a wing: a default brain links no others.
         for i in 0..12 {
-            b.remember(
+            let opts = spectral_graph::brain::RememberOpts {
+                wing: Some("zephyr".into()),
+                visibility: Visibility::Private,
+                ..Default::default()
+            };
+            b.remember_with(
                 &format!("m{i}"),
                 &format!("the zephyr rollout runbook notion pipeline entry {i}"),
-                Visibility::Private,
+                opts,
             )
             .unwrap();
         }

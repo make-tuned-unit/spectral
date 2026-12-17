@@ -1,28 +1,19 @@
-//! Stream mode: continuous ambient recognition (the smart-TV-ACR half of
-//! the engine).
+//! Continuous recognition of recurring routines from a stream of cues.
 //!
-//! The query mode asks "have I seen this stimulus?". Stream mode watches
-//! the ambient work feed and notices "the user is doing X again" — without
-//! being asked. Mechanics follow production ACR (Inscape path pursuit):
+//! Inspired by automatic content recognition, [`StreamTracker`] follows
+//! possible positions in stored routines. A cue with a shared topic can
+//! seed a path. Topics found in many routines contribute less initial
+//! evidence. Following the expected order strengthens the path, while
+//! interruptions reduce its score and leave its position unchanged.
 //!
-//! - **Weak cues at cadence**: each ambient item becomes a small
-//!   fixed-schema integer vector. Individually near-meaningless; identity
-//!   emerges from sequences, and false-lock probability decays
-//!   geometrically with required sequence length.
-//! - **Path pursuit**: a belief table over (segment, offset) hypotheses,
-//!   updated per cue with a match bonus / miss penalty, decayed by λ so the
-//!   tracker can escape after a regime change, pruned at a floor.
-//! - **Edge-triggered events**: LockAcquired / LockLost / LockTransferred.
-//!   A continuing match fires nothing — re-alert suppression is structural.
-//! - **Common-segment suppression**: cues occurring in many reference
-//!   segments ("reading email") carry less evidence, via the same rarity
-//!   weighting the query mode uses.
+//! [`CentroidTracker`] instead compares the accumulated topics and timing
+//! of a session. Both trackers emit events only when acquiring, losing or
+//! transferring a lock. A lock is a tentative match. Use the original
+//! records to verify a specific past event or its continuation.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 
-/// Fixed-schema cue vector. Fields are independently-computed small
-/// buckets; similarity = fraction of equal fields, so a partially-changed
-/// context degrades the match bit-locally, not catastrophically.
+/// Four structural fields and four topic slots. See [`cue_similarity`].
 pub const CUE_FIELDS: usize = 8;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -44,8 +35,10 @@ pub fn make_cue(
         let d = Sha256::digest(s.as_bytes());
         u16::from_be_bytes([d[0], d[1]])
     }
-    let mut peaks: Vec<u16> = peak_keys.iter().take(4).map(|k| bucket16(k)).collect();
-    peaks.resize(4, 0);
+    let mut peaks = [0; 4];
+    for (slot, key) in peaks.iter_mut().zip(peak_keys) {
+        *slot = bucket16(key);
+    }
     peaks.sort_unstable();
     let len_bucket = match content_len {
         0..=120 => 0u16,
@@ -66,44 +59,43 @@ pub fn make_cue(
 }
 
 const PEAK_SLOTS: std::ops::Range<usize> = 3..7;
+const STRUCTURAL_FIELDS: [usize; 4] = [0, 1, 2, 7];
+
+// Only four slots. Avoid allocating sets and count duplicate peaks once
+// both when seeding a new hypothesis and when advancing an existing one.
+fn distinct_peaks(cue: &Cue) -> ([u16; 4], usize) {
+    let mut values = [0; 4];
+    let mut n = 0;
+    for &v in &cue.0[PEAK_SLOTS] {
+        if v != 0 && !values[..n].contains(&v) {
+            values[n] = v;
+            n += 1;
+        }
+    }
+    (values, n)
+}
+
+fn shared_structure(a: &Cue, b: &Cue) -> usize {
+    STRUCTURAL_FIELDS
+        .iter()
+        .filter(|&&i| a.0[i] == b.0[i])
+        .count()
+}
 
 /// Similarity: structural fields (wing, dow, hour, len) compared
 /// positionally; peak slots compared as SET overlap (Jaccard over nonzero
 /// buckets) — the same routine on a different day shares SOME topics, not
 /// an identical sorted list. Peaks carry half the total weight.
 pub fn cue_similarity(a: &Cue, b: &Cue) -> f64 {
-    let mut eq = 0.0f64;
-    let mut total = 0.0f64;
-    for i in 0..CUE_FIELDS {
-        if PEAK_SLOTS.contains(&i) {
-            continue;
-        }
-        total += 1.0;
-        if a.0[i] == b.0[i] {
-            eq += 1.0;
-        }
+    let structure = shared_structure(a, b) as f64 / STRUCTURAL_FIELDS.len() as f64;
+    let (left, l) = distinct_peaks(a);
+    let (right, r) = distinct_peaks(b);
+    if l + r == 0 {
+        return structure;
     }
-    let set_a: std::collections::HashSet<u16> = a.0[PEAK_SLOTS]
-        .iter()
-        .copied()
-        .filter(|v| *v != 0)
-        .collect();
-    let set_b: std::collections::HashSet<u16> = b.0[PEAK_SLOTS]
-        .iter()
-        .copied()
-        .filter(|v| *v != 0)
-        .collect();
-    if !set_a.is_empty() || !set_b.is_empty() {
-        let inter = set_a.intersection(&set_b).count() as f64;
-        let union = (set_a.len() + set_b.len()) as f64 - inter;
-        total += 4.0;
-        eq += 4.0 * if union > 0.0 { inter / union } else { 0.0 };
-    }
-    if total == 0.0 {
-        0.0
-    } else {
-        eq / total
-    }
+    let inter = left[..l].iter().filter(|v| right[..r].contains(v)).count();
+    let topic = inter as f64 / (l + r - inter) as f64;
+    (structure + topic) * 0.5
 }
 
 /// A reference segment: a recurring episode's cue sequence.
@@ -138,7 +130,8 @@ pub struct StreamConfig {
     pub floor: f64,
     /// Minimum shared fields for index candidate generation.
     pub min_shared_fields: usize,
-    /// Cap on live hypotheses (memory bound).
+    /// Cap on live hypotheses. If a tie straddles the limit, discard the
+    /// entire tied group so enrollment order cannot choose a path.
     pub max_suspects: usize,
 }
 
@@ -180,14 +173,68 @@ pub enum StreamEvent {
     },
 }
 
+#[derive(Default)]
+struct TopicPositions {
+    segments: usize,
+    positions: Vec<(usize, usize)>,
+}
+
+#[derive(Clone, Copy)]
+struct Hypothesis {
+    score: f64,
+    /// A miss can keep a path alive but cannot confirm a lock.
+    matched: bool,
+}
+
+type Paths = HashMap<(usize, usize), Hypothesis>;
+
+/// Bound scratch space during a tick as well as the retained paths. A
+/// common topic may have many more positions than the tracker can keep.
+#[derive(Default)]
+struct Candidates {
+    paths: Paths,
+    discarded: Option<f64>,
+}
+
+impl Candidates {
+    fn offer(&mut self, position: (usize, usize), score: f64, matched: bool, limit: usize) {
+        // Other peaks may visit the same position later in this tick.
+        // Only a strictly stronger offer can restore a discarded path.
+        if self.discarded.is_some_and(|cutoff| score <= cutoff) {
+            return;
+        }
+        let candidate = Hypothesis { score, matched };
+        let best = self.paths.entry(position).or_insert(candidate);
+        if score > best.score || (score == best.score && matched) {
+            *best = candidate;
+        }
+        // Amortize selection across a batch of at most half the live cap.
+        if self.paths.len() > limit.saturating_add(limit / 2) {
+            self.trim(limit);
+        }
+    }
+
+    fn trim(&mut self, limit: usize) {
+        if self.paths.len() <= limit {
+            return;
+        }
+        let mut scores: Vec<_> = self.paths.values().map(|h| h.score).collect();
+        let cutoff = *scores
+            .select_nth_unstable_by(limit, |a, b| b.total_cmp(a))
+            .1;
+        self.paths.retain(|_, h| h.score > cutoff);
+        self.discarded = Some(cutoff);
+    }
+}
+
 /// The ambient recognizer: reference catalog + per-session belief state.
 pub struct StreamTracker {
     config: StreamConfig,
     segments: Vec<Segment>,
-    /// (field_idx, value) → [(segment_idx, offset)]
-    index: HashMap<(usize, u16), Vec<(usize, usize)>>,
-    /// Live hypotheses: (segment_idx, next_expected_offset) → score.
-    suspects: HashMap<(usize, usize), f64>,
+    /// Topic bucket → reference positions. Time cannot seed a hypothesis.
+    index: HashMap<u16, TopicPositions>,
+    /// Live hypotheses keyed by (segment_idx, next_expected_offset).
+    suspects: Paths,
     locked: Option<(usize, usize, usize)>, // (segment_idx, offset, consecutive_misses)
 }
 
@@ -210,11 +257,19 @@ impl StreamTracker {
     pub fn enroll_segment(&mut self, segment: Segment) {
         let seg_idx = self.segments.len();
         for (off, cue) in segment.cues.iter().enumerate() {
-            for (fi, v) in cue.0.iter().enumerate() {
-                if PEAK_SLOTS.contains(&fi) && *v == 0 {
+            for &v in &cue.0[PEAK_SLOTS] {
+                if v == 0 {
                     continue;
                 }
-                self.index.entry((fi, *v)).or_default().push((seg_idx, off));
+                let topic = self.index.entry(v).or_default();
+                // Segments are appended in order. Count each one once,
+                // including when it repeats a topic at several positions.
+                if topic.positions.last().map(|p| p.0) != Some(seg_idx) {
+                    topic.segments += 1;
+                }
+                if topic.positions.last() != Some(&(seg_idx, off)) {
+                    topic.positions.push((seg_idx, off));
+                }
             }
         }
         self.segments.push(segment);
@@ -222,15 +277,18 @@ impl StreamTracker {
 
     /// Feed one ambient cue; returns any edge-triggered events.
     pub fn observe(&mut self, cue: &Cue) -> Vec<StreamEvent> {
-        let cfg = self.config.clone();
+        let cfg = &self.config;
         let mut events = Vec::new();
+        if cfg.max_suspects == 0 {
+            return events;
+        }
 
         // 1. Advance existing hypotheses. Each expects the cue at its
         //    offset, with one-cue slack in both directions: real streams
         //    insert noise cues (a Slack ping mid-routine) and reference
         //    segments contain cues a recurrence may skip.
-        let mut next: HashMap<(usize, usize), f64> = HashMap::new();
-        for ((seg_idx, expected), score) in self.suspects.drain() {
+        let mut next = Candidates::default();
+        for ((seg_idx, expected), hypothesis) in self.suspects.drain() {
             let seg = &self.segments[seg_idx];
             if expected >= seg.cues.len() {
                 continue; // walked off the end of the reference
@@ -241,111 +299,133 @@ impl StreamTracker {
                 if cand >= seg.cues.len() {
                     continue;
                 }
-                let sim = cue_similarity(cue, &seg.cues[cand]) - penalty;
+                let reference = &seg.cues[cand];
+                if !cue.0[PEAK_SLOTS]
+                    .iter()
+                    .any(|&v| v != 0 && reference.0[PEAK_SLOTS].contains(&v))
+                {
+                    continue;
+                }
+                // Skipping a step during acquisition needs a topic that
+                // distinguishes the path. If every routine has this topic,
+                // only the uninterrupted order provides that evidence.
+                if cand != expected
+                    && self.locked.is_none()
+                    && self.segments.len() > 1
+                    && !cue.0[PEAK_SLOTS].iter().any(|v| {
+                        reference.0[PEAK_SLOTS].contains(v)
+                            && self
+                                .index
+                                .get(v)
+                                .is_some_and(|topic| topic.segments < self.segments.len())
+                    })
+                {
+                    continue;
+                }
+                let sim = cue_similarity(cue, reference) - penalty;
                 if sim > best.0 {
                     best = (sim, cand + 1);
                 }
             }
             let (sim, next_off) = best;
-            let updated = if sim >= cfg.match_threshold {
-                score * cfg.decay + cfg.match_bonus * sim
+            let matched = sim >= cfg.match_threshold;
+            let decayed = hypothesis.score * cfg.decay;
+            let (off, updated) = if matched {
+                (next_off, decayed + cfg.match_bonus * sim)
             } else {
-                // Miss: hypothesis also stays at the SAME offset (the live
-                // cue may be an insertion the reference never had).
-                score * cfg.decay - cfg.miss_penalty
+                // Hold position through an interruption.
+                (expected, decayed - cfg.miss_penalty)
             };
             if updated > cfg.floor {
-                let off = if sim >= cfg.match_threshold {
-                    next_off
-                } else {
-                    expected // hold position through insertions
-                };
-                let e = next.entry((seg_idx, off)).or_insert(0.0);
-                *e = e.max(updated);
+                next.offer((seg_idx, off), updated, matched, cfg.max_suspects);
             }
         }
 
         // 2. Seed fresh hypotheses from the index (candidate generation).
-        let mut field_hits: HashMap<(usize, usize), usize> = HashMap::new();
-        for (fi, v) in cue.0.iter().enumerate() {
-            if PEAK_SLOTS.contains(&fi) && *v == 0 {
+        let (values, n) = distinct_peaks(cue);
+        let peaks = &values[..n];
+        for &v in peaks {
+            let Some(topic) = self.index.get(&v) else {
                 continue;
-            }
-            if let Some(entries) = self.index.get(&(fi, *v)) {
-                for (seg_idx, off) in entries {
-                    *field_hits.entry((*seg_idx, *off)).or_insert(0) += 1;
+            };
+            // A ubiquitous topic can begin a path, but only its ordered
+            // continuation distinguishes it. Unique topics retain full weight.
+            let rarity = if self.segments.len() == 1 {
+                1.0
+            } else {
+                (self.segments.len() - topic.segments) as f64 / (self.segments.len() - 1) as f64
+            };
+            let seed = cfg.seed * rarity;
+            let ceiling = seed * (STRUCTURAL_FIELDS.len() + n) as f64 / CUE_FIELDS as f64;
+            for &(seg_idx, off) in &topic.positions {
+                // Even a perfect match cannot beat the cutoff.
+                if next.discarded.is_some_and(|cutoff| ceiling <= cutoff) {
+                    break;
+                }
+                let reference = &self.segments[seg_idx].cues[off];
+                let shared = shared_structure(cue, reference)
+                    + peaks
+                        .iter()
+                        .filter(|v| reference.0[PEAK_SLOTS].contains(v))
+                        .count();
+                if shared >= cfg.min_shared_fields {
+                    let score = seed * shared as f64 / CUE_FIELDS as f64;
+                    next.offer((seg_idx, off + 1), score, true, cfg.max_suspects);
                 }
             }
         }
-        for ((seg_idx, off), shared) in field_hits {
-            if shared >= cfg.min_shared_fields {
-                // Common-segment suppression via rarity: hypotheses seeded
-                // from positions whose cue collides everywhere get less
-                // seed mass (df = how many reference positions share it).
-                let e = next.entry((seg_idx, off + 1)).or_insert(0.0);
-                *e = e.max(cfg.seed * shared as f64 / CUE_FIELDS as f64);
-            }
-        }
 
-        // 3. Cap table size (keep strongest).
-        if next.len() > cfg.max_suspects {
-            let mut all: Vec<((usize, usize), f64)> = next.into_iter().collect();
-            all.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
-            all.truncate(cfg.max_suspects);
-            next = all.into_iter().collect();
-        }
-        self.suspects = next;
+        // 3. A discarded competitor still counts against the margin. A
+        // held path competes too, but only a fresh match can win.
+        next.trim(cfg.max_suspects);
+        self.suspects = next.paths;
+        let top = self
+            .suspects
+            .iter()
+            .max_by(|(ka, a), (kb, b)| a.score.total_cmp(&b.score).then_with(|| kb.cmp(ka)))
+            .filter(|(_, h)| h.matched && h.score >= cfg.lock_threshold)
+            .map(|(&key, h)| (key, h.score));
+        let leads = |position, score| {
+            let runner_up = self
+                .suspects
+                .iter()
+                .filter(|(key, _)| **key != position)
+                .map(|(_, h)| h.score)
+                .fold(next.discarded.unwrap_or(0.0), f64::max);
+            score > runner_up && score >= runner_up * cfg.lock_margin
+        };
 
-        // 4. Lock state machine (θ + δ + hysteresis).
-        let mut ranked: Vec<(&(usize, usize), &f64)> = self.suspects.iter().collect();
-        ranked.sort_by(|a, b| b.1.partial_cmp(a.1).unwrap_or(std::cmp::Ordering::Equal));
-        let top = ranked.first().map(|(k, v)| (**k, **v));
-        let runner_up = ranked.get(1).map(|(_, v)| **v).unwrap_or(0.0);
-
+        // 4. Continuing a lock needs fresh support. Acquiring or
+        // transferring it also requires a lead over the competition.
         match (self.locked, top) {
-            (None, Some(((seg, off), score)))
-                if score >= cfg.lock_threshold && score >= runner_up * cfg.lock_margin =>
-            {
+            (Some((current, _, _)), Some(((seg, off), _))) if current == seg => {
                 self.locked = Some((seg, off, 0));
-                events.push(StreamEvent::LockAcquired {
-                    segment_id: self.segments[seg].id.clone(),
-                    offset: off,
-                    score,
+            }
+            (prior, Some(((seg, off), score))) if leads((seg, off), score) => {
+                self.locked = Some((seg, off, 0));
+                let segment_id = self.segments[seg].id.clone();
+                events.push(match prior {
+                    None => StreamEvent::LockAcquired {
+                        segment_id,
+                        offset: off,
+                        score,
+                    },
+                    Some((previous, _, _)) => StreamEvent::LockTransferred {
+                        from: self.segments[previous].id.clone(),
+                        to: segment_id,
+                        score,
+                    },
                 });
             }
-            (Some((seg, off, misses)), top) => {
-                // Does the top hypothesis continue the locked segment?
-                let continues = matches!(top, Some(((s, _), score))
-                    if s == seg && score >= cfg.lock_threshold);
-                if continues {
-                    let ((_, new_off), _) = top.expect("continues implies top");
-                    self.locked = Some((seg, new_off, 0));
+            (Some((seg, off, misses)), _) => {
+                if misses + 1 >= cfg.lost_after_misses {
+                    events.push(StreamEvent::LockLost {
+                        segment_id: self.segments[seg].id.clone(),
+                        at_offset: off,
+                    });
+                    self.locked = None;
                 } else {
-                    // Transferred to a different segment at full strength?
-                    if let Some(((s, o), score)) = top {
-                        if s != seg
-                            && score >= cfg.lock_threshold
-                            && score >= runner_up * cfg.lock_margin
-                        {
-                            events.push(StreamEvent::LockTransferred {
-                                from: self.segments[seg].id.clone(),
-                                to: self.segments[s].id.clone(),
-                                score,
-                            });
-                            self.locked = Some((s, o, 0));
-                            return events;
-                        }
-                    }
-                    let misses = misses + 1;
-                    if misses >= cfg.lost_after_misses {
-                        events.push(StreamEvent::LockLost {
-                            segment_id: self.segments[seg].id.clone(),
-                            at_offset: off,
-                        });
-                        self.locked = None;
-                    } else {
-                        self.locked = Some((seg, off, misses));
-                    }
+                    self.locked = Some((seg, off, misses + 1));
                 }
             }
             _ => {}
@@ -438,18 +518,46 @@ impl Default for CentroidConfig {
     }
 }
 
+// Unique topics need just one routine ID. Allocate a list only when a
+// second routine shares the same topic.
+enum TopicRoutines {
+    One(usize),
+    Many(Vec<usize>),
+}
+
+impl TopicRoutines {
+    fn add(&mut self, id: usize) {
+        match self {
+            Self::One(first) => *self = Self::Many(vec![*first, id]),
+            Self::Many(ids) => ids.push(id),
+        }
+    }
+
+    fn ids(&self) -> &[usize] {
+        match self {
+            Self::One(id) => std::slice::from_ref(id),
+            Self::Many(ids) => ids,
+        }
+    }
+}
+
 /// Session-level ambient recognizer. Feed cues plus boundary signals;
 /// events are edge-triggered like the path tracker.
 pub struct CentroidTracker {
     config: CentroidConfig,
     centroids: Vec<Centroid>,
-    /// peak bucket → number of centroids containing it (for rarity
-    /// weighting — a topic every routine touches identifies none of them;
-    /// ACR's common-segment suppression as a weight, not a rule).
-    peak_df: HashMap<u16, usize>,
-    live_peaks: std::collections::HashSet<u16>,
-    live_dow: u16,
-    live_hour: u16,
+    /// A topic's posting count is its document frequency. Ordered iteration
+    /// makes the sum of each centroid's weights independent of hash seeds.
+    topics: BTreeMap<u16, TopicRoutines>,
+    calendar: HashMap<(u16, u16), Vec<usize>>,
+    totals: Vec<f64>,
+    overlap: Vec<f64>,
+    active: Vec<usize>,
+    live_peaks: HashSet<u16>,
+    live_order: Vec<u16>,
+    live_weight: f64,
+    processed: usize,
+    scored_at: Option<(u16, u16)>,
     live_n: usize,
     locked: Option<usize>,
 }
@@ -459,62 +567,138 @@ impl CentroidTracker {
         Self {
             config,
             centroids: Vec::new(),
-            peak_df: HashMap::new(),
-            live_peaks: std::collections::HashSet::new(),
-            live_dow: 0,
-            live_hour: 0,
+            topics: BTreeMap::new(),
+            calendar: HashMap::new(),
+            totals: Vec::new(),
+            overlap: Vec::new(),
+            active: Vec::new(),
+            live_peaks: HashSet::new(),
+            live_order: Vec::new(),
+            live_weight: 0.0,
+            processed: 0,
+            scored_at: None,
             live_n: 0,
             locked: None,
         }
     }
 
     pub fn enroll(&mut self, centroid: Centroid) {
-        for p in &centroid.peaks {
-            *self.peak_df.entry(*p).or_insert(0) += 1;
+        let id = self.centroids.len();
+        for &topic in &centroid.peaks {
+            self.topics
+                .entry(topic)
+                .and_modify(|r| r.add(id))
+                .or_insert(TopicRoutines::One(id));
         }
+        self.calendar
+            .entry((centroid.dow, centroid.hour))
+            .or_default()
+            .push(id);
         self.centroids.push(centroid);
     }
 
-    fn idf(&self, p: u16) -> f64 {
-        let n = self.centroids.len().max(1) as f64;
-        let df = *self.peak_df.get(&p).unwrap_or(&1) as f64;
-        (n / df).ln().max(0.0)
+    fn idf(n: usize, frequency: usize) -> f64 {
+        if n == 1 {
+            1.0
+        } else {
+            (n as f64 / frequency.max(1) as f64).ln()
+        }
     }
 
-    fn score(&self, c: &Centroid) -> f64 {
+    fn clear_overlap(&mut self) {
+        for i in self.active.drain(..) {
+            self.overlap[i] = 0.0;
+        }
+        self.live_weight = 0.0;
+        self.processed = 0;
+        self.scored_at = None;
+    }
+
+    fn update_overlap(&mut self) {
+        let n = self.centroids.len();
+        if self.totals.len() != n {
+            // Enrollment is append-only. A change alters every IDF, including
+            // the weight of cues already observed in the current session.
+            // Rebuild once per batch of enrollments, then replay those cues.
+            self.clear_overlap();
+            self.overlap.resize(n, 0.0);
+            self.totals.clear();
+            self.totals.resize(n, 0.0);
+            for ids in self.topics.values().map(TopicRoutines::ids) {
+                let weight = Self::idf(n, ids.len());
+                for &id in ids {
+                    self.totals[id] += weight;
+                }
+            }
+        }
+        for topic in &self.live_order[self.processed..] {
+            let ids = self.topics.get(topic).map_or(&[][..], TopicRoutines::ids);
+            let weight = Self::idf(n, ids.len());
+            // Unseen topics still dilute containment. A ubiquitous topic
+            // contributes zero to every score and need not visit its list.
+            self.live_weight += weight;
+            if weight == 0.0 {
+                continue;
+            }
+            for &id in ids {
+                if self.overlap[id] == 0.0 {
+                    self.active.push(id);
+                }
+                self.overlap[id] += weight;
+            }
+        }
+        self.processed = self.live_order.len();
+    }
+
+    fn winner(&self, cue: &Cue) -> Option<(usize, f64)> {
+        if self.active.is_empty() {
+            return None;
+        }
         let cfg = &self.config;
-        let dow = if c.dow == self.live_dow {
-            cfg.w_dow
-        } else {
-            0.0
-        };
-        let hour = if (c.hour as i32 - self.live_hour as i32).abs() <= 1 {
-            cfg.w_hour
-        } else {
-            0.0
-        };
-        // Rarity-weighted containment, not Jaccard: the live segment is a
-        // PREFIX of the routine (early cues cover little of the reference),
-        // and a topic shared by every routine identifies none of them.
-        let inter_w: f64 = self
-            .live_peaks
-            .iter()
-            .filter(|p| c.peaks.contains(p))
-            .map(|p| self.idf(*p))
-            .sum();
-        let live_w: f64 = self.live_peaks.iter().map(|p| self.idf(*p)).sum();
-        // Size tax: unmatched centroid mass costs a fraction of its weight,
-        // so a huge catch-all centroid can't win by containing everything
-        // (pure containment made "general" segments attractors for every
-        // live session — measured 0/38 on specific-wing cues without this).
-        let centroid_w: f64 = c.peaks.iter().map(|p| self.idf(*p)).sum();
-        let uncovered = (centroid_w - inter_w).max(0.0);
-        let topic = if live_w > 0.0 {
-            inter_w / (live_w + 0.15 * uncovered)
-        } else {
-            0.0
-        };
-        dow + hour + cfg.w_topic * topic
+        let mut best = (usize::MAX, f64::NEG_INFINITY);
+        let mut runner = f64::NEG_INFINITY;
+        // Unmatched routines still compete on timing. Within one day/hour
+        // bucket their scores are identical, so at most two can affect the
+        // leading pair. Evaluate every routine with positive topic evidence.
+        let timing_only = self.calendar.values().flat_map(|ids| {
+            ids.iter()
+                .copied()
+                .filter(|&i| self.overlap[i] == 0.0)
+                .take(2)
+        });
+        for i in self.active.iter().copied().chain(timing_only) {
+            let c = &self.centroids[i];
+            let dow = if c.dow == cue.0[1] { cfg.w_dow } else { 0.0 };
+            let hour = if c.hour.abs_diff(cue.0[2]) <= 1 {
+                cfg.w_hour
+            } else {
+                0.0
+            };
+            // Rarity-weighted containment with the original size penalty
+            // for broad centroids whose topics the session hasn't covered.
+            let shared = self.overlap[i];
+            let uncovered = (self.totals[i] - shared).max(0.0);
+            let topic = shared / (self.live_weight + 0.15 * uncovered);
+            let score = dow + hour + cfg.w_topic * topic;
+            // Stable score order, with the earlier enrollment first on ties.
+            if best.0 == usize::MAX
+                || score
+                    .total_cmp(&best.1)
+                    .then_with(|| best.0.cmp(&i))
+                    .is_gt()
+            {
+                runner = best.1;
+                best = (i, score);
+            } else if score.total_cmp(&runner).is_gt() {
+                runner = score;
+            }
+        }
+        let (id, score) = best;
+        if self.centroids.len() == 1 {
+            runner = 0.0;
+        }
+        (self.overlap[id] > 0.0 && score >= cfg.lock_threshold && score >= runner * cfg.lock_margin)
+            .then_some(best)
     }
 
     /// Feed a cue. `boundary` = the segmenter detected a session boundary
@@ -524,15 +708,15 @@ impl CentroidTracker {
     pub fn observe(&mut self, cue: &Cue, boundary: bool) -> Vec<StreamEvent> {
         let mut events = Vec::new();
         if boundary {
+            self.clear_overlap();
             self.live_peaks.clear();
+            self.live_order.clear();
             self.live_n = 0;
             self.locked = None;
         }
-        self.live_dow = cue.0[1];
-        self.live_hour = cue.0[2];
-        for v in &cue.0[PEAK_SLOTS] {
-            if *v != 0 {
-                self.live_peaks.insert(*v);
+        for &v in &cue.0[PEAK_SLOTS] {
+            if v != 0 && self.live_peaks.insert(v) {
+                self.live_order.push(v);
             }
         }
         self.live_n += 1;
@@ -540,20 +724,19 @@ impl CentroidTracker {
             return events;
         }
 
-        let mut scored: Vec<(usize, f64)> = self
-            .centroids
-            .iter()
-            .enumerate()
-            .map(|(i, c)| (i, self.score(c)))
-            .collect();
-        scored.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
-        let (best_idx, best) = scored[0];
-        let runner_up = scored.get(1).map(|(_, s)| *s).unwrap_or(0.0);
-
-        let qualifies =
-            best >= self.config.lock_threshold && best >= runner_up * self.config.lock_margin;
-        match (self.locked, qualifies) {
-            (None, true) => {
+        // After the minimum cue count, an unchanged topic set and clock
+        // cannot produce an edge. A new enrollment invalidates the weights.
+        let at = (cue.0[1], cue.0[2]);
+        if self.scored_at == Some(at)
+            && self.processed == self.live_order.len()
+            && self.totals.len() == self.centroids.len()
+        {
+            return events;
+        }
+        self.update_overlap();
+        self.scored_at = Some(at);
+        match (self.locked, self.winner(cue)) {
+            (None, Some((best_idx, best))) => {
                 self.locked = Some(best_idx);
                 events.push(StreamEvent::LockAcquired {
                     segment_id: self.centroids[best_idx].segment_id.clone(),
@@ -561,13 +744,20 @@ impl CentroidTracker {
                     score: best,
                 });
             }
-            (Some(cur), true) if cur != best_idx => {
+            (Some(cur), Some((best_idx, best))) if cur != best_idx => {
                 events.push(StreamEvent::LockTransferred {
                     from: self.centroids[cur].segment_id.clone(),
                     to: self.centroids[best_idx].segment_id.clone(),
                     score: best,
                 });
                 self.locked = Some(best_idx);
+            }
+            (Some(cur), None) => {
+                self.locked = None;
+                events.push(StreamEvent::LockLost {
+                    segment_id: self.centroids[cur].segment_id.clone(),
+                    at_offset: self.live_n,
+                });
             }
             _ => {} // continuing lock or still unrecognized — silence
         }

@@ -1,5 +1,11 @@
 # Recognition — public benchmark results
 
+The [word-order follow-up](ORDER_REVIEW.md) evaluates a separate opt-in
+supervised review on PAWS-Wiki. A [wider review](ORDER_CONSENSUS.md)
+reached 0.6747 ROC AUC with all 8,000 first sentences enrolled.
+The original engine results below remain
+the reference for unaided familiarity.
+
 Pre-registered before measurement
 ([prereg](internal/recognition-public-benchmark-prereg-2026-07-28.md), committed
 `deb410e` — predictions, datasets, and decision rules are in git history ahead

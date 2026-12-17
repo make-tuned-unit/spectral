@@ -37,8 +37,56 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Unit and integration tests
         run: cargo test --workspace --lib --tests --examples
+      - name: Run the end-to-end agent turn
+        run: cargo run --locked -p spectral --example agent_turn
+      - name: Run the conversation search example
+        run: cargo run --locked -p spectral --example conversation_turn
+      - name: Verify a dated citation before reporting use
+        run: cargo run --locked -p spectral --example cited_answer
+      - name: Compare indexed and exhaustive episode evidence
+        run: cargo run --locked -p spectral --example episode_lookup -- 100 1
+      - name: Compare session recognition with independent eligibility sets
+        run: cargo run --locked -p spectral --example session_recognition -- 128 16 16
+      - name: Check dialogue budgets and anchors
+        run: cargo run --locked -p spectral --example dialogue_budget -- 1
       - name: Doc tests
         run: cargo test --workspace --doc
+      - name: Check retrieval scoring and published evidence
+        if: runner.os == 'Linux'
+        run: |
+          python3 -B scripts/test_evidence_replay.py
+          python3 -B scripts/test_conversation_search.py
+          python3 -B scripts/test_conversation_dates.py
+          python3 -B scripts/test_notes_turns.py
+          python3 -B scripts/test_beir_replay.py
+          python3 -B scripts/test_response_search.py
+          python3 -B scripts/test_association_search.py
+          python3 -B scripts/test_title_reviews.py
+          python3 -B scripts/test_review_reads.py
+          python3 -B scripts/test_scaled_reviews.py
+          python3 -B scripts/test_recurring_cues.py
+          python3 -B scripts/test_reviewed_cues.py
+          python3 -B scripts/test_cue_cost.py
+          python3 -B scripts/test_turn_timing.py
+          python3 -B scripts/test_episode_replay.py
+          python3 -B scripts/test_review_replay.py
+          python3 -B scripts/test_calendar_answers.py
+          python3 -B scripts/test_retrieval_answers.py
+          python3 -B scripts/test_period_answers.py
+          python3 -B scripts/test_event_score.py
+          python3 -B scripts/test_reply_replay.py
+          python3 -B scripts/test_source_times.py
+          python3 -B scripts/test_scene_replay.py
+          python3 -B scripts/test_scene_answers.py
+          python3 -B scripts/test_learned_spans.py
+          python3 -B scripts/test_citation_choice.py
+          python3 -B scripts/test_meeting_passages.py
+          cargo build --locked -p spectral --example period_check
+          python3 -B scripts/check_period_boundaries.py --binary target/debug/examples/period_check
+          python3 -B scripts/compare_dialogue_budget.py docs/assets/dialogue-budget.zip
+          python3 -B scripts/compare_dialogue_budget.py docs/assets/dialogue-budget-repeat.zip
+          python3 -B scripts/test_recognition_clock.py
+          python3 -B scripts/test_order_review.py
       - name: Architecture documentation guard
         run: |
           if grep -Eiq 'graph\.kz|Kuzu' docs/operational-considerations.md crates/spectral/src/lib.rs; then

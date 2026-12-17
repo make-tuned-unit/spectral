@@ -1,13 +1,29 @@
 # Benchmarking Spectral
 
-This document is the reproducible harness behind every number in the README. The
-goal is credibility: pinned inputs, exact commands, and an honest split between
-**in-sample** results (retrieval developed against the data) and **held-out**
-results (a benchmark the retrieval never saw).
+Start with [what a Spectral brain should remember](docs/VISION.md).
+The [episode replay](docs/EPISODES.md) compares ordered observations with
+the last cue alone, keeps abstentions in the counts and checks source
+records against two public event logs.
 
-> **The one rule:** in-sample numbers demonstrate the ceiling; held-out numbers
-> earn trust. We label every result as one or the other, and we publish the
-> held-out numbers even though they are lower.
+For standard document retrieval metrics, see the [BEIR test results](docs/BEIR.md),
+[offline query explorer](docs/assets/beir.html) and
+[scoring protocol](docs/internal/BEIR_PROTOCOL.md). The saved rankings cover
+all 2,029 test queries on SciFact, NFCorpus and ArguAna.
+
+The [review comparison](docs/REVIEWED_SOURCES.md) adds training judgments
+to SciFact and NFCorpus. It includes the original ranks, a single supporting
+question per source, shuffled review questions, all eight TREC runs and a
+[per-question audit](docs/assets/review.html). Keep these results separate
+from evaluations without training judgments.
+
+For conversations and meetings, start with the
+[public evidence replay](docs/EVIDENCE.md). It checks the sources
+returned by Balanced, Dialogue and two BM25 controls on LoCoMo and
+QMSum. The [interactive audit](docs/assets/evidence.html) opens locally.
+
+The earlier experiments below used different configurations and
+denominators. “Held-out” describes a sample at the time of its original
+run. Later Spectral experiments used LoCoMo for development.
 
 ## 0. Environment
 
@@ -63,7 +79,8 @@ The Tier-0 oracle measures retrieval only (no LLM, no API key). Metrics:
   retrieval-quality metric.** It is only defined where the dataset ships those
   labels: 479 of the 500 LongMemEval-S questions (the 21 `_abs` abstention
   questions carry no label, and the metric is *undefined* for them, not zero),
-  and no LoCoMo-converted set at all, where the columns read `n/a`.
+  and on LoCoMo conversions made with per-turn labels. Legacy unlabelled
+  conversions show `n/a` for this metric.
 - **session-recall** — of the sessions that contain the answer, the fraction
   whose memories the retrieval surfaced. Coarse: a 40-turn session counts as
   recalled even when the one evidence turn is missing.
@@ -122,11 +139,11 @@ level.
 *In-sample — the retrieval config was tuned against this dataset. It shows the
 ceiling, not generalization. For generalization, see §4.*
 
-## 4. Held-out evaluation — LoCoMo
+## 4. Historical LoCoMo sample
 
-To earn credibility, evaluate on a benchmark the retrieval **never saw**. LoCoMo
-(snap-research/locomo) is a separate long-term-conversation QA benchmark; nothing
-in Spectral's retrieval was tuned on it.
+This 120-question sample tested transfer at the time of its original run.
+For a fresh comparison on the full set of resolvable conversation questions,
+use [the current replay](docs/EVIDENCE.md).
 
 ```bash
 # 1. Get LoCoMo and convert it to the oracle's schema (deterministic sample).
@@ -143,18 +160,12 @@ The converter (`scripts/locomo_to_oracle.py`) marks the sessions holding each
 question's `evidence` turns with the oracle's `answer_` prefix, excludes
 adversarial and open-domain questions, and samples deterministically.
 
-**Caveat (corrected 2026-08-07, R15):** the converter labels whole sessions,
-never turns, so LoCoMo-converted sets carry **no `has_answer` labels and the
-evidence-turn metric is unavailable on them** — `oracle-evidence` prints
-`n/a`, which means *undefined*, not 0%. The only per-turn number available
-here is answer-session turn coverage, and because LoCoMo evidence sessions run
-15–30 turns it is diluted by roughly the same 12× factor as on LongMemEval.
-It was previously described as merely "a stricter measure"; it is the same
-defect. **Compare `session-recall` across the two datasets, and read the
-coverage figures below as coverage, not recall.** Recovering true per-turn
-labels here is possible (LoCoMo turns carry `dia_id` and each QA carries
-`evidence: ["D1:3"]`) but is deliberately deferred — regenerating the samples
-risks moving the held-out set that was actually measured.
+The converter now labels turns by `dia_id` and supports `--verify` for
+checking that older samples retain their membership and order after
+labels are added. The [turn-label audit](docs/internal/r19-locomo-turn-labels-2026-08-08.md)
+shows why session recall alone overstated retrieval quality. The table below
+comes from the older sample. Its last column counts every turn in an answer
+session, including turns unrelated to the answer.
 
 **Held-out result (LoCoMo, 120 questions, same code & routing, deterministic seed):**
 
@@ -165,17 +176,10 @@ risks moving the held-out set that was actually measured.
 | multi-session | 78.6% | 9.4% |
 | **overall (held-out)** | **92.9%** | **13.8%** |
 
-**Session-recall generalizes: 98.6% in-sample → 92.9% held-out** on a benchmark
-the retrieval was never tuned on. A ~6pp drop across an entirely different
-dataset is strong evidence the deterministic recall isn't overfit to
-LongMemEval. The honest weak spot is **multi-session (78.6%)** — multi-hop
-questions whose evidence spans several sessions, where recovering *every* answer
-session is harder (all 4 zero-recall cases are multi-session).
-
-The coverage column is *not* comparable to §3 and is not evidence recall in
-either place: LoCoMo's evidence sessions are long and every turn of them counts
-toward the denominator, so surfacing the right session recovers only a fraction
-of it. Read session-recall for the cross-benchmark comparison.
+These numbers describe session selection. They cannot establish
+retrieval of the cited turns or generalization to new histories.
+For instance, [rescoring a separate full LoCoMo baseline](docs/internal/r19-locomo-turn-labels-2026-08-08.md)
+found 95.06% session recall alongside 59.86% evidence-turn recall.
 
 ## 5. End-to-end accuracy (needs an actor API key)
 

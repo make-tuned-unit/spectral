@@ -1,0 +1,596 @@
+{
+  "draws": 10000,
+  "macro_ndcg@10": {
+    "bm25": 0.4681329,
+    "length": 0.5424366,
+    "literal": 0.5448121,
+    "passage": 0.4988844,
+    "permuted": 0.5520258,
+    "response": 0.5520258,
+    "routed": 0.5304366,
+    "tfidf": 0.5080247,
+    "unordered2": 0.5456486,
+    "unordered6": 0.5424609
+  },
+  "tables": {
+    "arguana": {
+      "changed_top": 592,
+      "changed_with_permutation": 27,
+      "means": {
+        "bm25": {
+          "mrr@10": 0.3132457,
+          "ndcg@10": 0.3931392,
+          "recall@100": 0.8904694
+        },
+        "length": {
+          "mrr@10": 0.4912619,
+          "ndcg@10": 0.5771139,
+          "recall@100": 0.9751067
+        },
+        "literal": {
+          "mrr@10": 0.4962745,
+          "ndcg@10": 0.5865412,
+          "recall@100": 0.9751067
+        },
+        "passage": {
+          "mrr@10": 0.3575213,
+          "ndcg@10": 0.4466966,
+          "recall@100": 0.9516358
+        },
+        "permuted": {
+          "mrr@10": 0.5196954,
+          "ndcg@10": 0.605276,
+          "recall@100": 0.9751067
+        },
+        "response": {
+          "mrr@10": 0.5196954,
+          "ndcg@10": 0.605276,
+          "recall@100": 0.9751067
+        },
+        "routed": {
+          "mrr@10": 0.4511953,
+          "ndcg@10": 0.5416094,
+          "recall@100": 0.9751067
+        },
+        "tfidf": {
+          "mrr@10": 0.4511953,
+          "ndcg@10": 0.5416094,
+          "recall@100": 0.9751067
+        },
+        "unordered2": {
+          "mrr@10": 0.5011301,
+          "ndcg@10": 0.586456,
+          "recall@100": 0.9751067
+        },
+        "unordered6": {
+          "mrr@10": 0.4879854,
+          "ndcg@10": 0.5763194,
+          "recall@100": 0.9751067
+        }
+      },
+      "queries": 1406,
+      "receipt_items": 15466,
+      "response_minus": {
+        "length": {
+          "delta": 0.028162,
+          "groups": 189,
+          "losses": 222,
+          "paired_95pct": [
+            0.0192061,
+            0.0371215
+          ],
+          "ties": 785,
+          "wins": 399
+        },
+        "literal": {
+          "delta": 0.0187348,
+          "groups": 189,
+          "losses": 222,
+          "paired_95pct": [
+            0.009571,
+            0.0279837
+          ],
+          "ties": 813,
+          "wins": 371
+        },
+        "routed": {
+          "delta": 0.0636666,
+          "groups": 189,
+          "losses": 212,
+          "paired_95pct": [
+            0.0506845,
+            0.0765641
+          ],
+          "ties": 659,
+          "wins": 535
+        },
+        "unordered2": {
+          "delta": 0.0188199,
+          "groups": 189,
+          "losses": 170,
+          "paired_95pct": [
+            0.0118613,
+            0.0257875
+          ],
+          "ties": 924,
+          "wins": 312
+        },
+        "unordered6": {
+          "delta": 0.0289565,
+          "groups": 189,
+          "losses": 200,
+          "paired_95pct": [
+            0.0204145,
+            0.0374425
+          ],
+          "ties": 841,
+          "wins": 365
+        }
+      },
+      "sha256": "cfdf79adce27a401b3cd3ea267903134dbfab2c6afeb95d7fe5724a00bf7557b",
+      "tfidf_routes": 1406
+    },
+    "development": {
+      "changed_top": 159,
+      "changed_with_permutation": 16,
+      "means": {
+        "bm25": {
+          "mrr@10": 0.310108,
+          "ndcg@10": 0.3947727,
+          "recall@100": 0.8888889
+        },
+        "length": {
+          "mrr@10": 0.5099928,
+          "ndcg@10": 0.5938978,
+          "recall@100": 0.979798
+        },
+        "literal": {
+          "mrr@10": 0.5243847,
+          "ndcg@10": 0.6066668,
+          "recall@100": 0.979798
+        },
+        "passage": {
+          "mrr@10": 0.3690807,
+          "ndcg@10": 0.4572932,
+          "recall@100": 0.9419192
+        },
+        "permuted": {
+          "mrr@10": 0.5580838,
+          "ndcg@10": 0.6354605,
+          "recall@100": 0.979798
+        },
+        "response": {
+          "mrr@10": 0.5580838,
+          "ndcg@10": 0.6354605,
+          "recall@100": 0.979798
+        },
+        "routed": {
+          "mrr@10": 0.4688021,
+          "ndcg@10": 0.5577031,
+          "recall@100": 0.979798
+        },
+        "tfidf": {
+          "mrr@10": 0.4688021,
+          "ndcg@10": 0.5577031,
+          "recall@100": 0.979798
+        },
+        "unordered2": {
+          "mrr@10": 0.5286516,
+          "ndcg@10": 0.6116858,
+          "recall@100": 0.979798
+        },
+        "unordered6": {
+          "mrr@10": 0.5213785,
+          "ndcg@10": 0.6040817,
+          "recall@100": 0.979798
+        }
+      },
+      "queries": 396,
+      "response_minus": {
+        "length": {
+          "delta": 0.0415627,
+          "groups": 53,
+          "losses": 61,
+          "paired_95pct": [
+            0.0246567,
+            0.0573812
+          ],
+          "ties": 218,
+          "wins": 117
+        },
+        "literal": {
+          "delta": 0.0287937,
+          "groups": 53,
+          "losses": 47,
+          "paired_95pct": [
+            0.0105776,
+            0.0482878
+          ],
+          "ties": 252,
+          "wins": 97
+        },
+        "routed": {
+          "delta": 0.0777573,
+          "groups": 53,
+          "losses": 54,
+          "paired_95pct": [
+            0.0528924,
+            0.1013251
+          ],
+          "ties": 190,
+          "wins": 152
+        },
+        "unordered2": {
+          "delta": 0.0237747,
+          "groups": 53,
+          "losses": 43,
+          "paired_95pct": [
+            0.0102066,
+            0.0367737
+          ],
+          "ties": 265,
+          "wins": 88
+        },
+        "unordered6": {
+          "delta": 0.0313788,
+          "groups": 53,
+          "losses": 51,
+          "paired_95pct": [
+            0.0156096,
+            0.0474642
+          ],
+          "ties": 252,
+          "wins": 93
+        }
+      }
+    },
+    "nfcorpus": {
+      "changed_top": 1,
+      "changed_with_permutation": 13,
+      "means": {
+        "bm25": {
+          "mrr@10": 0.5232382,
+          "ndcg@10": 0.3224123,
+          "recall@100": 0.2490846
+        },
+        "length": {
+          "mrr@10": 0.546162,
+          "ndcg@10": 0.3381316,
+          "recall@100": 0.2690051
+        },
+        "literal": {
+          "mrr@10": 0.5462652,
+          "ndcg@10": 0.337866,
+          "recall@100": 0.2690051
+        },
+        "passage": {
+          "mrr@10": 0.546162,
+          "ndcg@10": 0.3385293,
+          "recall@100": 0.2692163
+        },
+        "permuted": {
+          "mrr@10": 0.548742,
+          "ndcg@10": 0.3385694,
+          "recall@100": 0.2690051
+        },
+        "response": {
+          "mrr@10": 0.548742,
+          "ndcg@10": 0.3385694,
+          "recall@100": 0.2690051
+        },
+        "routed": {
+          "mrr@10": 0.546678,
+          "ndcg@10": 0.3381813,
+          "recall@100": 0.2690051
+        },
+        "tfidf": {
+          "mrr@10": 0.5282115,
+          "ndcg@10": 0.3206428,
+          "recall@100": 0.2486999
+        },
+        "unordered2": {
+          "mrr@10": 0.54642,
+          "ndcg@10": 0.3382097,
+          "recall@100": 0.2690051
+        },
+        "unordered6": {
+          "mrr@10": 0.548226,
+          "ndcg@10": 0.3383956,
+          "recall@100": 0.2690051
+        }
+      },
+      "queries": 323,
+      "receipt_items": 3537,
+      "response_minus": {
+        "length": {
+          "delta": 0.0004378,
+          "groups": 317,
+          "losses": 1,
+          "paired_95pct": [
+            -1.79e-05,
+            0.0012049
+          ],
+          "ties": 320,
+          "wins": 2
+        },
+        "literal": {
+          "delta": 0.0007034,
+          "groups": 317,
+          "losses": 0,
+          "paired_95pct": [
+            0.0,
+            0.0016301
+          ],
+          "ties": 320,
+          "wins": 3
+        },
+        "routed": {
+          "delta": 0.0003881,
+          "groups": 317,
+          "losses": 0,
+          "paired_95pct": [
+            0.0,
+            0.0010923
+          ],
+          "ties": 321,
+          "wins": 2
+        },
+        "unordered2": {
+          "delta": 0.0003597,
+          "groups": 317,
+          "losses": 1,
+          "paired_95pct": [
+            -1.79e-05,
+            0.0009534
+          ],
+          "ties": 320,
+          "wins": 2
+        },
+        "unordered6": {
+          "delta": 0.0001738,
+          "groups": 317,
+          "losses": 0,
+          "paired_95pct": [
+            0.0,
+            0.0005182
+          ],
+          "ties": 321,
+          "wins": 2
+        }
+      },
+      "sha256": "efe5be03f8c5b86a5870102d0599d227c8c6e2484328e68c6522560385671b0b",
+      "tfidf_routes": 3
+    },
+    "remaining": {
+      "changed_top": 433,
+      "changed_with_permutation": 11,
+      "means": {
+        "bm25": {
+          "mrr@10": 0.3144759,
+          "ndcg@10": 0.3924987,
+          "recall@100": 0.8910891
+        },
+        "length": {
+          "mrr@10": 0.483918,
+          "ndcg@10": 0.5705334,
+          "recall@100": 0.9732673
+        },
+        "literal": {
+          "mrr@10": 0.485253,
+          "ndcg@10": 0.5786504,
+          "recall@100": 0.9732673
+        },
+        "passage": {
+          "mrr@10": 0.3529892,
+          "ndcg@10": 0.4425419,
+          "recall@100": 0.9554455
+        },
+        "permuted": {
+          "mrr@10": 0.504644,
+          "ndcg@10": 0.5934412,
+          "recall@100": 0.9732673
+        },
+        "response": {
+          "mrr@10": 0.504644,
+          "ndcg@10": 0.5934412,
+          "recall@100": 0.9732673
+        },
+        "routed": {
+          "mrr@10": 0.444292,
+          "ndcg@10": 0.5352993,
+          "recall@100": 0.9732673
+        },
+        "tfidf": {
+          "mrr@10": 0.444292,
+          "ndcg@10": 0.5352993,
+          "recall@100": 0.9732673
+        },
+        "unordered2": {
+          "mrr@10": 0.4903395,
+          "ndcg@10": 0.576564,
+          "recall@100": 0.9732673
+        },
+        "unordered6": {
+          "mrr@10": 0.4748927,
+          "ndcg@10": 0.5654345,
+          "recall@100": 0.9732673
+        }
+      },
+      "queries": 1010,
+      "response_minus": {
+        "length": {
+          "delta": 0.0229079,
+          "groups": 136,
+          "losses": 161,
+          "paired_95pct": [
+            0.0122811,
+            0.0335991
+          ],
+          "ties": 567,
+          "wins": 282
+        },
+        "literal": {
+          "delta": 0.0147909,
+          "groups": 136,
+          "losses": 175,
+          "paired_95pct": [
+            0.0044067,
+            0.0251492
+          ],
+          "ties": 561,
+          "wins": 274
+        },
+        "routed": {
+          "delta": 0.0581419,
+          "groups": 136,
+          "losses": 158,
+          "paired_95pct": [
+            0.0431003,
+            0.0738702
+          ],
+          "ties": 469,
+          "wins": 383
+        },
+        "unordered2": {
+          "delta": 0.0168773,
+          "groups": 136,
+          "losses": 127,
+          "paired_95pct": [
+            0.0087503,
+            0.0252122
+          ],
+          "ties": 659,
+          "wins": 224
+        },
+        "unordered6": {
+          "delta": 0.0280068,
+          "groups": 136,
+          "losses": 149,
+          "paired_95pct": [
+            0.0177697,
+            0.038223
+          ],
+          "ties": 589,
+          "wins": 272
+        }
+      }
+    },
+    "scifact": {
+      "changed_top": 2,
+      "changed_with_permutation": 0,
+      "means": {
+        "bm25": {
+          "mrr@10": 0.6523479,
+          "ndcg@10": 0.6888471,
+          "recall@100": 0.9313333
+        },
+        "length": {
+          "mrr@10": 0.6767897,
+          "ndcg@10": 0.7120642,
+          "recall@100": 0.9386667
+        },
+        "literal": {
+          "mrr@10": 0.6741045,
+          "ndcg@10": 0.7100291,
+          "recall@100": 0.9386667
+        },
+        "passage": {
+          "mrr@10": 0.6744286,
+          "ndcg@10": 0.7114272,
+          "recall@100": 0.9386667
+        },
+        "permuted": {
+          "mrr@10": 0.6767434,
+          "ndcg@10": 0.712232,
+          "recall@100": 0.9386667
+        },
+        "response": {
+          "mrr@10": 0.6767434,
+          "ndcg@10": 0.712232,
+          "recall@100": 0.9386667
+        },
+        "routed": {
+          "mrr@10": 0.6756508,
+          "ndcg@10": 0.711519,
+          "recall@100": 0.9386667
+        },
+        "tfidf": {
+          "mrr@10": 0.6174497,
+          "ndcg@10": 0.6618219,
+          "recall@100": 0.9232222
+        },
+        "unordered2": {
+          "mrr@10": 0.6767897,
+          "ndcg@10": 0.7122802,
+          "recall@100": 0.9386667
+        },
+        "unordered6": {
+          "mrr@10": 0.6770675,
+          "ndcg@10": 0.7126676,
+          "recall@100": 0.9386667
+        }
+      },
+      "queries": 300,
+      "receipt_items": 3300,
+      "response_minus": {
+        "length": {
+          "delta": 0.0001679,
+          "groups": 250,
+          "losses": 1,
+          "paired_95pct": [
+            -0.0001411,
+            0.0006546
+          ],
+          "ties": 298,
+          "wins": 1
+        },
+        "literal": {
+          "delta": 0.002203,
+          "groups": 250,
+          "losses": 0,
+          "paired_95pct": [
+            0.0,
+            0.0060324
+          ],
+          "ties": 297,
+          "wins": 3
+        },
+        "routed": {
+          "delta": 0.0007131,
+          "groups": 250,
+          "losses": 2,
+          "paired_95pct": [
+            -0.0010857,
+            0.0036091
+          ],
+          "ties": 297,
+          "wins": 1
+        },
+        "unordered2": {
+          "delta": -4.81e-05,
+          "groups": 250,
+          "losses": 1,
+          "paired_95pct": [
+            -0.0001493,
+            0.0
+          ],
+          "ties": 299,
+          "wins": 0
+        },
+        "unordered6": {
+          "delta": -0.0004356,
+          "groups": 250,
+          "losses": 3,
+          "paired_95pct": [
+            -0.0010541,
+            0.0
+          ],
+          "ties": 297,
+          "wins": 0
+        }
+      },
+      "sha256": "536e14446a0ba56ed1398ab1055f39fe852686ecad24a6306c80c490fa8e0165",
+      "tfidf_routes": 4
+    }
+  }
+}

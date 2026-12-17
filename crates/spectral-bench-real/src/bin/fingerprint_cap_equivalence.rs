@@ -113,6 +113,7 @@ fn main() {
                     &Some(hall.to_string()),
                     &cfg,
                     s,
+                    spectral_tact::Visibility::Private,
                 ))
                 .unwrap();
             (

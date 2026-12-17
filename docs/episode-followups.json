@@ -1,0 +1,35 @@
+{
+  "bpi_12_w": {
+    "all_probes": {
+      "Exception": 1922,
+      "Majority": 9736,
+      "NoMajority": 2484,
+      "NoRepeatedSequence": 3,
+      "NoVisibleRecord": 500,
+      "UnresolvedOnly": 2839
+    },
+    "followups_sha256": "6ac654cd8f5ca4c771b7d7a715c6c7d97b59296c9cb62f6aa61b598e5b848606",
+    "verified_witness_entries": 12587,
+    "when_majority_differed": {
+      "Exception": 1922,
+      "NoVisibleRecord": 304
+    }
+  },
+  "helpdesk": {
+    "all_probes": {
+      "Exception": 473,
+      "Majority": 955,
+      "NoMajority": 70,
+      "NoRepeatedSequence": 22,
+      "NoVisibleRecord": 16,
+      "UnresolvedOnly": 1
+    },
+    "followups_sha256": "fcc3c2d8700e180d23d696e9fd95ec322617a7976a2b996cd996184ca842c959",
+    "verified_witness_entries": 284,
+    "when_majority_differed": {
+      "Exception": 473,
+      "NoVisibleRecord": 15,
+      "UnresolvedOnly": 1
+    }
+  }
+}

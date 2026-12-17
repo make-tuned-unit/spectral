@@ -1,0 +1,417 @@
+diff --git a/crates/spectral/Cargo.toml b/crates/spectral/Cargo.toml
+index 15ddf31..b0f4d57 100644
+--- a/crates/spectral/Cargo.toml
++++ b/crates/spectral/Cargo.toml
+@@ -20,6 +20,7 @@ spectral-spectrogram = { path = "../spectral-spectrogram", optional = true }
+ spectral-recognition = { path = "../spectral-recognition" }
+ chrono = { workspace = true }
+ regex = { workspace = true }
++rusqlite = { workspace = true }
+ serde = { workspace = true }
+ anyhow = { workspace = true }
+ serde_json = { workspace = true }
+@@ -39,7 +40,6 @@ spectrogram-legacy = ["dep:spectral-spectrogram", "spectral-graph/spectrogram-le
+ [dev-dependencies]
+ blake3 = { workspace = true }
+ chrono = { workspace = true }
+-rusqlite = { workspace = true }
+ tempfile = "3"
+ wiremock = "0.6"
+ tokio = { workspace = true }
+diff --git a/crates/spectral/examples/response_replay.rs b/crates/spectral/examples/response_replay.rs
+index fa0cf33..ac0f6ee 100644
+--- a/crates/spectral/examples/response_replay.rs
++++ b/crates/spectral/examples/response_replay.rs
+@@ -88,10 +88,18 @@ fn live(
+     let scaled = mode == "--title-compare-v2";
+     let joint = mode == "--title-cues-live";
+     let cost = mode == "--title-cue-cost";
+-    let stages = mode == "--title-stages";
++    let checkpoints = mode == "--title-checkpoints";
++    let stages = checkpoints || mode == "--title-stages";
+     let compare = scaled || mode == "--title-compare";
+     let folder = tempfile::tempdir()?;
+-    {
++    let clone = |from: &std::path::Path, to: &std::path::Path| -> Result<()> {
++        let ok = std::process::Command::new("cp").arg("-Rc").arg(from.join(".")).arg(to).status()?;
++        ensure!(ok.success(), "seed copy failed");
++        Ok(())
++    };
++    if let Ok(seed) = std::env::var("PROBE_SEED") {
++        clone(seed.as_ref(), folder.path())?;
++    } else {
+         let writer = Brain::open(folder.path())?;
+         let created_at = Some("2025-01-01T00:00:00Z".parse()?);
+         for (key, (title, body)) in keys.iter().zip(&input.documents) {
+@@ -108,7 +116,23 @@ fn live(
+             ensure!(row.derivation_warnings.is_empty());
+         }
+     }
+-    let reader = Brain::open(folder.path())?;
++    if let Ok(out) = std::env::var("PROBE_SEED_OUT") {
++        std::fs::create_dir(&out)?;
++        return clone(folder.path(), out.as_ref());
++    }
++    const INTERVAL: usize = 512;
++    let mut reader = if checkpoints {
++        Brain::builder()
++            .data_dir(folder.path())
++            .ontology_path(folder.path().join("ontology.toml"))
++            .turn_checkpoint_interval(std::num::NonZeroUsize::new(INTERVAL).unwrap())
++            .build()?
++    } else {
++        Brain::open(folder.path())?
++    };
++    // Held open for the whole process: closing it would drop SQLite's locks.
++    let shm = std::mem::ManuallyDrop::new(std::fs::File::open(folder.path().join("memory.db-shm"))?);
++    let mut probe = std::env::var("PROBE_OUT").ok().map(|p| std::fs::File::create(p)).transpose()?;
+     let index = reader.document_index(Visibility::Public)?;
+     let use_titles = training.is_some();
+     let mut reviews = Vec::new();
+@@ -169,7 +193,22 @@ fn live(
+         1
+     };
+     let expected = input.queries.len() * count;
++    // Lockstep: wait for this process's turn, answer one question, hand back.
++    let mut gate = match std::env::var("PROBE_GATE") {
++        Ok(p) => {
++            use std::io::Write;
++            let mut done = std::fs::OpenOptions::new().write(true).open(format!("{p}.out"))?;
++            let go = std::fs::File::open(format!("{p}.in"))?;
++            done.write_all(b"r")?;
++            Some((go, done))
++        }
++        Err(_) => None,
++    };
+     for (number, query) in input.queries.into_iter().enumerate() {
++        if let Some((go, _)) = gate.as_mut() {
++            use std::io::Read;
++            go.read_exact(&mut [0u8; 1])?;
++        }
+         let request = TurnRequest::query(&query, Visibility::Public)
+             .with_context(RecognitionContext::empty().with_now(now));
+         let mut timings = Vec::new();
+@@ -217,6 +256,7 @@ fn live(
+             } else {
+                 0
+             };
++            let wal_before = wal_state(&shm)?;
+             let start = std::time::Instant::now();
+             let plan = reader.prepare_turn(&request);
+             let plan = if matches!(method, 10 | 11) {
+@@ -281,6 +321,11 @@ fn live(
+                 (plan.deliver()?, None)
+             };
+             let elapsed = start.elapsed().as_nanos();
++            let wal_after = wal_state(&shm)?;
++            if let (Some(times), Some(file)) = (phases, probe.as_mut()) {
++                use std::io::Write;
++                writeln!(file, "{}", serde_json::to_string(&(number, visit, method, times.ledger.as_nanos(), wal_before, wal_after))?)?;
++            }
+             if let Some(times) = phases {
+                 ensure!(times.total().as_nanos() <= elapsed);
+                 ensure!(
+@@ -383,6 +428,10 @@ fn live(
+                 println!("{}", serde_json::to_string(&offsets)?);
+             }
+         }
++        if let Some((_, done)) = gate.as_mut() {
++            use std::io::Write;
++            done.write_all(b"d")?;
++        }
+         if stages {
+             println!("{}", serde_json::to_string(&(laps, timings))?);
+         } else if cost {
+@@ -404,9 +453,36 @@ fn live(
+     }
+     let events: usize = ledger.query_row("SELECT count(*) FROM turn_events", [], |r| r.get(0))?;
+     ensure!(events == expected && reader.count_retrieval_events()? == 0);
++    if checkpoints {
++        let start = std::time::Instant::now();
++        let stats = reader.stop_turn_checkpoints()?.unwrap();
++        let drain = start.elapsed().as_nanos();
++        ensure!(
++            stats.attempts > 0 && stats.errors == 0,
++            "checkpoint worker failed"
++        );
++        println!(
++            "{}",
++            serde_json::to_string(&(
++                INTERVAL,
++                stats.attempts,
++                stats.incomplete,
++                stats.errors,
++                drain
++            ))?
++        );
++    }
+     Ok(())
+ }
+ 
++/// (mxFrame, nBackfill) from the WAL index header.
++fn wal_state(shm: &std::fs::File) -> Result<(u32, u32)> {
++    use std::os::unix::fs::FileExt;
++    let mut b = [0u8; 100];
++    shm.read_exact_at(&mut b, 0)?;
++    Ok((u32::from_ne_bytes(b[16..20].try_into()?), u32::from_ne_bytes(b[96..100].try_into()?)))
++}
++
+ fn main() -> Result<()> {
+     let input: Collection = serde_json::from_reader(io::stdin().lock())?;
+     let keys: Vec<_> = (0..input.documents.len())
+@@ -426,6 +502,7 @@ fn main() -> Result<()> {
+                 || mode == "--title-cues-live"
+                 || mode == "--title-cue-cost"
+                 || mode == "--title-stages"
++                || mode == "--title-checkpoints"
+                 || mode == "--title-compare",
+             "unexpected replay mode"
+         );
+diff --git a/crates/spectral/src/lib.rs b/crates/spectral/src/lib.rs
+index 861ec04..90c21f7 100644
+--- a/crates/spectral/src/lib.rs
++++ b/crates/spectral/src/lib.rs
+@@ -124,8 +124,8 @@ pub use supersession::{SupersessionConfig, SupersessionReport};
+ pub use temporal::{resolve_relative_dates, Certainty, ResolvedDate};
+ 
+ pub use turn::{
+-    DeliveredHit, EvidenceTurn, MemoryOutcome, OutcomeReceipt, TurnPlan, TurnPolicyVersion,
+-    TurnReceipt, TurnRequest, TurnResult, TurnTimings,
++    DeliveredHit, EvidenceTurn, MemoryOutcome, OutcomeReceipt, TurnCheckpointStats, TurnPlan,
++    TurnPolicyVersion, TurnReceipt, TurnRequest, TurnResult, TurnTimings,
+ };
+ 
+ // `TurnRequest` carries a `RecognitionContext`, so it must be reachable from
+@@ -248,6 +248,8 @@ pub use spectral_tact as tact;
+ ///     .unwrap();
+ /// ```
+ pub struct Brain {
++    // Join the maintenance thread before closing the primary connection.
++    checkpoints: Option<turn::checkpoints::Checkpoints>,
+     inner: spectral_graph::brain::Brain,
+ }
+ 
+@@ -1195,6 +1197,7 @@ pub struct BrainBuilder {
+     fts_tokenizer: Option<String>,
+     read_only: bool,
+     auto_ontology: bool,
++    turn_checkpoint_interval: Option<std::num::NonZeroUsize>,
+ }
+ 
+ impl std::fmt::Debug for BrainBuilder {
+@@ -1287,6 +1290,16 @@ impl BrainBuilder {
+         self
+     }
+ 
++    /// Optionally request a passive SQLite checkpoint after approximately
++    /// this many delivered members (empty turns count as one). A single
++    /// background worker coalesces requests. The primary connection keeps
++    /// its ordinary checkpoint settings and synchronous delivery contract.
++    /// Requires a writable, file-backed memory database in WAL mode.
++    pub fn turn_checkpoint_interval(mut self, members: std::num::NonZeroUsize) -> Self {
++        self.turn_checkpoint_interval = Some(members);
++        self
++    }
++
+     /// Use `<data_dir>/ontology.toml` if it exists, or an empty ontology.
+     fn auto_ontology(mut self) -> Self {
+         self.auto_ontology = true;
+@@ -1295,6 +1308,11 @@ impl BrainBuilder {
+ 
+     /// Build and open the brain.
+     pub fn build(self) -> Result<Brain, Error> {
++        if self.read_only && self.turn_checkpoint_interval.is_some() {
++            return Err(Error::Schema(
++                "turn checkpoints require a writable brain".into(),
++            ));
++        }
+         let data_dir = self
+             .data_dir
+             .ok_or_else(|| Error::Schema("data_dir is required".into()))?;
+@@ -1335,7 +1353,17 @@ impl BrainBuilder {
+             ..Default::default()
+         };
+ 
++        let maintenance = self.turn_checkpoint_interval.map(|interval| {
++            let path = config
++                .memory_db_path
++                .clone()
++                .unwrap_or_else(|| config.data_dir.join("memory.db"));
++            (path, interval)
++        });
+         let inner = spectral_graph::brain::Brain::open(config)?;
+-        Ok(Brain { inner })
++        let checkpoints = maintenance
++            .map(|(path, interval)| turn::checkpoints::Checkpoints::start(&path, interval))
++            .transpose()?;
++        Ok(Brain { checkpoints, inner })
+     }
+ }
+diff --git b/crates/spectral/src/turn/checkpoints.rs b/crates/spectral/src/turn/checkpoints.rs
+new file mode 100644
+index 0000000..989a861
+--- /dev/null
++++ b/crates/spectral/src/turn/checkpoints.rs
+@@ -0,0 +1,108 @@
++//! Optional passive maintenance on a dedicated connection to the memory
++//! database. A notification contains no memory, query or receipt data.
++use crate::Error;
++use rusqlite::{Connection, OpenFlags};
++use std::num::NonZeroUsize;
++use std::path::Path;
++use std::sync::atomic::{AtomicUsize, Ordering};
++use std::sync::mpsc::{self, SyncSender};
++use std::thread::{self, JoinHandle};
++use std::time::Duration;
++
++/// Work completed by the optional turn checkpoint worker. Maintenance
++/// failures do not roll back a successful receipt or change its outcome.
++#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
++pub struct TurnCheckpointStats {
++    pub attempts: usize,
++    /// Attempts for which SQLite signaled contention or left frames pending.
++    pub incomplete: usize,
++    /// Failures to execute the checkpoint statement.
++    pub errors: usize,
++}
++
++pub(crate) struct Checkpoints {
++    interval: usize,
++    pending: AtomicUsize,
++    signal: Option<SyncSender<()>>,
++    worker: Option<JoinHandle<TurnCheckpointStats>>,
++}
++
++impl Checkpoints {
++    pub(crate) fn start(path: &Path, interval: NonZeroUsize) -> Result<Self, Error> {
++        let open = || -> rusqlite::Result<Connection> {
++            let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
++            conn.busy_timeout(Duration::ZERO)?;
++            let mode: String = conn.query_row("PRAGMA main.journal_mode", [], |r| r.get(0))?;
++            if !mode.eq_ignore_ascii_case("wal") {
++                return Err(rusqlite::Error::InvalidQuery);
++            }
++            Ok(conn)
++        };
++        let conn =
++            open().map_err(|e| Error::Schema(format!("open turn checkpoint worker: {e}")))?;
++        // One pending wakeup is enough. Neither contention nor a slow disk
++        // should create a backlog of maintenance work on the delivery path.
++        let (signal, receive) = mpsc::sync_channel(1);
++        let worker = thread::Builder::new()
++            .name("spectral-checkpoint".to_string())
++            .spawn(move || {
++                let mut stats = TurnCheckpointStats::default();
++                while receive.recv().is_ok() {
++                    stats.attempts += 1;
++                    let result = conn.query_row("PRAGMA main.wal_checkpoint(PASSIVE)", [], |r| {
++                        Ok((
++                            r.get::<_, i64>(0)?,
++                            r.get::<_, i64>(1)?,
++                            r.get::<_, i64>(2)?,
++                        ))
++                    });
++                    match result {
++                        Ok((busy, frames, copied)) => {
++                            stats.incomplete += usize::from(busy != 0 || frames != copied);
++                        }
++                        Err(_) => stats.errors += 1,
++                    }
++                }
++                stats
++            })?;
++        Ok(Self {
++            interval: interval.get(),
++            pending: AtomicUsize::new(0),
++            signal: Some(signal),
++            worker: Some(worker),
++        })
++    }
++
++    pub(super) fn notify(&self, members: usize) {
++        let entries = members.max(1);
++        let prior = self
++            .pending
++            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
++                Some(n.saturating_add(entries) % self.interval)
++            })
++            .expect("counter update always supplied");
++        if prior.saturating_add(entries) >= self.interval {
++            if let Some(signal) = &self.signal {
++                let _ = signal.try_send(());
++            }
++        }
++    }
++
++    pub(super) fn finish(mut self) -> Result<TurnCheckpointStats, Error> {
++        self.signal.take();
++        self.worker
++            .take()
++            .expect("worker started")
++            .join()
++            .map_err(|_| Error::Schema("turn checkpoint worker failed".into()))
++    }
++}
++
++impl Drop for Checkpoints {
++    fn drop(&mut self) {
++        self.signal.take();
++        if let Some(worker) = self.worker.take() {
++            let _ = worker.join();
++        }
++    }
++}
+diff --git a/crates/spectral/src/turn.rs b/crates/spectral/src/turn.rs
+index e39a0f0..de7e10e 100644
+--- a/crates/spectral/src/turn.rs
++++ b/crates/spectral/src/turn.rs
+@@ -71,6 +71,8 @@ use spectral_recognition::RecognitionResult;
+ use crate::{Brain, Error, Visibility};
+ 
+ pub mod associations;
++pub(crate) mod checkpoints;
++pub use checkpoints::TurnCheckpointStats;
+ pub mod passages;
+ mod plan;
+ pub mod recurring;
+@@ -638,6 +640,9 @@ impl Brain {
+             c.times.receipt = c.lap();
+         }
+         self.inner.record_linked_delivery(&delivery, situation)?;
++        if let Some(checkpoints) = &self.checkpoints {
++            checkpoints.notify(delivery.members.len());
++        }
+         if let Some(c) = clock {
+             c.times.ledger = c.lap();
+         }
+@@ -747,6 +752,16 @@ impl Brain {
+         self.inner.set_async_turn_delivery(on);
+     }
+ 
++    /// Stop the optional maintenance worker and wait for pending checkpoint
++    /// requests. This does not flush deferred deliveries. Returns `None` if
++    /// the worker was never enabled or was already stopped.
++    pub fn stop_turn_checkpoints(&mut self) -> Result<Option<TurnCheckpointStats>, Error> {
++        self.checkpoints
++            .take()
++            .map(checkpoints::Checkpoints::finish)
++            .transpose()
++    }
++
+     /// Await all in-flight deferred delivery writes (see
+     /// [`set_async_turn_delivery`](Self::set_async_turn_delivery)). Call before
+     /// shutdown; a no-op when the mode is off.
+diff --git a/crates/spectral-ingest/src/sqlite_store.rs b/crates/spectral-ingest/src/sqlite_store.rs
+index 3b0e8fa..d9947bf 100644
+--- a/crates/spectral-ingest/src/sqlite_store.rs
++++ b/crates/spectral-ingest/src/sqlite_store.rs
+@@ -389,6 +389,9 @@ impl SqliteStore {
+         // SQLite defaults busy_timeout to 0: without this a second writer —
+         // another Brain handle, or the archivist binary opening memory.db
+         // directly — fails on first contention instead of waiting.
++        if let Ok(pages) = std::env::var("PROBE_AUTOCKPT") {
++            conn.execute_batch(&format!("PRAGMA wal_autocheckpoint = {pages};"))?;
++        }
+         conn.busy_timeout(BUSY_TIMEOUT)?;
+         let fts_tokenizer = Self::resolve_fts_tokenizer(config);
+         Self::init_schema(&conn, fts_tokenizer.as_deref())?;

@@ -1,0 +1,855 @@
+{
+  "draws": 10000,
+  "sha256": "b54ce1e6a34dfedf04a7444f38c85e293021fb551553b8a02e1fb5a584e1cb24",
+  "tables": {
+    "nfcorpus-dev": {
+      "changed_pool": 96,
+      "changed_top10": 101,
+      "gained": {
+        "queries": [
+          "PLAIN-1",
+          "PLAIN-1017",
+          "PLAIN-1192",
+          "PLAIN-1202",
+          "PLAIN-1373",
+          "PLAIN-1546",
+          "PLAIN-1567",
+          "PLAIN-1610",
+          "PLAIN-1620",
+          "PLAIN-1793",
+          "PLAIN-1846",
+          "PLAIN-1896",
+          "PLAIN-1907",
+          "PLAIN-1928",
+          "PLAIN-1971",
+          "PLAIN-1982",
+          "PLAIN-206",
+          "PLAIN-2144",
+          "PLAIN-2155",
+          "PLAIN-2270",
+          "PLAIN-237",
+          "PLAIN-2374",
+          "PLAIN-2407",
+          "PLAIN-2599",
+          "PLAIN-2769",
+          "PLAIN-2799",
+          "PLAIN-2859",
+          "PLAIN-304",
+          "PLAIN-3096",
+          "PLAIN-3200",
+          "PLAIN-343",
+          "PLAIN-477",
+          "PLAIN-487",
+          "PLAIN-498",
+          "PLAIN-680",
+          "PLAIN-816",
+          "PLAIN-891",
+          "PLAIN-923",
+          "PLAIN-955",
+          "PLAIN-986"
+        ],
+        "sources": 96
+      },
+      "live": null,
+      "lost": {
+        "queries": [
+          "PLAIN-1017",
+          "PLAIN-1505",
+          "PLAIN-1536",
+          "PLAIN-1771",
+          "PLAIN-1846",
+          "PLAIN-1896",
+          "PLAIN-206",
+          "PLAIN-2155",
+          "PLAIN-2229",
+          "PLAIN-2489",
+          "PLAIN-279",
+          "PLAIN-32",
+          "PLAIN-487",
+          "PLAIN-816",
+          "PLAIN-891",
+          "PLAIN-923"
+        ],
+        "sources": 25
+      },
+      "means": {
+        "always": {
+          "mrr@10": 0.5761929,
+          "ndcg@10": 0.3871329,
+          "recall@100": 0.3631067
+        },
+        "direct": {
+          "mrr@10": 0.5268065,
+          "ndcg@10": 0.3203078,
+          "recall@100": 0.2600405
+        },
+        "joint": {
+          "mrr@10": 0.5767906,
+          "ndcg@10": 0.3888335,
+          "recall@100": 0.3682417
+        },
+        "recurring": {
+          "mrr@10": 0.5269266,
+          "ndcg@10": 0.3255085,
+          "recall@100": 0.3052344
+        },
+        "v2": {
+          "mrr@10": 0.5773993,
+          "ndcg@10": 0.3876776,
+          "recall@100": 0.354721
+        }
+      },
+      "new_in_top10": {
+        "queries": [
+          "PLAIN-206"
+        ],
+        "sources": 1
+      },
+      "no_previous_positive": {
+        "ndcg@10": {
+          "delta": 0.0,
+          "groups": 1,
+          "losses": 0,
+          "paired_95pct": [
+            0.0,
+            0.0
+          ],
+          "ties": 1,
+          "wins": 0
+        },
+        "queries": 1,
+        "recall@100": {
+          "delta": 0.0,
+          "groups": 1,
+          "losses": 0,
+          "paired_95pct": [
+            0.0,
+            0.0
+          ],
+          "ties": 1,
+          "wins": 0
+        }
+      },
+      "questions": 324,
+      "recurring": 105,
+      "titles": 213,
+      "unfamiliar": {
+        "joint": {
+          "10": 6,
+          "100": 23
+        },
+        "queries": 7,
+        "total": 32,
+        "v2": {
+          "10": 6,
+          "100": 23
+        }
+      },
+      "versus": {
+        "always": {
+          "ndcg@10": {
+            "delta": 0.0017007,
+            "groups": 316,
+            "losses": 45,
+            "paired_95pct": [
+              -0.00216,
+              0.005446
+            ],
+            "ties": 213,
+            "wins": 66
+          },
+          "recall@100": {
+            "delta": 0.0051351,
+            "groups": 316,
+            "losses": 38,
+            "paired_95pct": [
+              -0.0029267,
+              0.0142585
+            ],
+            "ties": 225,
+            "wins": 61
+          }
+        },
+        "direct": {
+          "ndcg@10": {
+            "delta": 0.0685257,
+            "groups": 316,
+            "losses": 44,
+            "paired_95pct": [
+              0.0487752,
+              0.0899715
+            ],
+            "ties": 136,
+            "wins": 144
+          },
+          "recall@100": {
+            "delta": 0.1082012,
+            "groups": 316,
+            "losses": 16,
+            "paired_95pct": [
+              0.0873292,
+              0.1306384
+            ],
+            "ties": 133,
+            "wins": 175
+          }
+        },
+        "recurring": {
+          "ndcg@10": {
+            "delta": 0.0633251,
+            "groups": 316,
+            "losses": 45,
+            "paired_95pct": [
+              0.0435146,
+              0.0844824
+            ],
+            "ties": 154,
+            "wins": 125
+          },
+          "recall@100": {
+            "delta": 0.0630073,
+            "groups": 316,
+            "losses": 54,
+            "paired_95pct": [
+              0.0403518,
+              0.0861874
+            ],
+            "ties": 139,
+            "wins": 131
+          }
+        },
+        "v2": {
+          "ndcg@10": {
+            "delta": 0.001156,
+            "groups": 316,
+            "losses": 11,
+            "paired_95pct": [
+              -0.0003409,
+              0.0026806
+            ],
+            "ties": 290,
+            "wins": 23
+          },
+          "recall@100": {
+            "delta": 0.0135207,
+            "groups": 316,
+            "losses": 10,
+            "paired_95pct": [
+              0.0068228,
+              0.0208643
+            ],
+            "ties": 278,
+            "wins": 36
+          }
+        }
+      }
+    },
+    "nfcorpus-test": {
+      "changed_pool": 88,
+      "changed_top10": 97,
+      "gained": {
+        "queries": [
+          "PLAIN-1183",
+          "PLAIN-1453",
+          "PLAIN-1547",
+          "PLAIN-1601",
+          "PLAIN-1857",
+          "PLAIN-1940",
+          "PLAIN-1983",
+          "PLAIN-2092",
+          "PLAIN-2570",
+          "PLAIN-3312",
+          "PLAIN-488",
+          "PLAIN-531",
+          "PLAIN-850",
+          "PLAIN-892"
+        ],
+        "sources": 37
+      },
+      "live": {
+        "deliveries": 969,
+        "members": 93858,
+        "preparation_ms": 12.9127,
+        "reused": 320,
+        "times": {
+          "fresh": {
+            "median_ms": 17.2788,
+            "p95_ms": 28.4224
+          },
+          "prepared": {
+            "median_ms": 4.9908,
+            "p95_ms": 12.7438
+          },
+          "prepared_v2": {
+            "median_ms": 3.9108,
+            "p95_ms": 12.126
+          }
+        }
+      },
+      "lost": {
+        "queries": [
+          "PLAIN-1028",
+          "PLAIN-1141",
+          "PLAIN-1183",
+          "PLAIN-1419",
+          "PLAIN-1441",
+          "PLAIN-1453",
+          "PLAIN-1537",
+          "PLAIN-2570",
+          "PLAIN-2920",
+          "PLAIN-531",
+          "PLAIN-613",
+          "PLAIN-645",
+          "PLAIN-691",
+          "PLAIN-946"
+        ],
+        "sources": 22
+      },
+      "means": {
+        "always": {
+          "mrr@10": 0.6005111,
+          "ndcg@10": 0.3982009,
+          "recall@100": 0.3702384
+        },
+        "direct": {
+          "mrr@10": 0.548742,
+          "ndcg@10": 0.3385694,
+          "recall@100": 0.2690051
+        },
+        "joint": {
+          "mrr@10": 0.6021316,
+          "ndcg@10": 0.398722,
+          "recall@100": 0.3639541
+        },
+        "recurring": {
+          "mrr@10": 0.5482161,
+          "ndcg@10": 0.3421182,
+          "recall@100": 0.3024883
+        },
+        "v2": {
+          "mrr@10": 0.6023674,
+          "ndcg@10": 0.3978833,
+          "recall@100": 0.3650446
+        }
+      },
+      "new_in_top10": {
+        "queries": [],
+        "sources": 0
+      },
+      "no_previous_positive": {
+        "queries": 0
+      },
+      "questions": 323,
+      "recurring": 102,
+      "titles": 217,
+      "unfamiliar": {
+        "joint": {
+          "10": 4,
+          "100": 6
+        },
+        "queries": 8,
+        "total": 13,
+        "v2": {
+          "10": 4,
+          "100": 6
+        }
+      },
+      "versus": {
+        "always": {
+          "ndcg@10": {
+            "delta": 0.0005212,
+            "groups": 317,
+            "losses": 50,
+            "paired_95pct": [
+              -0.002643,
+              0.0037903
+            ],
+            "ties": 207,
+            "wins": 66
+          },
+          "recall@100": {
+            "delta": -0.0062843,
+            "groups": 317,
+            "losses": 41,
+            "paired_95pct": [
+              -0.0156479,
+              0.0015016
+            ],
+            "ties": 225,
+            "wins": 57
+          }
+        },
+        "direct": {
+          "ndcg@10": {
+            "delta": 0.0601526,
+            "groups": 317,
+            "losses": 44,
+            "paired_95pct": [
+              0.043701,
+              0.0771991
+            ],
+            "ties": 148,
+            "wins": 131
+          },
+          "recall@100": {
+            "delta": 0.0949491,
+            "groups": 317,
+            "losses": 19,
+            "paired_95pct": [
+              0.0764181,
+              0.1150417
+            ],
+            "ties": 151,
+            "wins": 153
+          }
+        },
+        "recurring": {
+          "ndcg@10": {
+            "delta": 0.0566039,
+            "groups": 317,
+            "losses": 50,
+            "paired_95pct": [
+              0.0403088,
+              0.0737168
+            ],
+            "ties": 153,
+            "wins": 120
+          },
+          "recall@100": {
+            "delta": 0.0614659,
+            "groups": 317,
+            "losses": 48,
+            "paired_95pct": [
+              0.038726,
+              0.0850552
+            ],
+            "ties": 146,
+            "wins": 129
+          }
+        },
+        "v2": {
+          "ndcg@10": {
+            "delta": 0.0008387,
+            "groups": 317,
+            "losses": 8,
+            "paired_95pct": [
+              5.26e-05,
+              0.0018005
+            ],
+            "ties": 302,
+            "wins": 13
+          },
+          "recall@100": {
+            "delta": -0.0010904,
+            "groups": 317,
+            "losses": 11,
+            "paired_95pct": [
+              -0.0086931,
+              0.0042569
+            ],
+            "ties": 299,
+            "wins": 13
+          }
+        }
+      }
+    },
+    "scifact-dev": {
+      "changed_pool": 203,
+      "changed_top10": 201,
+      "gained": {
+        "queries": [
+          "616",
+          "617",
+          "704"
+        ],
+        "sources": 3
+      },
+      "live": null,
+      "lost": {
+        "queries": [
+          "1294",
+          "610",
+          "955"
+        ],
+        "sources": 3
+      },
+      "means": {
+        "always": {
+          "mrr@10": 0.6814925,
+          "ndcg@10": 0.7254634,
+          "recall@100": 0.962963
+        },
+        "direct": {
+          "mrr@10": 0.6687022,
+          "ndcg@10": 0.7091176,
+          "recall@100": 0.9583333
+        },
+        "joint": {
+          "mrr@10": 0.6815752,
+          "ndcg@10": 0.7254712,
+          "recall@100": 0.962963
+        },
+        "recurring": {
+          "mrr@10": 0.6700728,
+          "ndcg@10": 0.715957,
+          "recall@100": 0.962963
+        },
+        "v2": {
+          "mrr@10": 0.6808936,
+          "ndcg@10": 0.7191188,
+          "recall@100": 0.9583333
+        }
+      },
+      "new_in_top10": {
+        "queries": [],
+        "sources": 0
+      },
+      "no_previous_positive": {
+        "ndcg@10": {
+          "delta": 0.006726,
+          "groups": 124,
+          "losses": 10,
+          "paired_95pct": [
+            -0.0008402,
+            0.0163138
+          ],
+          "ties": 185,
+          "wins": 9
+        },
+        "queries": 204,
+        "recall@100": {
+          "delta": 0.0098039,
+          "groups": 124,
+          "losses": 1,
+          "paired_95pct": [
+            -0.010101,
+            0.0353982
+          ],
+          "ties": 200,
+          "wins": 3
+        }
+      },
+      "questions": 216,
+      "recurring": 203,
+      "titles": 11,
+      "unfamiliar": {
+        "joint": {
+          "10": 185,
+          "100": 206
+        },
+        "queries": 209,
+        "total": 215,
+        "v2": {
+          "10": 179,
+          "100": 206
+        }
+      },
+      "versus": {
+        "always": {
+          "ndcg@10": {
+            "delta": 7.8e-06,
+            "groups": 133,
+            "losses": 1,
+            "paired_95pct": [
+              -0.0002232,
+              0.0002448
+            ],
+            "ties": 214,
+            "wins": 1
+          },
+          "recall@100": {
+            "delta": 0.0,
+            "groups": 133,
+            "losses": 0,
+            "paired_95pct": [
+              0.0,
+              0.0
+            ],
+            "ties": 216,
+            "wins": 0
+          }
+        },
+        "direct": {
+          "ndcg@10": {
+            "delta": 0.0163536,
+            "groups": 133,
+            "losses": 11,
+            "paired_95pct": [
+              0.0055346,
+              0.0292399
+            ],
+            "ties": 190,
+            "wins": 15
+          },
+          "recall@100": {
+            "delta": 0.0046296,
+            "groups": 133,
+            "losses": 3,
+            "paired_95pct": [
+              -0.0183486,
+              0.0305677
+            ],
+            "ties": 210,
+            "wins": 3
+          }
+        },
+        "recurring": {
+          "ndcg@10": {
+            "delta": 0.0095141,
+            "groups": 133,
+            "losses": 1,
+            "paired_95pct": [
+              0.0019642,
+              0.0190184
+            ],
+            "ties": 208,
+            "wins": 7
+          },
+          "recall@100": {
+            "delta": 0.0,
+            "groups": 133,
+            "losses": 0,
+            "paired_95pct": [
+              0.0,
+              0.0
+            ],
+            "ties": 216,
+            "wins": 0
+          }
+        },
+        "v2": {
+          "ndcg@10": {
+            "delta": 0.0063523,
+            "groups": 133,
+            "losses": 10,
+            "paired_95pct": [
+              -0.000852,
+              0.0153157
+            ],
+            "ties": 197,
+            "wins": 9
+          },
+          "recall@100": {
+            "delta": 0.0046296,
+            "groups": 133,
+            "losses": 3,
+            "paired_95pct": [
+              -0.0183486,
+              0.0305677
+            ],
+            "ties": 210,
+            "wins": 3
+          }
+        }
+      }
+    },
+    "scifact-test": {
+      "changed_pool": 130,
+      "changed_top10": 127,
+      "gained": {
+        "queries": [
+          "1199",
+          "1226",
+          "1281",
+          "132"
+        ],
+        "sources": 4
+      },
+      "live": {
+        "deliveries": 900,
+        "members": 90000,
+        "preparation_ms": 13.8691,
+        "reused": 296,
+        "times": {
+          "fresh": {
+            "median_ms": 13.2002,
+            "p95_ms": 21.1747
+          },
+          "prepared": {
+            "median_ms": 5.2926,
+            "p95_ms": 11.781
+          },
+          "prepared_v2": {
+            "median_ms": 3.2015,
+            "p95_ms": 9.3011
+          }
+        }
+      },
+      "lost": {
+        "queries": [
+          "502"
+        ],
+        "sources": 1
+      },
+      "means": {
+        "always": {
+          "mrr@10": 0.839328,
+          "ndcg@10": 0.8547863,
+          "recall@100": 0.9803333
+        },
+        "direct": {
+          "mrr@10": 0.6767434,
+          "ndcg@10": 0.712232,
+          "recall@100": 0.9386667
+        },
+        "joint": {
+          "mrr@10": 0.8391058,
+          "ndcg@10": 0.8551972,
+          "recall@100": 0.9803333
+        },
+        "recurring": {
+          "mrr@10": 0.6766455,
+          "ndcg@10": 0.7121364,
+          "recall@100": 0.9453333
+        },
+        "v2": {
+          "mrr@10": 0.8391151,
+          "ndcg@10": 0.8550796,
+          "recall@100": 0.9703333
+        }
+      },
+      "new_in_top10": {
+        "queries": [],
+        "sources": 0
+      },
+      "no_previous_positive": {
+        "ndcg@10": {
+          "delta": 0.0035857,
+          "groups": 84,
+          "losses": 5,
+          "paired_95pct": [
+            -0.0071502,
+            0.0183344
+          ],
+          "ties": 90,
+          "wins": 9
+        },
+        "queries": 104,
+        "recall@100": {
+          "delta": 0.0192308,
+          "groups": 84,
+          "losses": 1,
+          "paired_95pct": [
+            -0.0186916,
+            0.0594059
+          ],
+          "ties": 100,
+          "wins": 3
+        }
+      },
+      "questions": 300,
+      "recurring": 130,
+      "titles": 166,
+      "unfamiliar": {
+        "joint": {
+          "10": 100,
+          "100": 117
+        },
+        "queries": 107,
+        "total": 123,
+        "v2": {
+          "10": 99,
+          "100": 115
+        }
+      },
+      "versus": {
+        "always": {
+          "ndcg@10": {
+            "delta": 0.0004109,
+            "groups": 250,
+            "losses": 3,
+            "paired_95pct": [
+              -0.0014514,
+              0.0028715
+            ],
+            "ties": 296,
+            "wins": 1
+          },
+          "recall@100": {
+            "delta": 0.0,
+            "groups": 250,
+            "losses": 0,
+            "paired_95pct": [
+              0.0,
+              0.0
+            ],
+            "ties": 300,
+            "wins": 0
+          }
+        },
+        "direct": {
+          "ndcg@10": {
+            "delta": 0.1429652,
+            "groups": 250,
+            "losses": 9,
+            "paired_95pct": [
+              0.1068351,
+              0.1815535
+            ],
+            "ties": 208,
+            "wins": 83
+          },
+          "recall@100": {
+            "delta": 0.0416667,
+            "groups": 250,
+            "losses": 1,
+            "paired_95pct": [
+              0.0194805,
+              0.0666667
+            ],
+            "ties": 285,
+            "wins": 14
+          }
+        },
+        "recurring": {
+          "ndcg@10": {
+            "delta": 0.1430608,
+            "groups": 250,
+            "losses": 2,
+            "paired_95pct": [
+              0.1075338,
+              0.1807527
+            ],
+            "ties": 224,
+            "wins": 74
+          },
+          "recall@100": {
+            "delta": 0.035,
+            "groups": 250,
+            "losses": 0,
+            "paired_95pct": [
+              0.0162338,
+              0.0568182
+            ],
+            "ties": 289,
+            "wins": 11
+          }
+        },
+        "v2": {
+          "ndcg@10": {
+            "delta": 0.0001176,
+            "groups": 250,
+            "losses": 8,
+            "paired_95pct": [
+              -0.0042213,
+              0.0054547
+            ],
+            "ties": 282,
+            "wins": 10
+          },
+          "recall@100": {
+            "delta": 0.01,
+            "groups": 250,
+            "losses": 1,
+            "paired_95pct": [
+              -0.003367,
+              0.0252366
+            ],
+            "ties": 295,
+            "wins": 4
+          }
+        }
+      }
+    }
+  }
+}
