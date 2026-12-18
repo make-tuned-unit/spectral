@@ -42,6 +42,44 @@ fn brain_config(tmp: &TempDir) -> BrainConfig {
 }
 
 /// Mirror of the Brain's key→memory-id derivation (blake3 prefix, 16 hex).
+/// A brain whose recognition file starts in the layout written before keys
+/// when `text_layout` is set, so every guarantee is checked in both layouts.
+fn open_brain(tmp: &TempDir, text_layout: bool) -> Brain {
+    if text_layout {
+        spectral_recognition::SqliteRecognitionStore::create_text_layout(
+            &tmp.path().join("recognition.db"),
+        )
+        .unwrap();
+    }
+    Brain::open(brain_config(tmp)).unwrap()
+}
+
+/// The integer key `recognition.db` stores for a 16-hex memory ID: its value
+/// with the top bit flipped, so that keys sort like the IDs' text.
+fn memory_key(id: &str) -> Option<i64> {
+    let hex = id.len() == 16 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+    hex.then(|| (u64::from_str_radix(id, 16).unwrap() ^ 1 << 63) as i64)
+}
+
+/// The ID column of the recognition feature tables, and the victim's stored
+/// form there: its integer key in a keyed file, its text in an older one.
+fn stored_id(rec_db: &Connection, id: &str) -> (&'static str, rusqlite::types::Value) {
+    let keyed: bool = rec_db
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('recognition_pairs')
+                           WHERE name = 'memory_key')",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    if keyed {
+        let key = memory_key(id).expect("brain memory IDs are 16 hex digits");
+        ("memory_key", rusqlite::types::Value::Integer(key))
+    } else {
+        ("memory_id", rusqlite::types::Value::Text(id.to_owned()))
+    }
+}
+
 fn key_to_id(key: &str) -> String {
     format!(
         "{:016x}",
@@ -114,15 +152,18 @@ fn table_needle_rows(conn: &Connection, table: &str, needle: &str) -> u64 {
     if cols.is_empty() {
         return 0;
     }
+    // A 16-hex memory ID may also be stored as an integer key, and SQLite's
+    // hex() of an integer is the hex of its decimal text.
+    let raw = hex_upper(&memory_key(needle).map_or(needle.to_owned(), |k| k.to_string()));
     let clauses: Vec<String> = cols
         .iter()
-        .map(|c| format!("instr(hex(\"{c}\"), ?1) > 0"))
+        .map(|c| format!("instr(hex(\"{c}\"), ?1) > 0 OR instr(hex(\"{c}\"), ?2) > 0"))
         .collect();
     let sql = format!(
         "SELECT COUNT(*) FROM \"{table}\" WHERE {}",
         clauses.join(" OR ")
     );
-    conn.query_row(&sql, [hex_upper(needle)], |r| r.get::<_, i64>(0))
+    conn.query_row(&sql, [hex_upper(needle), raw], |r| r.get::<_, i64>(0))
         .unwrap_or(0) as u64
 }
 
@@ -177,8 +218,14 @@ fn open_raw(path: &std::path::Path) -> Connection {
 /// substrate fails automatically.
 #[test]
 fn d1_schema_derived_substrate_sweep_is_clean_after_forget() {
+    for text_layout in [false, true] {
+        d1_sweep(text_layout);
+    }
+}
+
+fn d1_sweep(text_layout: bool) {
     let tmp = TempDir::new().unwrap();
-    let brain = Brain::open(brain_config(&tmp)).unwrap();
+    let brain = open_brain(&tmp, text_layout);
 
     let victim_key = "victim-doc-2026";
     let victim_id = key_to_id(victim_key);
@@ -292,6 +339,9 @@ fn d1_schema_derived_substrate_sweep_is_clean_after_forget() {
         "co_retrieval_pairs",
         "retrieval_events",
         "recognition_enrolled",
+        "recognition_pairs",
+        "recognition_minhash_sig",
+        "recognition_minhash_bands",
     ] {
         assert!(
             pre_tables.contains(&expected),
@@ -377,8 +427,14 @@ fn d1_schema_derived_substrate_sweep_is_clean_after_forget() {
 /// `fully_forgotten()` is fail-closed by construction (pinned below).
 #[test]
 fn d2_sabotaged_deletion_is_detected_by_probes() {
+    for text_layout in [false, true] {
+        d2_sabotage(text_layout);
+    }
+}
+
+fn d2_sabotage(text_layout: bool) {
     let tmp = TempDir::new().unwrap();
-    let brain = Brain::open(brain_config(&tmp)).unwrap();
+    let brain = open_brain(&tmp, text_layout);
 
     let key = "sabotage-victim";
     let id = key_to_id(key);
@@ -398,12 +454,17 @@ fn d2_sabotaged_deletion_is_detected_by_probes() {
     ];
     let mut rec_snapshot: Vec<(String, Vec<Vec<rusqlite::types::Value>>)> = Vec::new();
     for table in rec_tables {
+        let (column, value) = if table == "recognition_enrolled" {
+            ("memory_id", rusqlite::types::Value::Text(id.clone()))
+        } else {
+            stored_id(&rec_db, &id)
+        };
         let mut stmt = rec_db
-            .prepare(&format!("SELECT * FROM {table} WHERE memory_id = ?1"))
+            .prepare(&format!("SELECT * FROM {table} WHERE {column} = ?1"))
             .unwrap();
         let ncols = stmt.column_count();
         let rows: Vec<Vec<rusqlite::types::Value>> = stmt
-            .query_map([&id], |r| {
+            .query_map([&value], |r| {
                 (0..ncols)
                     .map(|i| r.get::<_, rusqlite::types::Value>(i))
                     .collect()
@@ -414,8 +475,8 @@ fn d2_sabotaged_deletion_is_detected_by_probes() {
         rec_snapshot.push((table.to_string(), rows));
     }
     assert!(
-        rec_snapshot.iter().any(|(_, rows)| !rows.is_empty()),
-        "victim must be enrolled in recognition before forget"
+        rec_snapshot.iter().all(|(_, rows)| !rows.is_empty()),
+        "victim must be in every recognition table before forget: {rec_snapshot:?}"
     );
 
     // Clean forget: probes report VerifiedClear.
@@ -854,8 +915,15 @@ fn d3d_associative_paths_from_neighbors_exclude_forgotten() {
 /// database file and WAL.
 #[test]
 fn d4_physical_bytes_absent_after_forget_and_vacuum() {
+    for text_layout in [false, true] {
+        d4_erase(text_layout);
+    }
+}
+
+/// An older file is converted to keys inside the same vacuum.
+fn d4_erase(text_layout: bool) {
     let tmp = TempDir::new().unwrap();
-    let brain = Brain::open(brain_config(&tmp)).unwrap();
+    let brain = open_brain(&tmp, text_layout);
 
     let key = "d4-victim";
     let content = format!(

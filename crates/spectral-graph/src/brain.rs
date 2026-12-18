@@ -3362,6 +3362,13 @@ impl Brain {
     /// [`Error::VacuumBlocked`] naming it, and deleted text may still be on
     /// disk. Calling `vacuum` again is safe.
     ///
+    /// The first vacuum of a `recognition.db` written before integer memory
+    /// keys also converts it to keys, which makes it about 17% smaller and
+    /// recognition cheaper, and does not change a recognition result. That
+    /// vacuum takes several times as long as later ones. If the conversion
+    /// fails, the file keeps working as it is, and the erase still runs.
+    /// Earlier versions of this crate cannot open a converted file.
+    ///
     /// Blocking and O(store size); intended for explicit deletion flows, not
     /// the hot path.
     pub fn vacuum(&self) -> Result<(), Error> {

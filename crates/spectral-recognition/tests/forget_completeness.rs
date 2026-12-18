@@ -269,3 +269,44 @@ fn vacuum_leaves_the_index_functional() {
     );
     assert_eq!(e.store().enrolled_count().unwrap(), 1);
 }
+
+/// Both layouts and both ID forms: every table count returns to its value
+/// before enrolment. A delete that bound a hex ID in the wrong form would
+/// match nothing and still report success, which per-ID checks cannot see.
+#[test]
+fn forget_restores_every_table_count_in_both_layouts() {
+    for text_layout in [false, true] {
+        for id in ["0123456789abcdef", "m1", "12345"] {
+            let dir = TempDir::new().unwrap();
+            let path = dir.path().join("recognition.db");
+            if text_layout {
+                SqliteRecognitionStore::create_text_layout(&path).unwrap();
+            }
+            let mut e = RecognitionEngine::new(
+                SqliteRecognitionStore::open(&path).unwrap(),
+                RecognitionConfig::default(),
+            );
+            assert_eq!(e.store().keyed(), !text_layout);
+            e.enroll(
+                "fedcba9876543210",
+                "an unrelated note about the garden shed roof",
+            )
+            .unwrap();
+            let before = substrate_counts(&path);
+            e.enroll(id, CONTENT).unwrap();
+            let grown = substrate_counts(&path)
+                .iter()
+                .zip(&before)
+                .filter(|(now, then)| now.1 > then.1)
+                .count();
+            assert_eq!(
+                grown, 5,
+                "enrolment must reach every table ({id}, text {text_layout})"
+            );
+            assert!(e.store().has_residue(id).unwrap());
+            assert!(e.forget(id).unwrap());
+            assert_eq!(substrate_counts(&path), before, "{id}, text {text_layout}");
+            assert!(!e.store().has_residue(id).unwrap());
+        }
+    }
+}

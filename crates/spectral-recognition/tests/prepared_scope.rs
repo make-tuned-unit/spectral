@@ -9,6 +9,15 @@ use std::collections::HashSet;
 type Engine = RecognitionEngine<SqliteRecognitionStore>;
 const COMMON: &str = "Checked the ferry connection from Halifax to Dartmouth before rehearsal";
 
+/// The feature tables' ID column in this file's layout.
+fn id_column(e: &Engine) -> &'static str {
+    if e.store().keyed() {
+        "memory_key"
+    } else {
+        "memory_id"
+    }
+}
+
 fn compare(e: &Engine, scope: &RecognitionScope, ids: &HashSet<String>, query: &str) {
     let expected = e.recognize_in(query, Some(ids)).unwrap();
     let actual = e.recognize_prepared(query, scope).unwrap();
@@ -20,14 +29,43 @@ fn compare(e: &Engine, scope: &RecognitionScope, ids: &HashSet<String>, query: &
     );
 }
 
+/// Text IDs, 16-hex IDs that a keyed file stores as integers, or a mix with
+/// digits-only text. SQLite returns every key before every text ID, which
+/// the prepared path must undo.
+fn visit_id(naming: usize, i: usize) -> String {
+    let hex = format!(
+        "{:016x}",
+        (i as u64 + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15)
+    );
+    match (naming, i % 3) {
+        (0, _) => format!("visit-{i}"),
+        (1, _) | (_, 0) => hex,
+        (_, 1) => format!("visit-{i}"),
+        // Digits only: text, never a key, in either layout.
+        _ => format!("{}", 100_000 + i),
+    }
+}
+
 #[test]
 fn identical_results_across_overlapping_groups_limits_and_channels() {
+    for naming in 0..3 {
+        let [text, keyed] =
+            [true, false].map(|text_layout| overlapping_groups(naming, text_layout));
+        assert!(text == keyed, "naming {naming}: the layouts disagree");
+    }
+}
+
+fn overlapping_groups(naming: usize, text_layout: bool) -> Vec<Vec<u8>> {
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("recognition.db");
+    if text_layout {
+        SqliteRecognitionStore::create_text_layout(&db).unwrap();
+    }
     let mut writer = Engine::new(
         SqliteRecognitionStore::open(&db).unwrap(),
         Default::default(),
     );
+    assert_eq!(writer.store().keyed(), !text_layout);
     let mut probes = Vec::new();
     for i in (0..96).rev() {
         let line = format!(
@@ -39,7 +77,7 @@ fn identical_results_across_overlapping_groups_limits_and_channels() {
         if i % 9 == 0 {
             probes.push(line.clone());
         }
-        writer.enroll(&format!("visit-{i}"), &line).unwrap();
+        writer.enroll(&visit_id(naming, i), &line).unwrap();
     }
     // Lexically last, but its extra features distinguish it from the crowd.
     let special = "Project-1 discovery call with Robin before violin rehearsal at terminal-2 via the express shuttle";
@@ -57,7 +95,7 @@ fn identical_results_across_overlapping_groups_limits_and_channels() {
     );
     let ids: HashSet<_> = (0..96)
         .filter(|i| i % 7 != 0)
-        .map(|i| format!("visit-{i}"))
+        .map(|i| visit_id(naming, i))
         .chain(["zz-last".to_string()])
         .collect();
     let scope = ids
@@ -66,6 +104,7 @@ fn identical_results_across_overlapping_groups_limits_and_channels() {
         .chain(["zz-last".to_string()])
         .collect::<RecognitionScope>();
     assert_eq!(scope.len(), ids.len());
+    let mut results = Vec::new();
     for (traces, evidence, weight) in [
         (5, 12, 3.0),
         (0, 0, 3.0),
@@ -79,10 +118,14 @@ fn identical_results_across_overlapping_groups_limits_and_channels() {
         cfg.score.max_evidence = evidence;
         cfg.minhash.weight = weight;
         let reader = Engine::new(SqliteRecognitionStore::open_read_only(&db).unwrap(), cfg);
+        assert_eq!(reader.store().keyed(), !text_layout);
         for q in probes.iter().chain(probes.iter().rev()) {
             compare(&reader, &scope, &ids, q);
+            results
+                .push(serde_json::to_vec(&reader.recognize_prepared(q, &scope).unwrap()).unwrap());
         }
     }
+    results
 }
 
 #[test]
@@ -130,15 +173,18 @@ fn equal_sized_scopes_and_local_and_external_edits_invalidate_all_channels() {
     }
     // Retain a matching band without its signature. It cannot vote.
     let raw = Connection::open(&db).unwrap();
+    let column = id_column(&writer);
     raw.execute(
-        "DELETE FROM recognition_minhash_sig WHERE memory_id = 'a-02'",
+        &format!("DELETE FROM recognition_minhash_sig WHERE {column} = 'a-02'"),
         [],
     )
     .unwrap();
     compare(&reader, scope, ids, COMMON);
     // A noncanonical stored label requires the uncompressed evidence path.
     raw.execute(
-        "UPDATE recognition_pairs SET label='different stored label' WHERE memory_id='a-03'",
+        &format!(
+            "UPDATE recognition_pairs SET label='different stored label' WHERE {column}='a-03'"
+        ),
         [],
     )
     .unwrap();
@@ -216,7 +262,10 @@ fn writable_upgrade_drops_only_duplicate_indexes_and_preserves_results() {
     ] {
         let plan: String = db
             .query_row(
-                &format!("EXPLAIN QUERY PLAN SELECT memory_id FROM {table} WHERE {column}=0"),
+                &format!(
+                    "EXPLAIN QUERY PLAN SELECT {} FROM {table} WHERE {column}=0",
+                    id_column(&e)
+                ),
                 [],
                 |r| r.get(3),
             )
@@ -393,7 +442,10 @@ fn label_collision_fallback_keeps_the_active_session_excluded() {
     let changed = Connection::open(&db)
         .unwrap()
         .execute(
-            "UPDATE recognition_pairs SET label = 'other' WHERE memory_id = 'active'",
+            &format!(
+                "UPDATE recognition_pairs SET label = 'other' WHERE {} = 'active'",
+                id_column(&engine)
+            ),
             [],
         )
         .unwrap();

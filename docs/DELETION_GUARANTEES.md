@@ -33,10 +33,12 @@ enumerates all tables from `sqlite_master` at test time, seeds a memory whose
 content carries a unique sentinel token, verifies the sweep *finds* the
 sentinel/id in the expected substrates before deletion (memories, FTS,
 spectrogram, annotations, sessions, consolidation edges, co-retrieval pairs,
-retrieval events, recognition enrollment), forgets, and asserts **zero
-matching rows in every enumerated table**. A new substrate added later that
-is not wired into `forget` enters the assertion set automatically and fails
-the suite by construction.
+retrieval events, recognition enrollment, pairs, signatures and bands),
+forgets, and asserts **zero matching rows in every enumerated table**. A new
+substrate added later that is not wired into `forget` enters the assertion
+set automatically and fails the suite by construction. The sweep matches an
+id stored as text and one stored as the integer key `recognition.db` uses,
+and runs on both recognition layouts. D2 and D4 run on both too.
 
 **Documented allowlist** (the only tables exempt, each named in the test with
 its justification):

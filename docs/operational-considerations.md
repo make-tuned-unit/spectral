@@ -31,6 +31,21 @@ The tables' primary keys cover those searches. SQLite can reuse the released
 pages for writes. The existing file may keep its original size. This change
 requires no fingerprint rebuild.
 
+New brains store a 16-character hexadecimal memory ID in the recognition
+feature tables as an integer key. Any other ID stays text. An older brain
+keeps text IDs and works as before until its first `Brain::vacuum`, which
+rewrites those tables in one transaction. On a brain of about 57,000
+messages that made `recognition.db` 17% smaller, 433.8 MB instead of
+523.5 MB. That vacuum cost 106 billion CPU instructions against 33 billion
+for a plain one, and later vacuums cost 27 billion. It needs free disk space
+for a second copy of the feature tables, and up to 128 MiB of page cache
+while it runs. If it fails, the file keeps text IDs, the erase still runs
+and the next vacuum tries again. A read-only open never converts. Other open
+handles, including read-only ones, switch to the new layout at their next
+operation. Earlier versions cannot open a `recognition.db` with keys, so
+they cannot open a brain created by this version or vacuumed by it. Back up
+the brain directory before that first vacuum if you may need to go back.
+
 ```sh
 cargo run -p spectral --example brain_repair -- ./my-brain
 cargo run -p spectral --example brain_repair -- ./my-brain --apply

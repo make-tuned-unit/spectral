@@ -8,6 +8,7 @@
 
 use crate::extract::StimulusPrints;
 use anyhow::Result;
+use rusqlite::functions::FunctionFlags;
 use std::collections::HashMap;
 
 mod prepared;
@@ -238,7 +239,16 @@ impl RecognitionStore for InMemoryRecognitionStore {
 pub struct SqliteRecognitionStore {
     postings: std::cell::RefCell<prepared::Postings>,
     replacement: Option<Replacement>,
+    layout: std::cell::Cell<Layout>,
+    /// SQLite's `data_version` when `layout` was last read from the file.
+    seen: std::cell::Cell<i64>,
     conn: rusqlite::Connection,
+}
+
+/// Changes when another connection commits to the file.
+fn data_version(conn: &rusqlite::Connection) -> rusqlite::Result<i64> {
+    conn.prepare_cached("PRAGMA data_version")?
+        .query_row([], |r| r.get(0))
 }
 
 // At most one committed, versioned replacement. Any other local write
@@ -250,93 +260,232 @@ struct Replacement {
     hash: String,
 }
 
+/// How the feature tables (pairs, grams, MinHash signatures and bands) store
+/// memory IDs. Enrolment and retry rows keep text IDs in both layouts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Layout {
+    /// Text in a `memory_id` column: files written before keys, until a
+    /// vacuum converts them.
+    Text,
+    /// A `memory_key` column. A 16-character lowercase hex ID is stored as
+    /// an integer key ([`hex_key`]), which sorts in the same order as its
+    /// text. Any other ID stays text, and SQLite sorts all integers before
+    /// all text.
+    Keyed,
+}
+
+impl Layout {
+    fn column(self) -> &'static str {
+        match self {
+            Layout::Text => "memory_id",
+            Layout::Keyed => "memory_key",
+        }
+    }
+
+    /// Every ID bound against a feature table goes through here. A hex
+    /// string bound against a key matches nothing, so a delete would leave
+    /// every row in place and still succeed.
+    fn key(self, id: &str) -> Key<'_> {
+        match (self, hex_key(id)) {
+            (Layout::Keyed, Some(key)) => Key::Int(key),
+            _ => Key::Text(id),
+        }
+    }
+}
+
+/// A memory ID as stored in a feature table.
+enum Key<'a> {
+    Text(&'a str),
+    Int(i64),
+}
+
+impl rusqlite::ToSql for Key<'_> {
+    fn to_sql(&self) -> rusqlite::Result<rusqlite::types::ToSqlOutput<'_>> {
+        use rusqlite::types::{ToSqlOutput, ValueRef};
+        Ok(ToSqlOutput::Borrowed(match self {
+            Key::Text(id) => ValueRef::Text(id.as_bytes()),
+            Key::Int(key) => ValueRef::Integer(*key),
+        }))
+    }
+}
+
+/// Flips the top bit, so that signed order of the key is unsigned order of
+/// the hex value, which is the order of its text.
+const SIGN: u64 = 1 << 63;
+
+/// The integer key of a 16-character lowercase hex ID, or `None` for any
+/// other ID. SQLite compares integer keys faster than text or bytes, which
+/// matters in the MinHash signature checks.
+fn hex_key(id: &str) -> Option<i64> {
+    if id.len() != 16 || !id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+        return None;
+    }
+    let value = u64::from_str_radix(id, 16).ok()?;
+    Some((value ^ SIGN) as i64)
+}
+
+/// Read a stored ID in either layout. `buf` receives the text of a key.
+fn stored_id<'a>(
+    value: rusqlite::types::ValueRef<'a>,
+    buf: &'a mut [u8; 16],
+) -> rusqlite::Result<&'a str> {
+    use rusqlite::types::ValueRef;
+    match value {
+        ValueRef::Text(text) => std::str::from_utf8(text).map_err(rusqlite::Error::Utf8Error),
+        ValueRef::Integer(key) => {
+            const HEX: &[u8; 16] = b"0123456789abcdef";
+            let value = key as u64 ^ SIGN;
+            for (i, digit) in buf.iter_mut().enumerate() {
+                *digit = HEX[(value >> (60 - 4 * i) & 15) as usize];
+            }
+            let text: &'a [u8; 16] = buf;
+            Ok(std::str::from_utf8(text).expect("hex digits are ASCII"))
+        }
+        other => Err(rusqlite::Error::InvalidColumnType(
+            0,
+            "memory key".into(),
+            other.data_type(),
+        )),
+    }
+}
+
+// IO PRAGMAs match the memory store (sqlite_store.rs): in WAL mode
+// `synchronous = NORMAL` is crash-durable (only a power/OS crash can lose
+// the last commit) and drops the per-commit fsync; `temp_store = MEMORY` and
+// `mmap_size` remove page-cache eviction stalls as the fingerprint tables
+// grow. IO settings only — enrolled rows, hashes, and match results are
+// byte-identical, so recognition output is unchanged.
+const SHARED_TABLES: &str = "
+    PRAGMA journal_mode = WAL;
+    PRAGMA synchronous  = NORMAL;
+    PRAGMA temp_store   = MEMORY;
+    PRAGMA mmap_size    = 268435456;
+    CREATE TABLE IF NOT EXISTS recognition_enrolled (
+       memory_id TEXT PRIMARY KEY,
+       enrolled_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    -- Memories whose enrolment failed, kept so the failure survives
+    -- the process that saw it. Enrolment during `remember` is
+    -- deliberately non-fatal, and before this table the only record of
+    -- a failure was a log line and an in-memory warning: once the
+    -- process exited, nothing knew the memory was missing and nothing
+    -- ever retried. That is how a real brain reached 57% unenrolled.
+    --
+    -- Only the id is stored, never content: retry re-reads the memory
+    -- from the memory store, so no new raw text lands at rest here.
+    CREATE TABLE IF NOT EXISTS recognition_pending (
+        memory_id TEXT PRIMARY KEY,
+        failed_at TEXT NOT NULL
+    );";
+
+/// Feature tables of files written before keys.
+const TEXT_TABLES: &str = "
+    CREATE TABLE IF NOT EXISTS recognition_pairs (
+       hash INTEGER NOT NULL,
+       memory_id TEXT NOT NULL,
+       label TEXT NOT NULL,
+       PRIMARY KEY (hash, memory_id, label)
+    ) WITHOUT ROWID;
+    CREATE TABLE IF NOT EXISTS recognition_grams (
+       hash INTEGER NOT NULL,
+       memory_id TEXT NOT NULL,
+       label TEXT NOT NULL,
+       PRIMARY KEY (hash, memory_id, label)
+    ) WITHOUT ROWID;
+    CREATE TABLE IF NOT EXISTS recognition_minhash_sig (
+       memory_id TEXT PRIMARY KEY,
+       sig       BLOB NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS recognition_minhash_bands (
+       band_hash INTEGER NOT NULL,
+       memory_id TEXT NOT NULL,
+       PRIMARY KEY (band_hash, memory_id)
+    ) WITHOUT ROWID;
+    CREATE INDEX IF NOT EXISTS idx_rec_pairs_id ON recognition_pairs(memory_id);
+    CREATE INDEX IF NOT EXISTS idx_rec_grams_id ON recognition_grams(memory_id);
+    CREATE INDEX IF NOT EXISTS idx_rec_minhash_id ON recognition_minhash_bands(memory_id);";
+
+/// Feature tables keyed by `memory_key`. Its declared type gives it no type
+/// affinity, so a key stays an integer and any other ID stays text, even one
+/// made of digits. `{t}` is empty for a new file and names the tables a
+/// conversion fills before renaming them.
+const KEYED_TABLES: &str = "
+    CREATE TABLE IF NOT EXISTS recognition_pairs{t} (
+       hash INTEGER NOT NULL,
+       memory_key BLOB NOT NULL,
+       label TEXT NOT NULL,
+       PRIMARY KEY (hash, memory_key, label)
+    ) WITHOUT ROWID;
+    CREATE TABLE IF NOT EXISTS recognition_grams{t} (
+       hash INTEGER NOT NULL,
+       memory_key BLOB NOT NULL,
+       label TEXT NOT NULL,
+       PRIMARY KEY (hash, memory_key, label)
+    ) WITHOUT ROWID;
+    CREATE TABLE IF NOT EXISTS recognition_minhash_sig{t} (
+       memory_key BLOB PRIMARY KEY,
+       sig        BLOB NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS recognition_minhash_bands{t} (
+       band_hash INTEGER NOT NULL,
+       memory_key BLOB NOT NULL,
+       PRIMARY KEY (band_hash, memory_key)
+    ) WITHOUT ROWID;";
+
+const KEYED_INDEXES: &str = "
+    CREATE INDEX IF NOT EXISTS idx_rec_pairs_key ON recognition_pairs(memory_key);
+    CREATE INDEX IF NOT EXISTS idx_rec_grams_key ON recognition_grams(memory_key);
+    CREATE INDEX IF NOT EXISTS idx_rec_bands_key ON recognition_minhash_bands(memory_key);";
+
+// In a WITHOUT ROWID table each secondary index also contains the other
+// primary key columns. These hash-first indexes were complete duplicates of
+// the tables. Keep the ID-first indexes for edits and deletion. Writable opens
+// reclaim pages for reuse.
+const DROP_HASH_INDEXES: &str = "
+    DROP INDEX IF EXISTS idx_rec_pairs_hash;
+    DROP INDEX IF EXISTS idx_rec_grams_hash;
+    DROP INDEX IF EXISTS idx_rec_minhash_band;";
+
+const FEATURE_TABLES: [&str; 4] = [
+    "recognition_pairs",
+    "recognition_grams",
+    "recognition_minhash_sig",
+    "recognition_minhash_bands",
+];
+
 impl SqliteRecognitionStore {
     /// Includes changes by this connection and commits by other connections.
     pub fn revision(&self) -> Result<(u64, i64)> {
-        let external = self
-            .conn
-            .prepare_cached("PRAGMA data_version")?
-            .query_row([], |r| r.get(0))?;
-        Ok((self.conn.total_changes(), external))
+        Ok((self.conn.total_changes(), data_version(&self.conn)?))
     }
 
     pub fn open(path: &std::path::Path) -> Result<Self> {
         let conn = rusqlite::Connection::open(path)?;
-        // IO PRAGMAs match the memory store (sqlite_store.rs): in WAL mode
-        // `synchronous = NORMAL` is crash-durable (only a power/OS crash can
-        // lose the last commit) and drops the per-commit fsync; `temp_store =
-        // MEMORY` and `mmap_size` remove page-cache eviction stalls as the
-        // fingerprint tables grow. IO settings only — enrolled rows, hashes,
-        // and match results are byte-identical, so recognition output is
-        // unchanged.
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
-        conn.execute_batch(
-            "PRAGMA journal_mode = WAL;
-             PRAGMA synchronous  = NORMAL;
-             PRAGMA temp_store   = MEMORY;
-             PRAGMA mmap_size    = 268435456;
-             CREATE TABLE IF NOT EXISTS recognition_enrolled (
-                memory_id TEXT PRIMARY KEY,
-                enrolled_at TEXT NOT NULL DEFAULT (datetime('now'))
-             );
-             -- Memories whose enrolment failed, kept so the failure survives
-             -- the process that saw it. Enrolment during `remember` is
-             -- deliberately non-fatal, and before this table the only record of
-             -- a failure was a log line and an in-memory warning: once the
-             -- process exited, nothing knew the memory was missing and nothing
-             -- ever retried. That is how a real brain reached 57% unenrolled.
-             --
-             -- Only the id is stored, never content: retry re-reads the memory
-             -- from the memory store, so no new raw text lands at rest here.
-             CREATE TABLE IF NOT EXISTS recognition_pending (
-                 memory_id TEXT PRIMARY KEY,
-                 failed_at TEXT NOT NULL
-             );
-             CREATE TABLE IF NOT EXISTS recognition_pairs (
-                hash INTEGER NOT NULL,
-                memory_id TEXT NOT NULL,
-                label TEXT NOT NULL,
-                PRIMARY KEY (hash, memory_id, label)
-             ) WITHOUT ROWID;
-             CREATE TABLE IF NOT EXISTS recognition_grams (
-                hash INTEGER NOT NULL,
-                memory_id TEXT NOT NULL,
-                label TEXT NOT NULL,
-                PRIMARY KEY (hash, memory_id, label)
-             ) WITHOUT ROWID;
-             CREATE TABLE IF NOT EXISTS recognition_minhash_sig (
-                memory_id TEXT PRIMARY KEY,
-                sig       BLOB NOT NULL
-             );
-             CREATE TABLE IF NOT EXISTS recognition_minhash_bands (
-                band_hash INTEGER NOT NULL,
-                memory_id TEXT NOT NULL,
-                PRIMARY KEY (band_hash, memory_id)
-             ) WITHOUT ROWID;
-             -- In a WITHOUT ROWID table each secondary index also contains
-             -- the other primary key columns. These hash-first indexes were
-             -- complete duplicates of the tables. Keep the ID-first indexes
-             -- for edits and deletion. Writable opens reclaim pages for reuse.
-             DROP INDEX IF EXISTS idx_rec_pairs_hash;
-             DROP INDEX IF EXISTS idx_rec_grams_hash;
-             DROP INDEX IF EXISTS idx_rec_minhash_band;
-             CREATE INDEX IF NOT EXISTS idx_rec_pairs_id ON recognition_pairs(memory_id);
-             CREATE INDEX IF NOT EXISTS idx_rec_grams_id ON recognition_grams(memory_id);
-             CREATE INDEX IF NOT EXISTS idx_rec_minhash_id ON recognition_minhash_bands(memory_id);",
-        )?;
+        conn.execute_batch(SHARED_TABLES)?;
+        // Read the layout before creating anything, so a file written
+        // before keys never gains a keyed table.
+        let layout = Self::stored_layout(&conn)?.unwrap_or(Layout::Keyed);
+        conn.execute_batch(&match layout {
+            Layout::Text => TEXT_TABLES.to_owned(),
+            Layout::Keyed => KEYED_TABLES.replace("{t}", "") + KEYED_INDEXES,
+        })?;
+        conn.execute_batch(DROP_HASH_INDEXES)?;
         if !Self::has_versions(&conn)? {
             conn.execute_batch("ALTER TABLE recognition_enrolled ADD COLUMN content_hash TEXT")?;
         }
         Ok(Self {
+            seen: std::cell::Cell::new(data_version(&conn)?),
             conn,
             postings: Default::default(),
             replacement: None,
+            layout: std::cell::Cell::new(layout),
         })
     }
 
     /// Open an existing recognition database strictly read-only: no DDL
     /// runs, and any later write (enroll) fails at the driver level. Fails
-    /// if the file does not exist.
+    /// if the file does not exist. Reads either layout and never converts.
     pub fn open_read_only(path: &std::path::Path) -> Result<Self> {
         use rusqlite::OpenFlags;
         if !path.exists() {
@@ -350,11 +499,67 @@ impl SqliteRecognitionStore {
             OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )?;
         conn.execute_batch("PRAGMA query_only = ON;")?;
+        let layout = Self::stored_layout(&conn)?.unwrap_or(Layout::Text);
         Ok(Self {
+            seen: std::cell::Cell::new(data_version(&conn)?),
             conn,
             postings: Default::default(),
             replacement: None,
+            layout: std::cell::Cell::new(layout),
         })
+    }
+
+    /// The layout of the feature tables already in the file, or `None` if it
+    /// has none. A file whose tables disagree is refused.
+    fn stored_layout(conn: &rusqlite::Connection) -> Result<Option<Layout>> {
+        let (text, keyed): (i64, i64) = conn.query_row(
+            "SELECT COUNT(*) FILTER (WHERE c.name = 'memory_id'),
+                    COUNT(*) FILTER (WHERE c.name = 'memory_key')
+             FROM sqlite_schema AS t, pragma_table_info(t.name) AS c
+             WHERE t.type = 'table' AND t.name IN ('recognition_pairs', 'recognition_grams',
+                   'recognition_minhash_sig', 'recognition_minhash_bands')",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        match (text, keyed) {
+            (0, 0) => Ok(None),
+            (_, 0) => Ok(Some(Layout::Text)),
+            (0, _) => Ok(Some(Layout::Keyed)),
+            _ => anyhow::bail!("recognition feature tables mix text IDs and keys"),
+        }
+    }
+
+    /// Whether the feature tables store hex IDs as integer keys, as of this
+    /// handle's last operation. Files written before keys use text until
+    /// [`vacuum`](Self::vacuum) converts them.
+    pub fn keyed(&self) -> bool {
+        self.layout.get() == Layout::Keyed
+    }
+
+    /// The feature tables' layout, read again after another connection
+    /// commits, since its vacuum may have converted the file. Without this,
+    /// SQLite would reject this handle's queries until it was reopened.
+    fn current_layout(&self) -> Result<Layout> {
+        let version = data_version(&self.conn)?;
+        if version != self.seen.get() {
+            if let Some(layout) = Self::stored_layout(&self.conn)? {
+                if layout != self.layout.get() {
+                    self.layout.set(layout);
+                    self.conn.flush_prepared_statement_cache();
+                    *self.postings.borrow_mut() = Default::default();
+                }
+            }
+            self.seen.set(version);
+        }
+        Ok(self.layout.get())
+    }
+
+    /// Give a new file the feature tables of a file written before keys, so
+    /// tests can cover both layouts. Open it afterwards as usual.
+    #[doc(hidden)]
+    pub fn create_text_layout(path: &std::path::Path) -> Result<()> {
+        rusqlite::Connection::open(path)?.execute_batch(TEXT_TABLES)?;
+        Ok(())
     }
 
     /// Physically erase logically-deleted rows from the sidecar file — the
@@ -364,15 +569,93 @@ impl SqliteRecognitionStore {
     /// bytes in free pages and the WAL until this runs. Truncating checkpoint
     /// first (drops stale WAL frames), then `VACUUM` (drops free pages).
     ///
+    /// A file written before keys is first rewritten with integer keys, in
+    /// one transaction that also needs room for a second copy of the feature
+    /// tables and briefly uses up to 128 MiB of page cache. If that fails
+    /// (the disk is full, for example), it rolls back, the file keeps text
+    /// IDs until a later vacuum, and the erase still runs.
+    ///
     /// Returns SQLite's busy error if another connection keeps the WAL in use
     /// past the busy timeout. Deleted labels may then still be on disk.
     pub fn vacuum(&self) -> Result<()> {
+        if self.current_layout()? == Layout::Text {
+            let _ = self.convert_to_keys();
+        }
         self.truncate_wal()?;
         self.conn.execute_batch("VACUUM")?;
         // VACUUM in WAL mode writes the rebuilt image through the WAL; a
         // final checkpoint moves it into the main file so pre-vacuum bytes
         // do not survive there (deletion-guarantees D4 byte-scan).
         self.truncate_wal()?;
+        Ok(())
+    }
+
+    /// Copy every feature row into a keyed table, drop the text table and
+    /// take its name. Only live rows are copied; the vacuum that follows
+    /// erases the pages of the dropped tables.
+    fn convert_to_keys(&self) -> Result<()> {
+        let key = "spectral_memory_key(memory_id)";
+        let mut sql = KEYED_TABLES
+            .replace("{t}", "_keyed")
+            .replace("IF NOT EXISTS ", "");
+        for (table, columns) in [
+            ("recognition_pairs", format!("hash, {key}, label")),
+            ("recognition_grams", format!("hash, {key}, label")),
+            ("recognition_minhash_sig", format!("{key}, sig")),
+            ("recognition_minhash_bands", format!("band_hash, {key}")),
+        ] {
+            sql += &format!(
+                "INSERT INTO {table}_keyed SELECT {columns} FROM {table};
+                 DROP TABLE {table};
+                 ALTER TABLE {table}_keyed RENAME TO {table};"
+            );
+        }
+        sql += KEYED_INDEXES;
+        // Every page the copy writes stays dirty until it commits. In the
+        // default 2 MB cache SQLite keeps spilling them to the WAL, which
+        // doubled the conversion's CPU time on a 57,000-memory brain. A
+        // 128 MiB cache for this one transaction avoids most of that.
+        let cache: i64 = self.conn.query_row("PRAGMA cache_size", [], |r| r.get(0))?;
+        let converted = self
+            .conn
+            .execute_batch("PRAGMA cache_size = -131072")
+            .and_then(|()| {
+                // The copy encodes IDs with the same function as every write.
+                self.conn.create_scalar_function(
+                    "spectral_memory_key",
+                    1,
+                    FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC,
+                    |ctx| {
+                        let id = ctx.get_raw(0).as_str()?;
+                        Ok(match hex_key(id) {
+                            Some(key) => rusqlite::types::Value::Integer(key),
+                            None => rusqlite::types::Value::Text(id.to_owned()),
+                        })
+                    },
+                )
+            })
+            .and_then(|()| {
+                let tx = rusqlite::Transaction::new_unchecked(
+                    &self.conn,
+                    rusqlite::TransactionBehavior::Immediate,
+                )?;
+                tx.execute_batch(&sql)?;
+                tx.commit()
+            });
+        if converted.is_ok() {
+            self.layout.set(Layout::Keyed);
+            // Cached statements name the old column, and cached postings
+            // belong to the tables just dropped.
+            self.conn.flush_prepared_statement_cache();
+            *self.postings.borrow_mut() = Default::default();
+        }
+        let removed = self.conn.remove_function("spectral_memory_key", 1);
+        let restored = self
+            .conn
+            .execute_batch(&format!("PRAGMA cache_size = {cache}"));
+        converted?;
+        removed?;
+        restored?;
         Ok(())
     }
 
@@ -393,6 +676,7 @@ impl SqliteRecognitionStore {
 
     fn index_memory_tx(
         tx: &rusqlite::Transaction<'_>,
+        layout: Layout,
         memory_id: &str,
         prints: &StimulusPrints,
     ) -> Result<()> {
@@ -400,44 +684,43 @@ impl SqliteRecognitionStore {
             "INSERT OR IGNORE INTO recognition_enrolled (memory_id) VALUES (?1)",
             [memory_id],
         )?;
+        let key = layout.key(memory_id);
+        let column = layout.column();
         {
-            let mut ins_pair = tx.prepare_cached(
-                "INSERT OR IGNORE INTO recognition_pairs (hash, memory_id, label) VALUES (?1, ?2, ?3)",
-            )?;
+            let mut ins_pair = tx.prepare_cached(&format!(
+                "INSERT OR IGNORE INTO recognition_pairs (hash, {column}, label) VALUES (?1, ?2, ?3)"
+            ))?;
             for (h, label) in &prints.pair_hashes {
-                ins_pair.execute(rusqlite::params![*h as i64, memory_id, label])?;
+                ins_pair.execute(rusqlite::params![*h as i64, key, label])?;
             }
-            let mut ins_gram = tx.prepare_cached(
-                "INSERT OR IGNORE INTO recognition_grams (hash, memory_id, label) VALUES (?1, ?2, ?3)",
-            )?;
+            let mut ins_gram = tx.prepare_cached(&format!(
+                "INSERT OR IGNORE INTO recognition_grams (hash, {column}, label) VALUES (?1, ?2, ?3)"
+            ))?;
             for (h, label) in &prints.gram_hashes {
-                ins_gram.execute(rusqlite::params![*h as i64, memory_id, label])?;
+                ins_gram.execute(rusqlite::params![*h as i64, key, label])?;
             }
         }
         Ok(())
     }
 
-    fn forget_memory_tx(tx: &rusqlite::Transaction<'_>, memory_id: &str) -> Result<bool> {
+    /// In the keyed layout a delete also matches the text form of a hex ID,
+    /// so a stray text row cannot outlive a forget.
+    fn forget_memory_tx(
+        tx: &rusqlite::Transaction<'_>,
+        layout: Layout,
+        memory_id: &str,
+    ) -> Result<bool> {
         let removed = tx.execute(
             "DELETE FROM recognition_enrolled WHERE memory_id = ?1",
             [memory_id],
         )?;
-        tx.execute(
-            "DELETE FROM recognition_pairs WHERE memory_id = ?1",
-            [memory_id],
-        )?;
-        tx.execute(
-            "DELETE FROM recognition_grams WHERE memory_id = ?1",
-            [memory_id],
-        )?;
-        tx.execute(
-            "DELETE FROM recognition_minhash_sig WHERE memory_id = ?1",
-            [memory_id],
-        )?;
-        tx.execute(
-            "DELETE FROM recognition_minhash_bands WHERE memory_id = ?1",
-            [memory_id],
-        )?;
+        let column = layout.column();
+        for table in FEATURE_TABLES {
+            tx.execute(
+                &format!("DELETE FROM {table} WHERE {column} IN (?1, ?2)"),
+                rusqlite::params![layout.key(memory_id), memory_id],
+            )?;
+        }
         tx.execute(
             "DELETE FROM recognition_pending WHERE memory_id = ?1",
             [memory_id],
@@ -448,9 +731,10 @@ impl SqliteRecognitionStore {
     /// Remove all channels and pending retries for a retention batch in a
     /// single sidecar commit. Already absent ids are harmless.
     pub fn forget_batch(&mut self, ids: &[&str]) -> Result<()> {
+        let layout = self.current_layout()?;
         let tx = self.conn.transaction()?;
         for id in ids {
-            Self::forget_memory_tx(&tx, id)?;
+            Self::forget_memory_tx(&tx, layout, id)?;
         }
         tx.commit()?;
         Ok(())
@@ -458,21 +742,26 @@ impl SqliteRecognitionStore {
 
     fn index_minhash_tx(
         tx: &rusqlite::Transaction<'_>,
+        layout: Layout,
         memory_id: &str,
         signature: &[u64],
         bands: &[u64],
     ) -> Result<()> {
         let sig_bytes = crate::minhash::signature_to_bytes(signature);
+        let key = layout.key(memory_id);
+        let column = layout.column();
         tx.execute(
-            "INSERT OR REPLACE INTO recognition_minhash_sig (memory_id, sig) VALUES (?1, ?2)",
-            rusqlite::params![memory_id, sig_bytes],
+            &format!(
+                "INSERT OR REPLACE INTO recognition_minhash_sig ({column}, sig) VALUES (?1, ?2)"
+            ),
+            rusqlite::params![key, sig_bytes],
         )?;
         {
-            let mut ins = tx.prepare_cached(
-                "INSERT OR IGNORE INTO recognition_minhash_bands (band_hash, memory_id) VALUES (?1, ?2)",
-            )?;
+            let mut ins = tx.prepare_cached(&format!(
+                "INSERT OR IGNORE INTO recognition_minhash_bands (band_hash, {column}) VALUES (?1, ?2)"
+            ))?;
             for &b in bands {
-                ins.execute(rusqlite::params![b as i64, memory_id])?;
+                ins.execute(rusqlite::params![b as i64, key])?;
             }
         }
         Ok(())
@@ -485,12 +774,13 @@ impl SqliteRecognitionStore {
         prints: &StimulusPrints,
         shingles: Option<&[u64]>,
     ) -> Result<()> {
+        let layout = self.current_layout()?;
         let before = self.conn.total_changes();
         let tx = self.conn.transaction()?;
-        Self::forget_memory_tx(&tx, id)?;
-        Self::index_memory_tx(&tx, id, prints)?;
+        Self::forget_memory_tx(&tx, layout, id)?;
+        Self::index_memory_tx(&tx, layout, id, prints)?;
         if let Some(set) = shingles {
-            Self::index_minhash_tx(&tx, id, set, set)?;
+            Self::index_minhash_tx(&tx, layout, id, set, set)?;
         }
         tx.execute(
             "UPDATE recognition_enrolled SET content_hash = ?2 WHERE memory_id = ?1",
@@ -577,34 +867,47 @@ impl SqliteRecognitionStore {
         )?.query_row([id, version], |r| r.get(0))?)
     }
 
-    /// Inspect every table, even if a partial delete removed the marker.
+    /// Inspect every table, even if a partial delete removed the marker. In
+    /// the keyed layout a hex ID is looked up as a key and as text.
     pub fn has_residue(&self, id: &str) -> Result<bool> {
-        Ok(self.conn.query_row(
-            "SELECT EXISTS(SELECT 1 FROM recognition_enrolled WHERE memory_id = ?1
-             UNION ALL SELECT 1 FROM recognition_pending WHERE memory_id = ?1
-             UNION ALL SELECT 1 FROM recognition_pairs WHERE memory_id = ?1
-             UNION ALL SELECT 1 FROM recognition_grams WHERE memory_id = ?1
-             UNION ALL SELECT 1 FROM recognition_minhash_sig WHERE memory_id = ?1
-             UNION ALL SELECT 1 FROM recognition_minhash_bands WHERE memory_id = ?1)",
-            [id],
-            |r| r.get(0),
-        )?)
+        let layout = self.current_layout()?;
+        let mut sql = "SELECT EXISTS(SELECT 1 FROM recognition_enrolled WHERE memory_id = ?1
+             UNION ALL SELECT 1 FROM recognition_pending WHERE memory_id = ?1"
+            .to_owned();
+        for table in FEATURE_TABLES {
+            sql += &format!(
+                " UNION ALL SELECT 1 FROM {table} WHERE {} IN (?2, ?1)",
+                layout.column()
+            );
+        }
+        sql.push(')');
+        Ok(self
+            .conn
+            .query_row(&sql, rusqlite::params![id, layout.key(id)], |r| r.get(0))?)
     }
 
     fn lookup_table(&self, table: &str, hashes: &[(u64, String)]) -> Result<Vec<FeatureMatch>> {
         let mut out = Vec::new();
         // Count distinct ids once per hash. A correlated COUNT for every
         // matching row made a feature shared by n memories cost O(n²).
-        let sql = format!(
-            "SELECT memory_id, label FROM {table} WHERE hash = ?1 ORDER BY memory_id, label"
-        );
+        let column = self.current_layout()?.column();
+        let sql =
+            format!("SELECT {column}, label FROM {table} WHERE hash = ?1 ORDER BY {column}, label");
         let mut stmt = self.conn.prepare_cached(&sql)?;
+        let mut buf = [0; 16];
         for (h, _) in hashes {
             let start = out.len();
             let mut rows = stmt.query([*h as i64])?;
             let mut df = 0;
+            let (mut keys, mut mixed) = (false, false);
             while let Some(row) = rows.next()? {
-                let memory_id: String = row.get(0)?;
+                let value = row.get_ref(0)?;
+                // SQLite sorts every key before every text ID.
+                match value {
+                    rusqlite::types::ValueRef::Integer(_) => keys = true,
+                    _ => mixed |= keys,
+                }
+                let memory_id = stored_id(value, &mut buf)?;
                 if out.len() == start
                     || out
                         .last()
@@ -614,9 +917,14 @@ impl SqliteRecognitionStore {
                 }
                 out.push(FeatureMatch {
                     hash: *h,
-                    memory_id,
+                    memory_id: memory_id.to_owned(),
                     label: row.get(1)?,
                     doc_frequency: 0,
+                });
+            }
+            if mixed {
+                out[start..].sort_unstable_by(|a, b| {
+                    (&a.memory_id, &a.label).cmp(&(&b.memory_id, &b.label))
                 });
             }
             for m in &mut out[start..] {
@@ -696,8 +1004,9 @@ impl RecognitionStore for SqliteRecognitionStore {
     }
 
     fn index_memory(&mut self, memory_id: &str, prints: &StimulusPrints) -> Result<()> {
+        let layout = self.current_layout()?;
         let tx = self.conn.transaction()?;
-        Self::index_memory_tx(&tx, memory_id, prints)?;
+        Self::index_memory_tx(&tx, layout, memory_id, prints)?;
         tx.commit()?;
         Ok(())
     }
@@ -711,16 +1020,18 @@ impl RecognitionStore for SqliteRecognitionStore {
     }
 
     fn forget_memory(&mut self, memory_id: &str) -> Result<bool> {
+        let layout = self.current_layout()?;
         let tx = self.conn.transaction()?;
-        let removed = Self::forget_memory_tx(&tx, memory_id)?;
+        let removed = Self::forget_memory_tx(&tx, layout, memory_id)?;
         tx.commit()?;
         self.replacement = None;
         Ok(removed)
     }
 
     fn index_minhash(&mut self, memory_id: &str, signature: &[u64], bands: &[u64]) -> Result<()> {
+        let layout = self.current_layout()?;
         let tx = self.conn.transaction()?;
-        Self::index_minhash_tx(&tx, memory_id, signature, bands)?;
+        Self::index_minhash_tx(&tx, layout, memory_id, signature, bands)?;
         tx.commit()?;
         Ok(())
     }
@@ -732,18 +1043,20 @@ impl RecognitionStore for SqliteRecognitionStore {
         // The inverted table has exactly one row per (shingle, id). Count
         // intersections there instead of copying each entire stored set.
         // Require the signature row so an incomplete channel cannot vote.
+        let column = self.current_layout()?.column();
         let sql = format!(
-            "SELECT b.memory_id, COUNT(*) FROM recognition_minhash_bands b
-             WHERE b.band_hash IN ({}) GROUP BY b.memory_id
-             HAVING EXISTS (SELECT 1 FROM recognition_minhash_sig s WHERE s.memory_id=b.memory_id)",
+            "SELECT b.{column}, COUNT(*) FROM recognition_minhash_bands b
+             WHERE b.band_hash IN ({}) GROUP BY b.{column}
+             HAVING EXISTS (SELECT 1 FROM recognition_minhash_sig s WHERE s.{column}=b.{column})",
             vec!["?"; probe.len()].join(",")
         );
         let mut stmt = self.conn.prepare_cached(&sql)?;
+        let mut buf = [0; 16];
         let rows = stmt.query_map(
             rusqlite::params_from_iter(probe.iter().map(|&h| h as i64)),
             |r| {
                 Ok(crate::MinHashMatch {
-                    memory_id: r.get(0)?,
+                    memory_id: stored_id(r.get_ref(0)?, &mut buf)?.to_owned(),
                     similarity: r.get::<_, i64>(1)? as f64 / probe.len() as f64,
                 })
             },
@@ -762,16 +1075,18 @@ impl RecognitionStore for SqliteRecognitionStore {
             .map(|(i, _)| format!("?{}", i + 1))
             .collect::<Vec<_>>()
             .join(",");
+        let column = self.current_layout()?.column();
         let sql = format!(
-            "SELECT DISTINCT b.memory_id, s.sig
+            "SELECT DISTINCT b.{column}, s.sig
              FROM recognition_minhash_bands b
-             JOIN recognition_minhash_sig s ON s.memory_id = b.memory_id
+             JOIN recognition_minhash_sig s ON s.{column} = b.{column}
              WHERE b.band_hash IN ({placeholders})"
         );
         let mut stmt = self.conn.prepare_cached(&sql)?;
         let params: Vec<i64> = probe_bands.iter().map(|&b| b as i64).collect();
+        let mut buf = [0; 16];
         let rows = stmt.query_map(rusqlite::params_from_iter(params.iter()), |r| {
-            let id: String = r.get(0)?;
+            let id = stored_id(r.get_ref(0)?, &mut buf)?.to_owned();
             let sig: Vec<u8> = r.get(1)?;
             Ok((id, crate::minhash::signature_from_bytes(&sig)))
         })?;
@@ -920,24 +1235,36 @@ mod tests {
     #[test]
     fn sqlite_index_is_idempotent() {
         let cfg = RecognitionConfig::default();
-        let dir = tempfile::tempdir().unwrap();
-        let mut sq = SqliteRecognitionStore::open(&dir.path().join("rec.db")).unwrap();
         let prints = fingerprint_stimulus("hello unique world of testing", &cfg);
-        sq.index_memory("m1", &prints).unwrap();
-        sq.index_memory("m1", &prints).unwrap();
-        let n: i64 = sq
-            .conn
-            .query_row("SELECT COUNT(*) FROM recognition_pairs", [], |r| r.get(0))
-            .unwrap();
-        let unique: i64 = sq
-            .conn
-            .query_row(
-                "SELECT COUNT(DISTINCT hash || memory_id || label) FROM recognition_pairs",
-                [],
-                |r| r.get(0),
-            )
-            .unwrap();
-        assert_eq!(n, unique, "re-indexing must not duplicate rows");
+        for text_layout in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("rec.db");
+            if text_layout {
+                SqliteRecognitionStore::create_text_layout(&path).unwrap();
+            }
+            let mut sq = SqliteRecognitionStore::open(&path).unwrap();
+            assert_eq!(sq.keyed(), !text_layout);
+            for id in ["m1", "00ff00ff00ff00ff"] {
+                sq.index_memory(id, &prints).unwrap();
+                sq.index_memory(id, &prints).unwrap();
+            }
+            let n: i64 = sq
+                .conn
+                .query_row("SELECT COUNT(*) FROM recognition_pairs", [], |r| r.get(0))
+                .unwrap();
+            let unique: i64 = sq
+                .conn
+                .query_row(
+                    &format!(
+                        "SELECT COUNT(*) FROM (SELECT DISTINCT hash, {}, label FROM recognition_pairs)",
+                        sq.layout.get().column()
+                    ),
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(n, unique, "re-indexing must not duplicate rows");
+        }
     }
 }
 
@@ -984,5 +1311,377 @@ mod containment_tests {
                 .collect();
             assert_eq!(actual, expected, "{probe}");
         }
+    }
+}
+
+#[cfg(test)]
+mod key_tests {
+    use super::*;
+    use crate::{RecognitionConfig, RecognitionEngine};
+
+    type Engine = RecognitionEngine<SqliteRecognitionStore>;
+
+    const NOTES: [(&str, &str); 7] = [
+        (
+            "0123456789abcdef",
+            "the quokka photo from rottnest island reached the archive",
+        ),
+        (
+            "fedcba9876543210",
+            "the ferry to rottnest island leaves fremantle at nine",
+        ),
+        (
+            "m1",
+            "packing list for the island ferry and the archive visit",
+        ),
+        (
+            "zz-last",
+            "archive visit moved to thursday after the ferry delay",
+        ),
+        (
+            "12345",
+            "the ferry delay pushed the archive visit to thursday",
+        ),
+        (
+            "0000000000000000",
+            "first key: the harbour cafe opens at nine",
+        ),
+        (
+            "ffffffffffffffff",
+            "last key: the lighthouse tour closes at five",
+        ),
+    ];
+    const CUES: [&str; 4] = [
+        "the quokka photo from rottnest island",
+        "ferry to rottnest island",
+        "archive visit",
+        "",
+    ];
+
+    fn engine(path: &std::path::Path) -> Engine {
+        RecognitionEngine::new(
+            SqliteRecognitionStore::open(path).unwrap(),
+            RecognitionConfig::default(),
+        )
+    }
+
+    /// Every feature row with its ID decoded, sorted.
+    fn rows(store: &SqliteRecognitionStore) -> Vec<String> {
+        let column = store.layout.get().column();
+        let mut out = Vec::new();
+        for (table, rest) in [
+            ("recognition_pairs", "hash, label"),
+            ("recognition_grams", "hash, label"),
+            ("recognition_minhash_sig", "hex(sig), NULL"),
+            ("recognition_minhash_bands", "band_hash, NULL"),
+        ] {
+            let mut stmt = store
+                .conn
+                .prepare(&format!("SELECT {column}, {rest} FROM {table}"))
+                .unwrap();
+            let mut found = stmt.query([]).unwrap();
+            let mut buf = [0; 16];
+            while let Some(row) = found.next().unwrap() {
+                let id = stored_id(row.get_ref(0).unwrap(), &mut buf)
+                    .unwrap()
+                    .to_owned();
+                let a: rusqlite::types::Value = row.get(1).unwrap();
+                let b: rusqlite::types::Value = row.get(2).unwrap();
+                out.push(format!("{table} {id} {a:?} {b:?}"));
+            }
+        }
+        out.sort();
+        out
+    }
+
+    fn verdicts(e: &Engine) -> Vec<Vec<u8>> {
+        CUES.iter()
+            .map(|cue| serde_json::to_vec(&e.recognize(cue).unwrap()).unwrap())
+            .collect()
+    }
+
+    fn cache_size(store: &SqliteRecognitionStore) -> i64 {
+        store
+            .conn
+            .query_row("PRAGMA cache_size", [], |r| r.get(0))
+            .unwrap()
+    }
+
+    fn on_disk(path: &std::path::Path, needle: &str) -> bool {
+        let mut bytes = std::fs::read(path).unwrap();
+        bytes.extend(std::fs::read(path.with_extension("db-wal")).unwrap_or_default());
+        bytes.windows(needle.len()).any(|w| w == needle.as_bytes())
+    }
+
+    #[test]
+    fn keys_round_trip_and_sort_like_their_text() {
+        for (id, key) in [
+            ("0000000000000000", i64::MIN),
+            ("7fffffffffffffff", -1),
+            ("8000000000000000", 0),
+            ("ffffffffffffffff", i64::MAX),
+        ] {
+            assert_eq!(hex_key(id), Some(key), "{id}");
+        }
+        let ids = [
+            "0000000000000000",
+            "00000000000000ff",
+            "0123456789abcdef",
+            "7fffffffffffffff",
+            "8000000000000000",
+            "a0b1c2d3e4f50617",
+            "ffffffffffffffff",
+        ];
+        let mut buf = [0; 16];
+        for id in ids {
+            let key = hex_key(id).unwrap();
+            let value = rusqlite::types::ValueRef::Integer(key);
+            assert_eq!(stored_id(value, &mut buf).unwrap(), id);
+            assert!(matches!(Layout::Keyed.key(id), Key::Int(_)));
+            assert!(matches!(Layout::Text.key(id), Key::Text(_)));
+        }
+        let mut by_key = ids;
+        by_key.sort_by_key(|id| hex_key(id));
+        assert!(by_key.windows(2).all(|w| w[0] < w[1]));
+        for other in [
+            "",
+            "m1",
+            "12345",
+            "1234567890123456789",
+            "+123456789abcdef",
+            "0123456789ABCDEF",
+            "0123456789abcde",
+            "0123456789abcdef0",
+            "0123456789abcdeg",
+            "ann-0123456789ab",
+            "é123456789abcde",
+        ] {
+            assert_eq!(hex_key(other), None, "{other}");
+            assert!(matches!(Layout::Keyed.key(other), Key::Text(_)));
+        }
+        let blob = rusqlite::types::ValueRef::Blob(&[0; 8]);
+        assert!(stored_id(blob, &mut buf).is_err());
+    }
+
+    #[test]
+    fn a_vacuum_converts_an_old_file_without_changing_a_result() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("recognition.db");
+        SqliteRecognitionStore::create_text_layout(&path).unwrap();
+        let mut e = engine(&path);
+        assert!(!e.store().keyed());
+        for (id, text) in NOTES {
+            e.enroll(id, text).unwrap();
+        }
+        let (before_rows, before) = (rows(e.store()), verdicts(&e));
+        let read_only = SqliteRecognitionStore::open_read_only(&path).unwrap();
+        assert!(!read_only.keyed());
+        drop(read_only);
+
+        e.store().vacuum().unwrap();
+        assert!(e.store().keyed());
+        assert_eq!(rows(e.store()), before_rows);
+        assert_eq!(verdicts(&e), before);
+        let kinds: Vec<(String, i64)> = e
+            .store()
+            .conn
+            .prepare("SELECT typeof(memory_key), COUNT(*) FROM recognition_pairs GROUP BY 1")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(
+            kinds
+                .iter()
+                .map(|(kind, _)| kind.as_str())
+                .collect::<Vec<_>>(),
+            ["integer", "text"]
+        );
+        let text_ids: Vec<String> = e
+            .store()
+            .conn
+            .prepare(
+                "SELECT memory_key FROM recognition_minhash_sig
+                 WHERE typeof(memory_key) = 'text'",
+            )
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(text_ids, ["12345", "m1", "zz-last"]);
+        assert!(
+            e.store()
+                .conn
+                .execute_batch("SELECT spectral_memory_key('m1')")
+                .is_err(),
+            "the conversion's function outlived it"
+        );
+        let old_indexes: i64 = e
+            .store()
+            .conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_schema WHERE name LIKE '%\\_id' ESCAPE '\\'
+                 OR sql LIKE '%memory_id%' AND name NOT IN ('recognition_enrolled',
+                 'recognition_pending', 'sqlite_autoindex_recognition_enrolled_1',
+                 'sqlite_autoindex_recognition_pending_1')",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(old_indexes, 0, "a text-layout table or index survived");
+
+        // A forget after conversion matches keys and text alike.
+        assert!(e.forget("0123456789abcdef").unwrap());
+        assert!(e.forget("m1").unwrap());
+        assert!(!e.store().has_residue("0123456789abcdef").unwrap());
+        assert!(!e.store().has_residue("m1").unwrap());
+        drop(e);
+        let e = engine(&path);
+        assert!(e.store().keyed());
+        assert!(SqliteRecognitionStore::open_read_only(&path)
+            .unwrap()
+            .keyed());
+        assert!(rows(e.store())
+            .iter()
+            .all(|r| !r.contains(" 0123456789abcdef ") && !r.contains(" m1 ")));
+    }
+
+    #[test]
+    fn a_failed_conversion_rolls_back_and_the_vacuum_still_erases() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("recognition.db");
+        SqliteRecognitionStore::create_text_layout(&path).unwrap();
+        let mut e = engine(&path);
+        for (id, text) in NOTES {
+            e.enroll(id, text).unwrap();
+        }
+        // A table with the conversion's temporary name makes it fail.
+        e.store()
+            .conn
+            .execute_batch("CREATE TABLE recognition_pairs_keyed (x)")
+            .unwrap();
+        e.store().truncate_wal().unwrap();
+        assert!(on_disk(&path, "quokka"));
+        assert!(e.forget("0123456789abcdef").unwrap());
+        let (remaining, results) = (rows(e.store()), verdicts(&e));
+        let cache = cache_size(e.store());
+
+        e.store().vacuum().unwrap();
+        assert!(!e.store().keyed());
+        assert_eq!(cache_size(e.store()), cache);
+        assert!(e
+            .store()
+            .conn
+            .execute_batch("SELECT spectral_memory_key('m1')")
+            .is_err());
+        assert_eq!(rows(e.store()), remaining);
+        assert_eq!(verdicts(&e), results);
+        assert!(
+            !on_disk(&path, "quokka"),
+            "the erase must run after a failed conversion"
+        );
+
+        e.store()
+            .conn
+            .execute_batch("DROP TABLE recognition_pairs_keyed")
+            .unwrap();
+        e.store().vacuum().unwrap();
+        assert!(e.store().keyed());
+        assert_eq!(cache_size(e.store()), cache);
+        assert_eq!(rows(e.store()), remaining);
+        assert_eq!(verdicts(&e), results);
+    }
+
+    /// Other handles, read-only ones included, read the new layout after a
+    /// conversion through one of them, instead of failing until reopened.
+    #[test]
+    fn other_handles_follow_a_conversion() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("recognition.db");
+        SqliteRecognitionStore::create_text_layout(&path).unwrap();
+        let mut a = engine(&path);
+        for (id, text) in NOTES {
+            a.enroll(id, text).unwrap();
+        }
+        let mut b = engine(&path);
+        let read_only = RecognitionEngine::new(
+            SqliteRecognitionStore::open_read_only(&path).unwrap(),
+            RecognitionConfig::default(),
+        );
+        let before = verdicts(&b);
+        assert_eq!(verdicts(&read_only), before);
+
+        a.store().vacuum().unwrap();
+        assert!(a.store().keyed());
+        assert_eq!(verdicts(&b), before);
+        assert!(b.store().keyed());
+        assert_eq!(verdicts(&read_only), before);
+        assert!(read_only.store().keyed());
+        assert!(b.forget("0123456789abcdef").unwrap());
+        assert!(b.forget("12345").unwrap());
+        for handle in [a.store(), read_only.store()] {
+            assert!(!handle.has_residue("0123456789abcdef").unwrap());
+            assert!(!handle.has_residue("12345").unwrap());
+        }
+        assert_eq!(rows(a.store()), rows(read_only.store()));
+    }
+
+    /// A key bound against a column with TEXT affinity would be compared as
+    /// its decimal text, so 8000000000000001, whose key is 1, could match the
+    /// text ID "1". Forgetting either must leave the other whole, in a text
+    /// file, a new keyed file and a converted one.
+    #[test]
+    fn a_key_never_matches_the_text_of_its_number() {
+        assert_eq!(hex_key("8000000000000001"), Some(1));
+        let note = "the ferry to rottnest island leaves fremantle at nine";
+        for (text_layout, convert) in [(true, false), (false, false), (true, true)] {
+            for (gone, kept) in [("8000000000000001", "1"), ("1", "8000000000000001")] {
+                let dir = tempfile::tempdir().unwrap();
+                let path = dir.path().join("recognition.db");
+                if text_layout {
+                    SqliteRecognitionStore::create_text_layout(&path).unwrap();
+                }
+                let mut e = engine(&path);
+                e.enroll("8000000000000001", note).unwrap();
+                e.enroll("1", note).unwrap();
+                if convert {
+                    e.store().vacuum().unwrap();
+                }
+                assert_eq!(e.store().keyed(), !text_layout || convert);
+                let of = |e: &Engine, id: &str| {
+                    let rows = rows(e.store());
+                    rows.iter()
+                        .filter(|r| r.split(' ').nth(1) == Some(id))
+                        .count()
+                };
+                let before = of(&e, kept);
+                assert!(before > 0 && of(&e, gone) == before);
+                assert!(e.forget(gone).unwrap());
+                let case = format!("{gone} forgotten, text {text_layout}, converted {convert}");
+                assert!(!e.store().has_residue(gone).unwrap(), "{case}");
+                assert!(e.store().has_residue(kept).unwrap(), "{case}");
+                assert!(e.store().is_enrolled(kept).unwrap(), "{case}");
+                assert_eq!(of(&e, kept), before, "{case}");
+                assert_eq!(of(&e, gone), 0, "{case}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_file_whose_tables_disagree_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("recognition.db");
+        drop(SqliteRecognitionStore::open(&path).unwrap());
+        rusqlite::Connection::open(&path)
+            .unwrap()
+            .execute_batch(
+                "DROP TABLE recognition_grams;
+                 CREATE TABLE recognition_grams (hash INTEGER, memory_id TEXT, label TEXT);",
+            )
+            .unwrap();
+        assert!(SqliteRecognitionStore::open(&path).is_err());
+        assert!(SqliteRecognitionStore::open_read_only(&path).is_err());
     }
 }

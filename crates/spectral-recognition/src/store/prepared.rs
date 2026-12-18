@@ -14,8 +14,10 @@ use std::sync::{Arc, Weak};
 /// A sorted set of eligible IDs for repeated SQLite queries. Update it when
 /// primary visibility or version eligibility changes. Sidecar changes are
 /// detected by the store. Sorting gives every ID its deterministic tie rank.
+/// The count is of IDs that are not hex keys, whose rows in a keyed file
+/// follow every key's.
 #[derive(Clone)]
-pub struct RecognitionScope(Arc<Vec<Arc<str>>>);
+pub struct RecognitionScope(Arc<Vec<Arc<str>>>, usize);
 
 impl FromIterator<String> for RecognitionScope {
     fn from_iter<T: IntoIterator<Item = String>>(ids: T) -> Self {
@@ -29,17 +31,23 @@ impl RecognitionScope {
         let mut ids: Vec<_> = ids.into_iter().collect();
         ids.sort_unstable();
         ids.dedup();
-        Self(Arc::new(ids))
+        let text = ids.iter().filter(|id| super::hex_key(id).is_none()).count();
+        Self(Arc::new(ids), text)
     }
 
     /// Update membership without changing any retained snapshots. A real
     /// change detaches weak posting references even for an unshared scope.
     fn set_eligible(&mut self, id: Arc<str>, eligible: bool) -> (usize, bool) {
         let position = self.0.binary_search(&id);
+        let text = usize::from(super::hex_key(&id).is_none());
         match (position, eligible) {
-            (Err(i), true) => Arc::make_mut(&mut self.0).insert(i, id),
+            (Err(i), true) => {
+                Arc::make_mut(&mut self.0).insert(i, id);
+                self.1 += text;
+            }
             (Ok(i), false) => {
                 Arc::make_mut(&mut self.0).remove(i);
+                self.1 -= text;
             }
             _ => {}
         }
@@ -159,6 +167,7 @@ impl Postings {
         &mut self,
         stmt: &mut rusqlite::CachedStatement<'_>,
         scope: &[Arc<str>],
+        text_follows: bool,
         key: (Channel, u64),
         label: Option<&str>,
     ) -> Result<Option<Arc<[usize]>>> {
@@ -171,9 +180,19 @@ impl Postings {
         let mut rows = stmt.query([key.1 as i64])?;
         // SQL emits IDs in the same byte order as the scope. Intersect dense
         // lists with a forward cursor and skip sparse gaps by binary search.
+        // Keys sort like their hex text, but before every text ID, so text
+        // that follows a key restarts the cursor and the slots are re-sorted.
         let mut cursor = 0;
+        let mut buf = [0; 16];
+        let (mut keys, mut restarted) = (false, false);
         while let Some(row) = rows.next()? {
-            let id = row.get_ref(0)?.as_str()?;
+            let value = row.get_ref(0)?;
+            let is_key = matches!(value, rusqlite::types::ValueRef::Integer(_));
+            if !is_key && keys {
+                (keys, restarted, cursor) = (false, true, 0);
+            }
+            keys |= is_key;
+            let id = super::stored_id(value, &mut buf)?;
             let end = (cursor + 8).min(scope.len());
             while cursor < end && scope[cursor].as_ref() < id {
                 cursor += 1;
@@ -182,6 +201,10 @@ impl Postings {
                 cursor += scope[cursor..].partition_point(|s| s.as_ref() < id);
             }
             if cursor == scope.len() {
+                // Text IDs in the scope can still match rows after the keys.
+                if text_follows && is_key {
+                    continue;
+                }
                 break;
             }
             if scope[cursor].as_ref() != id {
@@ -195,6 +218,9 @@ impl Postings {
                 }
             }
             ids.push(cursor);
+        }
+        if restarted {
+            ids.sort_unstable();
         }
         let ids: Arc<[usize]> = ids.into();
         if (MIN_LIST..=MAX_SLOTS).contains(&ids.len()) {
@@ -418,8 +444,8 @@ impl RecognitionEngine<SqliteRecognitionStore> {
         excluded: &HashSet<String>,
     ) -> Result<RecognitionResult> {
         let selected = Selection::new(scope, excluded);
-        let tx = self.begin_batch(scope)?;
-        let result = self.score_selected(stimulus, &selected, &tx)?;
+        let (tx, layout) = self.begin_batch(scope)?;
+        let result = self.score_selected(stimulus, &selected, &tx, layout)?;
         tx.commit()?;
         Ok(result)
     }
@@ -437,24 +463,30 @@ impl RecognitionEngine<SqliteRecognitionStore> {
             return Ok(Vec::new());
         }
         let selected = Selection::new(scope, excluded);
-        let tx = self.begin_batch(scope)?;
+        let (tx, layout) = self.begin_batch(scope)?;
         let results = stimuli
             .iter()
-            .map(|s| self.score_selected(s, &selected, &tx))
+            .map(|s| self.score_selected(s, &selected, &tx, layout))
             .collect::<Result<Vec<_>>>()?;
         tx.commit()?;
         Ok(results)
     }
 
     // Bind the cache under the same read transaction as all misses. Do
-    // this once for a batch, including on read-only connections.
-    fn begin_batch(&self, scope: &RecognitionScope) -> Result<rusqlite::Transaction<'_>> {
+    // this once for a batch, including on read-only connections. Read the
+    // layout first: if another connection converted the file, that resets
+    // the cache, which must happen before the scope is bound, not after.
+    fn begin_batch(
+        &self,
+        scope: &RecognitionScope,
+    ) -> Result<(rusqlite::Transaction<'_>, super::Layout)> {
         let tx = self.store.conn.unchecked_transaction()?;
+        let layout = self.store.current_layout()?;
         self.store
             .postings
             .borrow_mut()
             .bind(&scope.0, self.store.revision()?);
-        Ok(tx)
+        Ok((tx, layout))
     }
 
     fn score_selected(
@@ -462,6 +494,7 @@ impl RecognitionEngine<SqliteRecognitionStore> {
         stimulus: &str,
         selected: &Selection<'_>,
         tx: &rusqlite::Transaction<'_>,
+        layout: super::Layout,
     ) -> Result<RecognitionResult> {
         let scope = selected.scope;
         let prints = fingerprint_stimulus_with(stimulus, &self.config, self.term_idf());
@@ -471,23 +504,30 @@ impl RecognitionEngine<SqliteRecognitionStore> {
         } else {
             Vec::new()
         };
+        let text_follows = layout == super::Layout::Keyed && scope.1 > 0;
+        let column = layout.column();
         let mut postings = self.store.postings.borrow_mut();
         let mut lists =
             Vec::with_capacity(prints.pair_hashes.len() + prints.gram_hashes.len() + probe.len());
-        const PAIRS: &str = "SELECT memory_id, label FROM recognition_pairs
-                              WHERE hash=?1 ORDER BY memory_id, label";
-        const GRAMS: &str = "SELECT memory_id, label FROM recognition_grams
-                              WHERE hash=?1 ORDER BY memory_id, label";
-        for (channel, features, sql) in [
-            (Channel::Pair, &prints.pair_hashes, PAIRS),
-            (Channel::Gram, &prints.gram_hashes, GRAMS),
+        for (channel, features, table) in [
+            (Channel::Pair, &prints.pair_hashes, "recognition_pairs"),
+            (Channel::Gram, &prints.gram_hashes, "recognition_grams"),
         ] {
             if features.is_empty() {
                 continue;
             }
-            let mut stmt = tx.prepare_cached(sql)?;
+            let mut stmt = tx.prepare_cached(&format!(
+                "SELECT {column}, label FROM {table}
+                 WHERE hash=?1 ORDER BY {column}, label"
+            ))?;
             for (hash, label) in features {
-                let hit = postings.lookup(&mut stmt, &scope.0, (channel, *hash), Some(label))?;
+                let hit = postings.lookup(
+                    &mut stmt,
+                    &scope.0,
+                    text_follows,
+                    (channel, *hash),
+                    Some(label),
+                )?;
                 let Some(ids) = hit else {
                     drop(postings);
                     return self.recognize_in(
@@ -507,16 +547,22 @@ impl RecognitionEngine<SqliteRecognitionStore> {
             }
         }
         if !probe.is_empty() {
-            let mut stmt = tx.prepare_cached(
-                "SELECT b.memory_id FROM recognition_minhash_bands b
+            let mut stmt = tx.prepare_cached(&format!(
+                "SELECT b.{column} FROM recognition_minhash_bands b
                  WHERE b.band_hash=?1 AND EXISTS (
-                     SELECT 1 FROM recognition_minhash_sig s WHERE s.memory_id=b.memory_id)
-                 ORDER BY b.memory_id",
-            )?;
+                     SELECT 1 FROM recognition_minhash_sig s WHERE s.{column}=b.{column})
+                 ORDER BY b.{column}"
+            ))?;
             for &hash in &probe {
                 lists.push(
                     postings
-                        .lookup(&mut stmt, &scope.0, (Channel::Shingle, hash), None)?
+                        .lookup(
+                            &mut stmt,
+                            &scope.0,
+                            text_follows,
+                            (Channel::Shingle, hash),
+                            None,
+                        )?
                         .expect("shingles carry no label"),
                 );
             }
@@ -570,5 +616,145 @@ impl RecognitionEngine<SqliteRecognitionStore> {
             cfg.minhash.weight,
             cfg.minhash.min_similarity,
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rusqlite::functions::FunctionFlags;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    fn hex(i: u64) -> String {
+        format!("{:016x}", i.wrapping_mul(0x9e37_79b9_7f4a_7c15))
+    }
+
+    #[test]
+    fn a_scope_counts_the_ids_that_are_not_keys() {
+        let mut scope: RecognitionScope = [hex(1), "m1".into(), hex(2)].into_iter().collect();
+        assert_eq!(scope.1, 1);
+        scope.set_eligible("m1".into(), false);
+        assert_eq!(scope.1, 0);
+        scope.set_eligible("12345".into(), true);
+        scope.set_eligible(hex(3).into(), true);
+        scope.set_eligible("12345".into(), true);
+        assert_eq!((scope.len(), scope.1), (4, 1));
+        scope.set_eligible(hex(1).into(), false);
+        scope.set_eligible("absent".into(), false);
+        assert_eq!((scope.len(), scope.1), (3, 1));
+    }
+
+    /// Keys sort before text, so a lookup may stop at the scope's last ID only
+    /// when the scope holds no text ID. Rows are counted as SQLite reads them.
+    #[test]
+    fn a_lookup_stops_early_unless_text_can_follow() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        let read = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&read);
+        conn.create_scalar_function("counted", 0, FunctionFlags::SQLITE_UTF8, move |_| {
+            counter.fetch_add(1, Ordering::Relaxed);
+            Ok(1)
+        })
+        .unwrap();
+        conn.execute_batch(
+            "CREATE TABLE t (hash INTEGER, memory_key BLOB, label TEXT,
+                             PRIMARY KEY (hash, memory_key, label)) WITHOUT ROWID",
+        )
+        .unwrap();
+        let mut ids: Vec<String> = (1..=500).map(hex).collect();
+        ids.extend(["m1".into(), "12345".into()]);
+        for id in &ids {
+            conn.execute(
+                "INSERT INTO t VALUES (7, ?1, 'x')",
+                [super::super::Layout::Keyed.key(id)],
+            )
+            .unwrap();
+        }
+        let mut sorted = ids.clone();
+        sorted.sort();
+        let first = sorted
+            .iter()
+            .find(|id| super::super::hex_key(id).is_some())
+            .unwrap();
+        let sql = "SELECT memory_key, label FROM t WHERE hash = ?1 AND counted()
+                   ORDER BY memory_key, label";
+        let run = |scope: &RecognitionScope| {
+            read.store(0, Ordering::Relaxed);
+            let mut stmt = conn.prepare_cached(sql).unwrap();
+            let mut postings = Postings::default();
+            postings.bind(&scope.0, (0, 0));
+            let hit = postings
+                .lookup(&mut stmt, &scope.0, scope.1 > 0, (Channel::Pair, 7), None)
+                .unwrap()
+                .unwrap();
+            let found: Vec<&str> = hit.iter().map(|&slot| scope.0[slot].as_ref()).collect();
+            (found.join(" "), read.load(Ordering::Relaxed))
+        };
+        let keys_only: RecognitionScope = [first.clone()].into_iter().collect();
+        let (found, rows) = run(&keys_only);
+        assert_eq!(found, *first);
+        assert!(rows <= 2, "read {rows} rows for one key");
+        let mixed: RecognitionScope = [first.clone(), "m1".into()].into_iter().collect();
+        let (found, rows) = run(&mixed);
+        assert_eq!(found, format!("{first} m1"));
+        assert_eq!(rows, ids.len());
+        let digits: RecognitionScope = ["12345".to_owned()].into_iter().collect();
+        assert_eq!(run(&digits).0, "12345");
+    }
+
+    /// A handle whose cache is warm when another handle converts the file
+    /// must match the general path, and the conversion must not undo the
+    /// scope it binds for that call.
+    #[test]
+    fn a_warm_scoped_handle_follows_a_conversion_by_another() {
+        type Engine = crate::RecognitionEngine<super::super::SqliteRecognitionStore>;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("recognition.db");
+        super::super::SqliteRecognitionStore::create_text_layout(&path).unwrap();
+        let open = || {
+            Engine::new(
+                super::super::SqliteRecognitionStore::open(&path).unwrap(),
+                crate::RecognitionConfig::default(),
+            )
+        };
+        let mut a = open();
+        let mut ids = HashSet::new();
+        for i in 1..=40 {
+            let id = if i % 4 == 0 {
+                format!("visit-{i}")
+            } else {
+                hex(i)
+            };
+            let note = format!(
+                "ferry to rottnest island before the archive visit {}",
+                i % 5
+            );
+            a.enroll(&id, &note).unwrap();
+            ids.insert(id);
+        }
+        let b = open();
+        let scope: RecognitionScope = ids.iter().cloned().collect();
+        let cue = "ferry to rottnest island before the archive visit";
+        let general = |e: &Engine| serde_json::to_vec(&e.recognize_in(cue, Some(&ids)).unwrap());
+        let scoped = |e: &Engine| serde_json::to_vec(&e.recognize_prepared(cue, &scope).unwrap());
+        let expected = general(&b).unwrap();
+        assert_eq!(scoped(&b).unwrap(), expected);
+        assert!(!b.store().postings.borrow().lists.is_empty());
+
+        a.store().vacuum().unwrap();
+        assert!(a.store().keyed());
+        for call in 1..=2 {
+            assert_eq!(scoped(&b).unwrap(), expected, "call {call}");
+            let postings = b.store().postings.borrow();
+            assert_eq!(
+                postings.revision,
+                b.store().revision().unwrap(),
+                "call {call}"
+            );
+            assert_eq!(postings.scopes.len(), 1, "call {call}");
+            assert!(!postings.lists.is_empty(), "call {call}");
+        }
+        assert!(b.store().keyed());
+        assert_eq!(general(&b).unwrap(), expected);
     }
 }

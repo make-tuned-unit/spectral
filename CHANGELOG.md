@@ -180,6 +180,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Recognition across sessions
 
+- `recognition.db` stores a 16-character hexadecimal memory ID as an integer
+  key in its pair, gram, signature and band tables, instead of as text. Any
+  other ID stays text. On a brain of about 57,000 messages the file is 17%
+  smaller after a vacuum, 433.8 MB instead of 523.5 MB. Against text IDs
+  right after a vacuum, `recognize` costs 12.9% fewer CPU instructions
+  there, `recognize_scoped` 10.7% fewer, a save 6% to 9% fewer and a forget
+  1.7% fewer, and a turn costs the same. Recognition results are unchanged:
+  on 623 cues through unguarded, scoped and situation recognition at 57,000
+  messages, and on all 1,439 LoCoMo and 661 REALTALK questions and both BEIR
+  collections. New brains use keys. An older brain keeps text IDs, and each
+  operation costs within 2% of what it did, until its first `Brain::vacuum`
+  converts it in one transaction. That vacuum cost 106 billion CPU
+  instructions against 33 billion for a plain one, and later vacuums cost 27
+  billion. If the conversion fails, the file keeps text IDs and the erase
+  still runs. Other open handles switch to keys at their next operation.
+  Earlier versions cannot open a brain with keys, including any brain this
+  version creates.
+  See [upgrading an existing brain](docs/operational-considerations.md#upgrading-an-existing-brain).
 - Fixed a case where current-session or future copies could change a
   turn's recognition verdict, its confidence or which earlier uses it found.
   [Replayed every LoCoMo observation](docs/RECOGNITION_CLOCK.md) against a

@@ -11,7 +11,7 @@ description = "Deterministic recognition memory for Spectral: content peak-pair 
 serde = { workspace = true }
 serde_json = { workspace = true }
 anyhow = { workspace = true }
-rusqlite = { workspace = true }
+rusqlite = { workspace = true, features = ["functions"] }
 sha2 = "0.10"
 reqwest = { workspace = true, features = ["blocking", "json"], optional = true }
 fastembed = { version = "5", optional = true, default-features = false, features = ["ort-download-binaries-native-tls", "hf-hub-native-tls"] }
