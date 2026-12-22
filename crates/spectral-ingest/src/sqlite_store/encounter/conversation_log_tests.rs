@@ -1,7 +1,7 @@
 //! A refresh that reads only the logged rows must leave the index exactly as
 //! a fresh one, after any mix of local writes and clock moves.
 use super::*;
-use crate::sqlite_store::VALID_TO_SENTINEL;
+use crate::sqlite_store::{CHANGE_LOG, VALID_TO_SENTINEL};
 use chrono::Duration;
 
 const QUERIES: &[&str] = &[
@@ -289,5 +289,223 @@ async fn a_deleted_key_never_stays_in_the_change_log() -> Result<()> {
     assert_eq!(logged()?, 1);
     store.vacuum()?;
     assert_eq!(logged()?, 0);
+    Ok(())
+}
+
+#[test]
+fn moving_a_message_alone_refreshes_neighbors_and_revokes_landmark_support() -> Result<()> {
+    let store = SqliteStore::open_in_memory()?;
+    let now = parse_store_time("2025-06-01T00:00:00Z").unwrap();
+    let clearance = Visibility::Private;
+    store.conn.lock().unwrap().execute_batch(
+        "INSERT INTO memories(id,key,content,created_at,episode_id) VALUES
+            ('a','a','Ana: cobalt','2025-05-01 09:00:00','trip'),
+            ('b','b','Ben: quartz','2025-05-01 09:01:00','trip');",
+    )?;
+    let mut index = store.conversation_index(clearance, now, None)?;
+    let pairs = index.extract_landmark_constellations(5, 2);
+    let hashes = index.query_landmark_hashes("cobalt quartz")?;
+    assert_eq!(pairs.len(), 1);
+    assert_eq!(store.store_landmark_constellations(&pairs)?, 1);
+    assert_eq!(
+        store
+            .query_landmark_constellations(&hashes, clearance, now, 2)?
+            .len(),
+        2
+    );
+    store.conn.lock().unwrap().execute(
+        "UPDATE memories SET episode_id='separate' WHERE key='b'",
+        [],
+    )?;
+    assert!(!store.conversation_index_is_current(&index, clearance, now)?);
+    store.refresh_conversation_index(&mut index, now)?;
+    assert!(index.next_in_conversation("a").is_none());
+    assert!(index.extract_landmark_constellations(5, 2).is_empty());
+    assert!(store
+        .query_landmark_constellations(&hashes, clearance, now, 2)?
+        .is_empty());
+    Ok(())
+}
+
+#[test]
+fn stored_landmarks_require_a_fresh_owner_clock_audience_and_an_ordered_pair() -> Result<()> {
+    let store = SqliteStore::open_in_memory()?;
+    let other = SqliteStore::open_in_memory()?;
+    let t = parse_store_time("2025-06-01T00:00:00Z").unwrap();
+    store.conn.lock().unwrap().execute_batch(
+        "INSERT INTO memories(id,key,content,created_at,episode_id,visibility,valid_to) VALUES
+            ('a','a','Ana: cobalt','2025-04-01 09:00:00','trip','public','2025-07-01 00:00:00'),
+            ('b','b','Ben: quartz','2025-04-01 09:02:00','trip','public','2025-09-01 00:00:00');",
+    )?;
+    let mut public = store.conversation_index(Visibility::Public, t, None)?;
+    let private = store.conversation_index(Visibility::Private, t, None)?;
+    let query = ConversationQuery::new("quartz cobalt");
+    let hits =
+        |idx: &ConversationIndex, max_gap| store.indexed_landmark_hits(idx, &query, t, max_gap, 12);
+    assert!(other.persist_index_landmarks(&public, t, 6, 10).is_err());
+    assert!(store
+        .persist_index_landmarks(&public, t - Duration::days(90), 6, 10)
+        .is_err());
+    // Imported rows have no audience. The scoped engine requires proof.
+    let pairs = public.extract_landmark_constellations(6, 10);
+    assert_eq!(store.store_landmark_constellations(&pairs)?, 1);
+    assert!(hits(&public, 6)?.is_empty());
+    assert_eq!(store.persist_index_landmarks(&private, t, 6, 10)?, 1);
+    assert!(hits(&public, 6)?.is_empty());
+    assert_eq!(hits(&private, 6)?.len(), 2);
+    assert_eq!(store.persist_index_landmarks(&public, t, 6, 10)?, 1);
+    assert_eq!(store.persist_index_landmarks(&public, t, 6, 10)?, 0);
+    assert!(hits(&public, 0)?.is_empty());
+    let result = hits(&public, 1)?;
+    assert_eq!(result.len(), 2);
+    let hit = &result[0];
+    assert_eq!((hit.key.as_str(), hit.partner_key.as_str()), ("a", "b"));
+    assert_eq!(
+        (hit.anchor_term.as_str(), hit.target_term.as_str()),
+        ("cobalt", "quartz")
+    );
+    assert!(hit.same_episode && hit.turn_gap == 1);
+    let end = parse_store_time("2025-07-01T00:00:00Z").unwrap();
+    assert!(store
+        .indexed_landmark_hits(&public, &query, end, 6, 12)
+        .is_err());
+    let expired = store.conversation_index(Visibility::Public, end, None)?;
+    assert!(store
+        .indexed_landmark_hits(&expired, &query, end, 6, 12)?
+        .is_empty());
+
+    let rev = store.conversation_revision(false)?;
+    store.conn.lock().unwrap().execute_batch(
+        "INSERT INTO memories(id,key,content,created_at,episode_id,visibility) VALUES
+            ('c','c','Ana: pause','2025-04-01 09:01:00','trip','public');",
+    )?;
+    assert!(store
+        .store_landmarks(&pairs, Some((Visibility::Public, rev)))
+        .is_err());
+    assert!(store.persist_index_landmarks(&public, t, 6, 10).is_err());
+    store.refresh_conversation_index(&mut public, t)?;
+    assert!(hits(&public, 1)?.is_empty());
+    assert_eq!(hits(&public, 2)?[0].turn_gap, 2);
+    store.conn.lock().unwrap().execute(
+        "UPDATE memories SET created_at='2025-04-01 09:02:00' WHERE key='c'",
+        [],
+    )?;
+    store.refresh_conversation_index(&mut public, t)?;
+    assert!(hits(&public, 6)?.is_empty());
+    Ok(())
+}
+
+#[test]
+fn repeated_landmark_parameters_cannot_multiply_one_pair() -> Result<()> {
+    let store = SqliteStore::open_in_memory()?;
+    let t = parse_store_time("2025-06-01T00:00:00Z").unwrap();
+    store.conn.lock().unwrap().execute_batch(
+        "INSERT INTO memories(id,key,content,created_at,episode_id,visibility) VALUES
+            ('a','a','Ana: cobalt','2025-05-01 09:00:00','trip','public'),
+            ('b','b','Ben: quartz','2025-05-01 09:01:00','trip','public');",
+    )?;
+    let index = store.conversation_index(Visibility::Public, t, None)?;
+    store.persist_index_landmarks(&index, t, 6, 12)?;
+    let hash = index.extract_landmark_constellations(6, 12)[0].2.clone();
+    let matches =
+        store.query_landmark_constellations(&vec![hash; 500], Visibility::Public, t, 10)?;
+    assert_eq!(matches, [("a".into(), 1), ("b".into(), 1)]);
+    Ok(())
+}
+
+fn vector_fixture() -> Result<Arc<SqliteStore>> {
+    let store = Arc::new(SqliteStore::open_in_memory()?);
+    store.conn().execute_batch(
+        "INSERT INTO memories(id,key,content,created_at,visibility) VALUES
+            ('1','a','same text','2025-05-01 09:00:00','public'),
+            ('2','b','same text','2025-05-01 09:01:00','public'),
+            ('3','c','other text','2025-05-01 09:02:00','public'),
+            ('4','d','secret','2025-05-01 09:03:00','private');",
+    )?;
+    Ok(store)
+}
+
+#[test]
+fn vector_cache_never_persists_an_invalid_partial_batch() -> Result<()> {
+    let now = parse_store_time("2025-06-01T00:00:00Z").unwrap();
+    for malformed in [vec![1.0], vec![0.0, f32::NAN], vec![f32::MAX, 1.0]] {
+        let store = vector_fixture()?;
+        let invalid = Arc::new(move |texts: &[&str]| -> Result<Vec<Vec<f32>>> {
+            let mut vectors = vec![vec![0.0, 1.0]; texts.len()];
+            vectors[0] = malformed.clone();
+            Ok(vectors)
+        });
+        assert!(store
+            .conversation_index_cached(Visibility::Public, now, "model", invalid)
+            .is_err());
+        let rows: usize =
+            store
+                .conn()
+                .query_row("SELECT count(*) FROM memory_vectors", [], |r| r.get(0))?;
+        assert_eq!(rows, 0);
+    }
+    Ok(())
+}
+
+#[test]
+fn vector_cache_never_publishes_a_result_after_a_concurrent_edit() -> Result<()> {
+    let store = vector_fixture()?;
+    let during = Arc::clone(&store);
+    let now = parse_store_time("2025-06-01T00:00:00Z").unwrap();
+    let embedder = Arc::new(move |texts: &[&str]| -> Result<Vec<Vec<f32>>> {
+        during
+            .conn()
+            .execute("UPDATE memories SET content='edited' WHERE key='a'", [])?;
+        Ok(vec![vec![0.0, 1.0]; texts.len()])
+    });
+    let result = store.conversation_index_cached(Visibility::Public, now, "slow", embedder);
+    let rows: usize = store
+        .conn()
+        .query_row("SELECT count(*) FROM memory_vectors", [], |r| r.get(0))?;
+    assert_eq!(rows, 0);
+    assert!(result.is_err());
+    Ok(())
+}
+
+#[test]
+fn vector_cache_embeds_distinct_visible_misses_once_and_repairs_bad_blobs() -> Result<()> {
+    let store = vector_fixture()?;
+    let now = parse_store_time("2025-06-01T00:00:00Z").unwrap();
+    let calls = Arc::new(Mutex::new(Vec::<usize>::new()));
+    let audit = Arc::clone(&calls);
+    let embedder: Arc<dyn Embedder> = Arc::new(move |texts: &[&str]| -> Result<Vec<Vec<f32>>> {
+        assert!(!texts.contains(&"secret"));
+        audit.lock().unwrap().push(texts.len());
+        Ok(texts
+            .iter()
+            .map(|x| {
+                if *x == "same text" {
+                    vec![1.0, 0.0]
+                } else {
+                    vec![0.0, 1.0]
+                }
+            })
+            .collect())
+    });
+    let read =
+        || store.conversation_index_cached(Visibility::Public, now, "model", Arc::clone(&embedder));
+    let first = read()?;
+    read()?;
+    assert_eq!(*calls.lock().unwrap(), [2]);
+    let rows: usize = store
+        .conn()
+        .query_row("SELECT count(*) FROM memory_vectors", [], |r| r.get(0))?;
+    assert_eq!(rows, 3);
+    store.conn().execute(
+        "UPDATE memory_vectors SET vector=x'ffff' WHERE memory_id='3'",
+        [],
+    )?;
+    let repaired = read()?;
+    read()?;
+    assert_eq!(*calls.lock().unwrap(), [2, 1]);
+    assert_eq!(
+        first.search("same text", 3, 6000)?,
+        repaired.search("same text", 3, 6000)?
+    );
     Ok(())
 }

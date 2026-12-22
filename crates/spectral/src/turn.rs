@@ -71,13 +71,16 @@ use spectral_recognition::RecognitionResult;
 use crate::{Brain, Error, Visibility};
 
 pub mod associations;
+pub mod conflicts;
+mod evidence_pack;
 pub mod passages;
 mod plan;
 pub mod recurring;
 mod replies;
 pub mod responses;
 pub mod title_reviews;
-pub use plan::{EvidenceTurn, TurnPlan};
+pub use conflicts::{detect_hit_conflicts, HitConflict, HitConflictKind};
+pub use plan::{EpisodeEvidence, EvidenceTurn, OutcomeAdjustment, TurnPlan};
 pub use replies::ReplyRanking;
 
 /// Non-overlapping wall times for one successful [TurnPlan::deliver_timed].
@@ -197,12 +200,62 @@ pub enum TurnPolicyVersion {
     ConversationsMeaningDatesV1,
     /// [Self::ConversationsMeaningV2] with the date cue. Unproven.
     ConversationsMeaningDatesV2,
+    /// Multi-channel Reciprocal Rank Fusion combining Lexical/Dialogue recall
+    /// with Spectrography v2 (asymmetric cognitive resonance), Temporal-Landmark
+    /// Constellation Fingerprinting v2, Resonance-Gated ACR, Ambient Context,
+    /// and Outcome Ledger vetoes. Use [TurnPlan::with_harmony].
+    HarmonyV1,
+    /// Opt-in [TurnPlan::with_situated_harmony]. Prior reported use for
+    /// the live observations can contribute candidates before packing.
+    SituatedHarmonyV1,
 }
 
 /// Messages a plain conversation turn may deliver.
 const KEPT_MESSAGES: usize = 40;
 /// Bytes a plain conversation turn may deliver.
 const KEPT_BYTES: usize = 6_000;
+
+/// Explicit delivery budget for conversation-policy turns (such as
+/// [`TurnPolicyVersion::ConversationsV2`]).
+///
+/// Conversation presets cap at 40 messages and 6,000 bytes (the budget
+/// confirmed on held-out conversations). Long notes or mixed note/chat
+/// brains can opt into an explicit budget via [`Brain::turn_with_budget`]
+/// or [`TurnPlan::with_budget`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TurnBudget {
+    /// Maximum number of items delivered.
+    pub max_items: usize,
+    /// Maximum combined UTF-8 bytes (counting one newline per item), or
+    /// `None` for no byte cap.
+    pub max_bytes: Option<usize>,
+}
+
+impl TurnBudget {
+    /// Construct a custom item and optional byte budget.
+    pub const fn new(max_items: usize, max_bytes: Option<usize>) -> Self {
+        Self {
+            max_items,
+            max_bytes,
+        }
+    }
+
+    /// Confirmed held-out conversation budget: 40 messages, 6,000 bytes.
+    pub const fn conversations() -> Self {
+        Self {
+            max_items: KEPT_MESSAGES,
+            max_bytes: Some(KEPT_BYTES),
+        }
+    }
+
+    /// Note/document budget: 40 items, uncapped bytes.
+    pub const fn notes() -> Self {
+        Self {
+            max_items: KEPT_MESSAGES,
+            max_bytes: None,
+        }
+    }
+}
 
 impl TurnPolicyVersion {
     /// Searches with the index the brain keeps. Only a plain turn, or a plan
@@ -252,6 +305,8 @@ impl TurnPolicyVersion {
             TurnPolicyVersion::ConversationsDatesV2 => "conversations-dates-v2",
             TurnPolicyVersion::ConversationsMeaningDatesV1 => "conversations-meaning-dates-v1",
             TurnPolicyVersion::ConversationsMeaningDatesV2 => "conversations-meaning-dates-v2",
+            TurnPolicyVersion::HarmonyV1 => "harmony-v1",
+            TurnPolicyVersion::SituatedHarmonyV1 => "situated-harmony-v1",
         }
     }
 
@@ -277,7 +332,9 @@ impl TurnPolicyVersion {
             | TurnPolicyVersion::ConversationsDatesV1
             | TurnPolicyVersion::ConversationsDatesV2
             | TurnPolicyVersion::ConversationsMeaningDatesV1
-            | TurnPolicyVersion::ConversationsMeaningDatesV2 => CascadePipelineConfig {
+            | TurnPolicyVersion::ConversationsMeaningDatesV2
+            | TurnPolicyVersion::HarmonyV1
+            | TurnPolicyVersion::SituatedHarmonyV1 => CascadePipelineConfig {
                 // The whole point: no reinforcement, no event log, at read time.
                 write_back: false,
                 ..Default::default()
@@ -316,7 +373,9 @@ impl TurnPolicyVersion {
                 | TurnPolicyVersion::ConversationsDatesV1
                 | TurnPolicyVersion::ConversationsDatesV2
                 | TurnPolicyVersion::ConversationsMeaningDatesV1
-                | TurnPolicyVersion::ConversationsMeaningDatesV2,
+                | TurnPolicyVersion::ConversationsMeaningDatesV2
+                | TurnPolicyVersion::HarmonyV1
+                | TurnPolicyVersion::SituatedHarmonyV1,
                 _,
             )
             | (_, None) => RetrievalRoute::Cascade,
@@ -500,7 +559,18 @@ impl Brain {
     /// With [TurnPolicyVersion::ConversationsV2] it searches conversations
     /// with an index the brain keeps. That policy is opt-in.
     pub fn turn(&self, request: &TurnRequest<'_>) -> Result<TurnResult, Error> {
-        self.deliver(request, None)
+        self.deliver(request, None, None, false, false)
+    }
+
+    /// Like [`Self::turn`], applying an explicit [`TurnBudget`] on
+    /// conversation-policy turns (e.g. [`TurnBudget::notes()`] for long notes
+    /// without a 6,000-byte cap).
+    pub fn turn_with_budget(
+        &self,
+        request: &TurnRequest<'_>,
+        budget: TurnBudget,
+    ) -> Result<TurnResult, Error> {
+        self.deliver(request, None, Some(budget), false, false)
     }
 
     /// Like [Self::turn], but explicitly associate this delivery with an
@@ -513,7 +583,7 @@ impl Brain {
             request.context.session_id.as_deref(),
         )
         .map_err(|e| Error::Schema(e.to_string()))?;
-        self.deliver(request, Some(key))
+        self.deliver(request, Some(key), None, false, false)
     }
 
     /// Inspect previously reported outcomes for exactly these observations
@@ -528,6 +598,22 @@ impl Brain {
             .situation_outcomes(observations, visibility, context)
     }
 
+    /// Inspect previously reported outcomes for prior sessions matching the
+    /// same normalized structural template (differing only in operational
+    /// variables like row numbers, host indices, timestamps or IDs).
+    /// Set `exclude_exact = true` to inspect only patterned matches that were
+    /// not already returned by [`Self::situation_outcomes`].
+    pub fn situation_outcomes_by_template(
+        &self,
+        observations: &[&str],
+        visibility: Visibility,
+        context: &RecognitionContext,
+        exclude_exact: bool,
+    ) -> Result<Vec<crate::SituationOutcome>, Error> {
+        self.inner
+            .situation_outcomes_by_template(observations, visibility, context, exclude_exact)
+    }
+
     /// Remove associations with this exact ordered window across all scopes.
     /// Returns the number of unlinked delivery members. Stored memories and
     /// explicit feedback are unchanged. For the trusted local owner only.
@@ -535,28 +621,55 @@ impl Brain {
         self.inner.unlink_situation(observations)
     }
 
+    /// Remove template-matched associations for this pattern across all scopes.
+    pub fn unlink_situation_template(&self, observations: &[&str]) -> Result<usize, Error> {
+        self.inner.unlink_situation_template(observations)
+    }
+
+    /// Inspect scoped, version-matched committed ledger outcomes for a set of
+    /// memory keys at this clock, excluding the active session. Unreported
+    /// exposures contribute nothing. Read-only.
+    pub fn ledger_outcomes_for_keys(
+        &self,
+        keys: &[&str],
+        visibility: Visibility,
+        context: &RecognitionContext,
+    ) -> Result<std::collections::HashMap<String, crate::LedgerOutcomeSummary>, Error> {
+        self.inner
+            .ledger_outcomes_for_keys(keys, visibility, context)
+    }
+
     fn deliver(
         &self,
         request: &TurnRequest<'_>,
         situation: Option<spectral_ingest::sqlite_store::encounter::SituationKey>,
+        budget: Option<TurnBudget>,
+        event_dates: bool,
+        isolate_notes: bool,
     ) -> Result<TurnResult, Error> {
-        // As with an index from the caller, a change while the messages are
-        // read fails the turn.
-        let revision = if request.policy.uses_kept_conversations() {
-            Some(self.inner.turn_revision()?)
-        } else {
-            None
-        };
-        let hits = self.turn_candidates(request)?;
-        self.finish_turn(request, situation, hits, revision, None)
+        // Even a plain turn can lose a candidate to an edit or a session
+        // exclusion between selecting hits and recording the receipt.
+        let revision = self.inner.evidence_revision()?;
+        let hits = self.turn_candidates(request, budget, event_dates, isolate_notes)?;
+        self.finish_turn(request, situation, hits, revision, None, None)
     }
 
-    fn turn_candidates(&self, request: &TurnRequest<'_>) -> Result<Vec<MemoryHit>, Error> {
+    fn turn_candidates(
+        &self,
+        request: &TurnRequest<'_>,
+        budget: Option<TurnBudget>,
+        event_dates: bool,
+        isolate_notes: bool,
+    ) -> Result<Vec<MemoryHit>, Error> {
         if request.policy.uses_kept_conversations() {
             let Some(query) = request.query else {
                 return Ok(Vec::new());
             };
             let policy = request.policy;
+            let (max_messages, max_bytes) = match budget {
+                Some(b) => (b.max_items, b.max_bytes.unwrap_or(usize::MAX)),
+                None => (KEPT_MESSAGES, KEPT_BYTES),
+            };
             let found = self.inner.kept_conversation_hits(
                 query,
                 request.visibility,
@@ -572,9 +685,11 @@ impl Brain {
                         TurnPolicyVersion::ConversationsDatesV1
                             | TurnPolicyVersion::ConversationsDatesV2
                     ),
+                    event_dates,
+                    isolate_notes,
                 },
-                KEPT_MESSAGES,
-                KEPT_BYTES,
+                max_messages,
+                max_bytes,
             )?;
             return Ok(found.hits);
         }
@@ -629,6 +744,16 @@ impl Brain {
                 "use prepare_turn().with_reviews() for reviewed delivery".into(),
             ));
         }
+        if request.policy == TurnPolicyVersion::SituatedHarmonyV1 {
+            return Err(Error::Schema(
+                "use prepare_turn().with_situated_harmony() for situation recall".into(),
+            ));
+        }
+        if request.policy == TurnPolicyVersion::HarmonyV1 {
+            return Err(Error::Schema(
+                "use prepare_turn().with_harmony() for unified Spectral Harmony delivery".into(),
+            ));
+        }
         let config = request.policy.retrieval_config(request.query);
         let route = request.policy.route(request.query);
 
@@ -659,8 +784,25 @@ impl Brain {
                         now: Some(request.context.now),
                         ..Default::default()
                     };
+                    self.inner.topk_candidates_in_context(
+                        query,
+                        &topk,
+                        request.visibility,
+                        &request.context,
+                    )?
+                }
+                RetrievalRoute::Harmony => {
                     self.inner
-                        .topk_candidates(query, &topk, request.visibility)?
+                        .harmony_hits(
+                            None,
+                            query,
+                            request.visibility,
+                            &request.context,
+                            &spectral_graph::brain::HarmonyConfig::full(),
+                            config.k.max(TOPK_MIN_K),
+                            200_000,
+                        )?
+                        .hits
                 }
             },
             None => Vec::new(),
@@ -675,7 +817,8 @@ impl Brain {
         request: &TurnRequest<'_>,
         situation: Option<spectral_ingest::sqlite_store::encounter::SituationKey>,
         hits: Vec<MemoryHit>,
-        revision: Option<(u64, i64)>,
+        revision: spectral_ingest::sqlite_store::encounter::EvidenceRevision,
+        workflow: Option<&crate::WorkflowEvidence>,
         mut clock: Option<&mut TurnClock>,
     ) -> Result<TurnResult, Error> {
         if let Some(c) = clock.as_deref_mut() {
@@ -698,10 +841,9 @@ impl Brain {
         if let Some(c) = clock.as_deref_mut() {
             c.times.recognition = c.lap();
         }
-        if let Some(start) = revision {
-            if self.inner.turn_revision()? != start {
-                return Err(Error::Schema("primary memory changed while gathering turn evidence, retry with fresh context".into()));
-            }
+        if let Some(evidence) = workflow {
+            self.inner
+                .verify_workflow(evidence, request.visibility, &request.context)?;
         }
 
         let delivered: Vec<DeliveredHit> = hits
@@ -778,7 +920,8 @@ impl Brain {
         if let Some(c) = clock.as_deref_mut() {
             c.times.receipt = c.lap();
         }
-        self.inner.record_linked_delivery(&delivery, situation)?;
+        self.inner
+            .record_checked_delivery(&delivery, situation, revision)?;
         if let Some(c) = clock {
             c.times.ledger = c.lap();
         }

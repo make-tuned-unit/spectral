@@ -51,6 +51,41 @@ fn evidence(brain: &Brain, steps: &[&str]) -> Vec<SituationOutcome> {
 }
 
 #[test]
+fn all_feedback_paths_exclude_the_same_opaque_session_and_deduplicate_large_pools(
+) -> anyhow::Result<()> {
+    let dir = TempDir::new()?;
+    let brain = brain_at(&dir)?;
+    let steps = ["open ledger", "processing row 218"];
+    let other = ["open ledger", "processing row 507"];
+    report(&brain, " current ", &steps, Public, Wrong)?;
+    report(&brain, "current", &steps, Public, Used)?;
+    report(&brain, "outside", &other, Public, Ignored)?;
+    let ctx = session(" current ");
+    let mut keys: Vec<String> = (0..375).map(|n| format!("missing {n}")).collect();
+    keys[0] = "manual".into();
+    keys[230] = "manual".into();
+    keys.push(String::new());
+    let refs: Vec<_> = keys.iter().map(String::as_str).collect();
+    let totals = brain.ledger_outcomes_for_keys(&refs, Public, &ctx)?;
+    assert_eq!(totals.len(), 1);
+    let counts = totals["manual"];
+    assert_eq!(counts.wrong_sessions, 0);
+    assert_eq!(counts.used_sessions, 1);
+    assert_eq!(counts.ignored_sessions, 1);
+    let request = TurnRequest::query("cobalt", Public)
+        .with_observations(&steps)
+        .with_context(ctx.clone());
+    let combined = brain.prepare_turn(&request).with_history().deliver()?;
+    let exact = brain.situation_outcomes(&steps, Public, &ctx)?;
+    let related = brain.situation_outcomes_by_template(&steps, Public, &ctx, true)?;
+    assert_eq!(combined.prior_outcomes, exact);
+    assert_eq!(combined.similar_outcomes, related);
+    assert_eq!(exact[0].verdict(), SingleUse);
+    assert_eq!(related[0].verdict(), IgnoredOnly);
+    Ok(())
+}
+
+#[test]
 fn same_warning_different_experience_survives_restart() -> anyhow::Result<()> {
     let dir = TempDir::new()?;
     {
@@ -280,6 +315,8 @@ fn backdated_restore_does_not_reattach_credit() -> anyhow::Result<()> {
     let dir = TempDir::new()?;
     let brain = brain_at(&dir)?;
     report(&brain, "old", A, Public, Used)?;
+    let pending = brain.turn(&TurnRequest::query("cobalt export runbook", Public))?;
+    assert!(pending.receipt.delivered_key("manual"));
     assert_eq!(evidence(&brain, A).len(), 1);
     for text in ["A different cobalt recovery checklist", TEXT] {
         brain.remember_with(
@@ -294,6 +331,24 @@ fn backdated_restore_does_not_reattach_credit() -> anyhow::Result<()> {
     }
     assert!(evidence(&brain, A).is_empty());
     assert_eq!(brain.memory_outcome_evidence(100)?[0].used, 1);
+    let current = session("new");
+    assert!(brain
+        .ledger_outcomes_for_keys(&["manual"], Public, &current)?
+        .is_empty());
+    assert!(brain
+        .record_turn_outcome(&pending.receipt, &[("manual", Used)])
+        .is_err());
+    let next = report(&brain, "fresh", A, Public, Used)?;
+    assert_eq!(evidence(&brain, A)[0].witnesses.used, [next]);
+    assert!(brain
+        .ledger_outcomes_for_keys(&["manual"], Public, &current)?
+        .is_empty());
+    assert_eq!(
+        brain.ledger_outcomes_for_keys(&["manual"], Public, &session("new"))?["manual"]
+            .used_sessions,
+        1
+    );
+    assert_eq!(brain.memory_outcome_evidence(100)?[0].used, 2);
     Ok(())
 }
 
@@ -368,5 +423,84 @@ fn voided_and_unreported_links_are_discarded_and_ordinary_delivery_stays_unlinke
     let second = brain.turn_in_situation(&req)?;
     brain.record_turn_outcome(&second.receipt, &[])?;
     assert_eq!(linked()?, 0);
+    Ok(())
+}
+
+#[test]
+fn literal_markers_never_supply_a_host_or_an_outcome() -> anyhow::Result<()> {
+    let dir = TempDir::new()?;
+    let brain = brain_at(&dir)?;
+    let value = ["open ledger", "timeout on prod-17"];
+    let literal = ["open ledger", "timeout on prod-<NUM>"];
+    let changed = ["open ledger", "timeout on prod-23"];
+    let before = session("query");
+    report(&brain, "live", &value, Public, Used)?;
+    report(&brain, "guide", &literal, Public, Wrong)?;
+    assert!(brain
+        .situation_outcomes_by_template(&changed, Public, &before, false)?
+        .is_empty());
+    let read = |steps: &[&str], exclude| {
+        brain.situation_outcomes_by_template(steps, Public, &session("query"), exclude)
+    };
+    assert!(read(&value, true)?.is_empty());
+    assert!(read(&literal, true)?.is_empty());
+    assert_eq!(read(&changed, true)?[0].verdict(), SingleUse);
+    assert_eq!(read(&literal, false)?[0].verdict(), Rejected);
+    assert_eq!(brain.unlink_situation_template(&literal)?, 1);
+    assert!(read(&literal, false)?.is_empty());
+    assert_eq!(read(&changed, true)?[0].verdict(), SingleUse);
+    assert_eq!(evidence(&brain, &literal)[0].verdict(), Rejected);
+    Ok(())
+}
+
+#[test]
+fn ambiguous_legacy_markers_require_independent_exact_evidence() -> anyhow::Result<()> {
+    let dir = TempDir::new()?;
+    let value = ["open ledger", "timeout on prod-17"];
+    let literal = ["open ledger", "timeout on prod-<num>"];
+    let changed = ["open ledger", "timeout on prod-23"];
+    let mut old = blake3::Hasher::new_derive_key("spectral.situation.template-observations.v1");
+    for step in literal {
+        old.update(&(step.len() as u64).to_le_bytes());
+        old.update(step.as_bytes());
+    }
+    {
+        let brain = brain_at(&dir)?;
+        report(&brain, "live", &value, Public, Used)?;
+        report(&brain, "guide", &literal, Public, Wrong)?;
+    }
+    {
+        let db = Connection::open(dir.path().join("memory.db"))?;
+        assert_eq!(
+            db.execute(
+                "UPDATE turn_members SET template_hash=?1 WHERE template_hash IS NOT NULL",
+                [old.finalize().as_bytes().as_slice()],
+            )?,
+            2
+        );
+    }
+    let brain = Brain::open(dir.path())?;
+    let before = session("query");
+    let read = |steps: &[&str], exclude| {
+        brain.situation_outcomes_by_template(steps, Public, &session("query"), exclude)
+    };
+    assert!(read(&changed, false)?.is_empty());
+    assert!(read(&value, true)?.is_empty());
+    assert!(read(&literal, true)?.is_empty());
+    assert_eq!(read(&value, false)?[0].verdict(), SingleUse);
+    assert_eq!(read(&literal, false)?[0].verdict(), Rejected);
+    report(&brain, "fresh", &changed, Public, Used)?;
+    report(&brain, "fresh guide", &literal, Public, Wrong)?;
+    let earlier = brain.situation_outcomes_by_template(&value, Public, &before, false)?;
+    assert_eq!(earlier[0].verdict(), SingleUse);
+    assert_eq!(read(&value, false)?[0].verdict(), RepeatedUse);
+    assert_eq!(read(&value, true)?[0].verdict(), SingleUse);
+    assert_eq!(read(&literal, false)?[0].wrong_sessions, 2);
+    // An explicit legacy unlink removes that old, ambiguous group.
+    assert_eq!(brain.unlink_situation_template(&literal)?, 3);
+    assert!(read(&literal, false)?.is_empty());
+    assert_eq!(read(&value, false)?[0].verdict(), SingleUse);
+    assert_eq!(evidence(&brain, &value)[0].verdict(), SingleUse);
+    assert_eq!(evidence(&brain, &literal)[0].wrong_sessions, 2);
     Ok(())
 }

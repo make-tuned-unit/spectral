@@ -1,8 +1,7 @@
 //! Gap detection: find wings missing summaries, facts, or people.
 
 use regex::Regex;
-use rusqlite::{params, Connection};
-use std::collections::HashSet;
+use rusqlite::Connection;
 use std::sync::OnceLock;
 
 /// Report of detected gaps across all wings.
@@ -63,90 +62,63 @@ const STOPWORDS: &[&str] = &[
     "December",
 ];
 
-fn extract_names(text: &str) -> HashSet<String> {
-    let re = name_regex();
-    let stopwords: HashSet<&str> = STOPWORDS.iter().copied().collect();
-    re.find_iter(text)
-        .map(|m| m.as_str().to_string())
-        .filter(|s| s.len() > 2 && !stopwords.contains(s.as_str()))
-        .collect()
+fn mentions_person(text: &str) -> bool {
+    name_regex().find_iter(text).any(|m| {
+        let name = m.as_str();
+        name.len() > 2 && !STOPWORDS.contains(&name)
+    })
 }
 
-/// Detect gaps in wings with at least `min_memories` memories.
+// Preserve the original SQLite LIKE patterns, including the one-character
+// wildcard in "%_summary", "%_project" and "index_%".
+fn summary(key: &str) -> bool {
+    let key = key.to_ascii_lowercase();
+    (key.len() > 7 && (key.ends_with("project") || key.ends_with("summary")))
+        || (key.len() > 5 && key.starts_with("index"))
+}
+
+/// Detect gaps in wings with more than `min_memories` memories.
 /// If `known_projects` is provided, checks for unmapped projects.
 pub fn find_gaps(
     conn: &Connection,
     min_memories: usize,
     known_projects: Option<&[String]>,
 ) -> anyhow::Result<GapReport> {
+    let rows = crate::review::read(conn, false)?;
+    Ok(detect(
+        &crate::review::wings(&rows),
+        min_memories,
+        known_projects,
+    ))
+}
+
+pub(super) fn detect(
+    groups: &crate::review::Wings<'_>,
+    min_memories: usize,
+    known_projects: Option<&[String]>,
+) -> GapReport {
     let mut report = GapReport::default();
-
-    // Wings with enough memories
-    let mut wing_stmt = conn.prepare(
-        "SELECT wing, COUNT(*) as cnt FROM memories \
-         WHERE wing IS NOT NULL \
-         GROUP BY wing HAVING cnt > ?1",
-    )?;
-    let wing_counts: Vec<(String, usize)> = wing_stmt
-        .query_map(params![min_memories as i64], |row| {
-            Ok((row.get(0)?, row.get::<_, i64>(1)? as usize))
-        })?
-        .filter_map(|r| r.ok())
-        .collect();
-
-    for (wing, cnt) in &wing_counts {
-        // Check for summary keys
-        let summary_count: i64 = conn.query_row(
-            "SELECT COUNT(*) FROM memories \
-             WHERE wing = ?1 AND (key LIKE '%_project' OR key LIKE '%_summary' OR key LIKE 'index_%')",
-            params![wing],
-            |row| row.get(0),
-        )?;
-        if summary_count == 0 {
-            report.missing_summaries.push((wing.clone(), *cnt));
+    for (&wing, rows) in groups {
+        if rows.len() <= min_memories {
+            continue;
         }
-
-        // Check for fact-hall memories
-        let fact_count: i64 = conn.query_row(
-            "SELECT COUNT(*) FROM memories WHERE wing = ?1 AND hall = 'fact'",
-            params![wing],
-            |row| row.get(0),
-        )?;
-        if fact_count == 0 {
-            report.no_facts.push((wing.clone(), *cnt));
+        if !rows.iter().any(|r| summary(&r.key)) {
+            report.missing_summaries.push((wing.into(), rows.len()));
         }
-
-        // Check for people mentioned
-        let mut content_stmt = conn.prepare("SELECT content FROM memories WHERE wing = ?1")?;
-        let mut all_names = HashSet::new();
-        let mut rows = content_stmt.query(params![wing])?;
-        while let Some(row) = rows.next()? {
-            let content: String = row.get(0)?;
-            all_names.extend(extract_names(&content));
+        if !rows.iter().any(|r| r.hall.as_deref() == Some("fact")) {
+            report.no_facts.push((wing.into(), rows.len()));
         }
-        if all_names.is_empty() {
-            report.no_people.push((wing.clone(), *cnt));
+        if !rows.iter().any(|r| mentions_person(&r.content)) {
+            report.no_people.push((wing.into(), rows.len()));
         }
     }
-
-    // Check unmapped projects
-    if let Some(projects) = known_projects {
-        let mut known_wings: HashSet<String> = HashSet::new();
-        let mut stmt = conn.prepare("SELECT DISTINCT wing FROM memories WHERE wing IS NOT NULL")?;
-        let mut rows = stmt.query([])?;
-        while let Some(row) = rows.next()? {
-            let wing: String = row.get(0)?;
-            known_wings.insert(wing);
-        }
-
-        for proj in projects {
-            let normalized = proj.to_lowercase();
-            let alt = normalized.replace('-', "_");
-            if !known_wings.contains(&normalized) && !known_wings.contains(&alt) {
-                report.unmapped_projects.push(normalized);
-            }
+    for project in known_projects.unwrap_or_default() {
+        let name = project.to_lowercase();
+        if !groups.contains_key(name.as_str())
+            && !groups.contains_key(name.replace('-', "_").as_str())
+        {
+            report.unmapped_projects.push(name);
         }
     }
-
-    Ok(report)
+    report
 }

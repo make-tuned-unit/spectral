@@ -281,7 +281,6 @@ impl SqliteStore {
         snapshot.finish()?;
         drop(conn);
 
-        let mut changes = DocumentChanges::default();
         let visible: std::collections::HashSet<&str> =
             valid.iter().map(|&i| rows[i].0.as_str()).collect();
         let gone: Vec<String> = index
@@ -289,23 +288,16 @@ impl SqliteStore {
             .filter(|key| !visible.contains(key))
             .map(str::to_owned)
             .collect();
-        index.begin();
-        for key in gone {
-            changes.removed += usize::from(index.remove(&key));
-        }
         let mut fresh = Vec::new();
         for &i in &valid {
             let (key, hash, _) = &rows[i];
             let Some(text) = &texts[i] else {
-                changes.kept += 1;
                 continue;
             };
             let (key, title, body) = super::super::document_row(key, text);
             if index.holds(key, title, body) {
                 index.set_stored(key, *hash);
-                changes.kept += 1;
             } else {
-                changes.removed += usize::from(index.remove(key));
                 fresh.push(NewDocument {
                     key,
                     title,
@@ -314,8 +306,7 @@ impl SqliteStore {
                 });
             }
         }
-        changes.added = index.insert(fresh)?;
-        index.finish();
+        let changes = index.apply_changes(&gone, fresh)?;
         index.stamp = self.document_stamp(visibility, revision, valid.len(), &rows)?;
         index.times = rows
             .into_iter()

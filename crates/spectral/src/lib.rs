@@ -86,7 +86,7 @@
 //! | `spectral-tact` | Retrieval; the production recall path is deterministic FTS5 + BM25 with re-ranking — the fingerprint/wing tiers are measured as adding nothing over FTS |
 //! | `spectral-cascade` | Recognition context and result types for the retrieval pipeline |
 //! | `spectral-recognition` | Embedding-free recognition ("have I seen this before?") with auditable verdicts; no accuracy claim over classical baselines |
-//! | `spectral-spectrogram` | Retired as a recall path (0/500 retrieval contexts changed); behind the off-by-default `spectrogram-legacy` feature, retained for the recognition experiments' history |
+//! | `spectral-spectrogram` | Cognitive profiles and query alignment for Harmony. The default `spectrogram-legacy` feature also exposes the older graph experiments. |
 //! | `spectral-archivist` | Opt-in maintenance: dedup, gap detection, reclassification, decay, consolidation candidates |
 //! | `spectral-bench-accuracy`, `spectral-bench-real` | Benchmark harnesses; not part of the library API |
 //!
@@ -111,22 +111,34 @@ pub use calendar::{CalendarMode, CitedContext, DatedSource};
 pub use policy::{QuestionShape, RetrievalPolicyVersion, RetrievalRoute};
 pub use render::{RenderOptions, SessionOrder};
 pub use retrieve::{retrieve, RetrievePlan, Retrieved};
+pub use spectral_archivist::{ArchivistConfig, ArchivistReport};
 pub use spectral_ingest::document::{
-    ConversationChanges, ConversationIndex, ConversationMatch, ConversationRank, DocumentChanges,
-    DocumentHit, DocumentIndex, DocumentRanking, Embedder, ReviewJudgment, ReviewWitness,
-    ReviewedDocuments, ReviewedHit, SourceReview,
+    AcrBridgeHit, AcrBridgeKind, ClarificationWitness, ConceptBridgeHit, ConstellationHit,
+    ConversationChanges, ConversationIndex, ConversationMatch, ConversationQuery, ConversationRank,
+    DocumentChanges, DocumentHit, DocumentIndex, DocumentRanking, Embedder, EvidenceSelection,
+    ExchangeBm25, ExchangeBm25Cue, ExchangeCue, ExchangeDetail, ExchangeHit, ExchangeSimilarity,
+    FollowUpWitness, OperationCue, ReviewJudgment, ReviewWitness, ReviewedDocuments, ReviewedHit,
+    SourceReview,
 };
 pub use spectral_ingest::sqlite_store::encounter::{
-    Continuation, ContinuationWitness, Continuations, ConversationHits, EpisodeComparison,
-    EpisodeIndex, FollowUp, FollowUpBasis, ReviewReference, SituationOutcome, SituationVerdict,
-    SituationWitnesses, SourceRank,
+    normalize_template, parameter_diffs, Continuation, ContinuationWitness, Continuations,
+    ConversationHits, EpisodeComparison, EpisodeIndex, EpisodeReplay, FollowUp, FollowUpBasis,
+    LedgerOutcomeSummary, NormalizedObservation, ParameterRule, PatternContinuation,
+    PatternContinuations, PatternEnding, PatternEpisodeComparison, PatternFollowUp, PatternPath,
+    PatternReplay, PatternWitness, ReplayCheck, ReplayChoice, ReplayEnding, ReplayEpisode,
+    ReplayLocation, ReplayOutcome, ReplayPath, ReviewReference, RoutineEpisodeStep,
+    SituationOutcome, SituationVerdict, SituationWitnesses, SourceRank, StepVariation,
+    WorkflowBasis, WorkflowBranch, WorkflowComparison, WorkflowConfig, WorkflowCue, WorkflowCursor,
+    WorkflowEvent, WorkflowEvidence, WorkflowField, WorkflowIndex, WorkflowInfluence,
+    WorkflowRanking, WorkflowWitness,
 };
 pub use supersession::{SupersessionConfig, SupersessionReport};
 pub use temporal::{resolve_relative_dates, Certainty, ResolvedDate};
 
 pub use turn::{
-    DeliveredHit, EvidenceTurn, MemoryOutcome, OutcomeReceipt, TurnPlan, TurnPolicyVersion,
-    TurnReceipt, TurnRequest, TurnResult, TurnTimings,
+    detect_hit_conflicts, DeliveredHit, EpisodeEvidence, EvidenceTurn, HitConflict,
+    HitConflictKind, MemoryOutcome, OutcomeAdjustment, OutcomeReceipt, TurnBudget, TurnPlan,
+    TurnPolicyVersion, TurnReceipt, TurnRequest, TurnResult, TurnTimings,
 };
 
 // `TurnRequest` carries a `RecognitionContext`, so it must be reachable from
@@ -145,19 +157,24 @@ pub use spectral_graph::activity::{
     RedactionPolicy, RollupStats,
 };
 pub use spectral_graph::brain::{
-    AaakOpts, AaakResult, AssertResult, Connection, ConnectionSupport, DerivationHealthReport,
-    DerivationRepairReport, DialogueTurn, Encounter, EncounterHistory, EncounterMemory,
-    EntityPolicy, ExpansionOutcome, HybridRecallResult, IngestResult, IngestTextOpts,
-    IngestTextResult, MatchBasis, QueryExpansion, RecallResult, RecallTopKConfig, ReinforceOpts,
-    ReinforceResult, RejectedTriple, RejectionReason, RememberOpts, RememberResult,
-    SequenceCompletion, SequenceMatch, Situation, UsedTogether, VerificationStatus,
-    WingReclassifyReport,
+    AaakOpts, AaakResult, AssertResult, Connection, ConnectionSupport, ConsolidatedFact,
+    DerivationHealthReport, DerivationRepairReport, DialogueTurn, Encounter, EncounterHistory,
+    EncounterMemory, EntityPolicy, EpisodeConsolidation, ExpansionOutcome, FusionTraceEntry,
+    HarmonyConfig, HarmonyHits, HarmonyLayer, HarmonyMatch, HarmonyStageTrace, HarmonyTelemetry,
+    HybridRecallResult, IngestResult, IngestTextOpts, IngestTextResult, MatchBasis, QueryExpansion,
+    RecallResult, RecallTopKConfig, ReinforceOpts, ReinforceResult, RejectedTriple,
+    RejectionReason, RememberOpts, RememberResult, ReplyWitness, RoutineEvent, RoutineEvidence,
+    RoutinePosition, RoutineTracker, SequenceCompletion, SequenceMatch, Situation, SituationBasis,
+    SituationSupport, StructuralAnalogy, UsedTogether, VerificationStatus, WingReclassifyReport,
+};
+pub use spectral_spectrogram::{
+    ActionType, CognitiveProfile, QuerySpectralTarget, SpectralAlignment,
 };
 // Spectrogram-as-recall is retired: 0/500 contexts changed in the Tier-0
 // retrieval oracle (docs/internal/ORACLE_TIER0.md). The facade re-exports of
 // `CrossWingRecallResult` and `ResonantMemoryHit` were deleted outright —
 // Permagent, the only consumer, never used them. The deprecated types remain
-// in `spectral_graph::brain` behind the off-by-default `spectrogram-legacy`
+// in `spectral_graph::brain` behind the compatibility `spectrogram-legacy`
 // feature for historical experiments.
 pub use spectral_graph::Error;
 pub use spectral_ingest::{DefaultSignalScorer, KeywordBooster, SignalScorer, SignalScorerConfig};
@@ -219,9 +236,6 @@ pub use spectral_core as core;
 pub use spectral_graph as graph;
 pub use spectral_ingest as ingest;
 pub use spectral_recognition as recognition;
-// Retired as a recall path (0/500 contexts changed, ORACLE_TIER0); only
-// re-exported behind the off-by-default `spectrogram-legacy` feature.
-#[cfg(feature = "spectrogram-legacy")]
 pub use spectral_spectrogram as spectrogram;
 pub use spectral_tact as tact;
 
@@ -335,8 +349,8 @@ impl Brain {
     }
 
     /// [`assert_typed`](Self::assert_typed) for a relation extracted from a
-    /// stored memory: provenance records `blake3(memory.content)` so the
-    /// source is recoverable via [`triples_from_memory`](Self::triples_from_memory).
+    /// stored memory. The audience cannot exceed that of the source.
+    /// Editing, forgetting or expiring it removes this support on fresh reads.
     pub fn assert_typed_from(
         &self,
         memory_id: &str,
@@ -366,7 +380,8 @@ impl Brain {
 
     /// Remember free-text content: classify, score, fingerprint, store.
     ///
-    /// The `visibility` parameter controls who can see this memory during recall.
+    /// A new key takes the requested visibility. Existing keys retain their
+    /// visibility. A write that requires a smaller audience fails atomically.
     pub fn remember(
         &self,
         key: &str,
@@ -377,6 +392,8 @@ impl Brain {
     }
 
     /// Remember free-text content with full metadata control.
+    /// The scope check in [Self::remember] applies even if the bytes are
+    /// identical, since a retry can add session metadata.
     pub fn remember_with(
         &self,
         key: &str,
@@ -445,6 +462,118 @@ impl Brain {
     ) -> Result<ConversationIndex, Error> {
         self.inner
             .conversation_index(visibility, context, Some(embedder))
+    }
+
+    /// Like [`Self::conversation_index_with`], persisting per-memory vectors in
+    /// the local `memory_vectors` table keyed by `(memory_id, model_id, content_hash)`.
+    /// Reopening the brain reuses cached vectors without re-calling `embedder`
+    /// for unchanged visible messages. Editing a message invalidates its cached
+    /// vector; [`Self::forget`] removes it across all models.
+    pub fn conversation_index_cached(
+        &self,
+        visibility: Visibility,
+        context: &RecognitionContext,
+        model_id: &str,
+        embedder: std::sync::Arc<dyn Embedder>,
+    ) -> Result<ConversationIndex, Error> {
+        self.inner
+            .conversation_index_cached(visibility, context, model_id, embedder)
+    }
+
+    /// Run unified Spectral Harmony search fusing Lexical/Dialogue recall with
+    /// Spectrography v2 (asymmetric cognitive resonance), Temporal-Landmark
+    /// Constellation Fingerprinting v2, Resonance-Gated ACR, Ambient Context,
+    /// and Outcome Ledger vetoes via Reciprocal Rank Fusion. Read-only.
+    pub fn harmony_search(
+        &self,
+        index: Option<&ConversationIndex>,
+        query: &str,
+        visibility: Visibility,
+        context: &RecognitionContext,
+        config: &HarmonyConfig,
+        max_messages: usize,
+        max_bytes: usize,
+    ) -> Result<HarmonyHits, Error> {
+        self.inner.harmony_hits(
+            index,
+            query,
+            visibility,
+            context,
+            config,
+            max_messages,
+            max_bytes,
+        )
+    }
+
+    /// Like [`Self::harmony_search`], additionally returning a development-only
+    /// stage trace keyed by opaque memory IDs (direct, exchange, fusion, packing).
+    #[allow(clippy::too_many_arguments)]
+    pub fn harmony_search_traced(
+        &self,
+        index: Option<&ConversationIndex>,
+        query: &str,
+        visibility: Visibility,
+        context: &RecognitionContext,
+        config: &HarmonyConfig,
+        max_messages: usize,
+        max_bytes: usize,
+    ) -> Result<(HarmonyHits, HarmonyStageTrace), Error> {
+        self.inner.harmony_hits_traced(
+            index,
+            query,
+            visibility,
+            context,
+            config,
+            max_messages,
+            max_bytes,
+        )
+    }
+
+    /// Find structurally analogous prior experiences for a live *observation*
+    /// (not a query) using symmetric 7D cognitive spectrography, strictly
+    /// scoped by visibility and clock. Read-only.
+    pub fn structural_analogies(
+        &self,
+        observation: &str,
+        visibility: Visibility,
+        context: &RecognitionContext,
+        limit: usize,
+    ) -> Result<Vec<StructuralAnalogy>, Error> {
+        self.inner
+            .structural_analogies(observation, visibility, context, limit)
+    }
+
+    /// Persist Shazam-style temporal landmark constellation pairs from visible
+    /// conversations into SQLite (`constellation_fingerprints`, inheriting
+    /// `ON DELETE CASCADE` so `Brain::forget` purges them automatically).
+    pub fn persist_landmark_constellations(
+        &self,
+        visibility: Visibility,
+        context: &RecognitionContext,
+        max_turn_gap: usize,
+        max_pairs_per_conv: usize,
+    ) -> Result<usize, Error> {
+        self.inner.persist_landmark_constellations(
+            visibility,
+            context,
+            max_turn_gap,
+            max_pairs_per_conv,
+        )
+    }
+
+    /// Deterministically distill high-salience cognitive milestones (decisions,
+    /// discoveries, state transitions, causal rationales, and dated plans) from
+    /// a visible episode, binding each fact to its source key and blake3 content
+    /// hash (zero LLM, read-only, strictly visibility- and clock-scoped).
+    pub fn consolidate_episode(
+        &self,
+        episode_id: &str,
+        visibility: Visibility,
+        context: &RecognitionContext,
+        max_facts: usize,
+    ) -> Result<EpisodeConsolidation, Error> {
+        self.inner
+            .consolidate_episode(episode_id, visibility, context, max_facts)
     }
 
     /// Bring an index up to date with what its audience can see at
@@ -641,6 +770,18 @@ impl Brain {
         self.inner.recall_graph(query, context_visibility)
     }
 
+    /// Traverse in one recognition context, excluding extractions from
+    /// the active session or episode before following their edges.
+    pub fn recall_graph_in_context(
+        &self,
+        query: &str,
+        visibility: Visibility,
+        context: &RecognitionContext,
+    ) -> Result<RecallResult, Error> {
+        self.inner
+            .recall_graph_in_context(query, visibility, context)
+    }
+
     /// Extract triples from natural-language text via LLM, validate against
     /// ontology, assert valid triples, and store the original text as a memory.
     pub fn ingest_text(&self, text: &str, opts: IngestTextOpts) -> Result<IngestTextResult, Error> {
@@ -722,6 +863,23 @@ impl Brain {
             .review_consensus(observed, visibility, context, model)
     }
 
+    /// Review prior, visible memories for duplicates, gaps, placement and
+    /// potential consolidation. Filters the snapshot before counting or
+    /// matching. Uses the supplied clock and excludes the active session.
+    ///
+    /// Inspecting this report does not mark a memory as used or change
+    /// any score. Report contents may include full source text. Treat
+    /// caller-provided project names as part of the requested scope.
+    pub fn maintenance_report(
+        &self,
+        visibility: Visibility,
+        context: &RecognitionContext,
+        config: &ArchivistConfig,
+    ) -> Result<ArchivistReport, Error> {
+        let rows = self.inner.review_snapshot(visibility, context)?;
+        Ok(ArchivistReport::from_snapshot(&rows, config, context.now))
+    }
+
     /// Compare the continuations of a repeated situation across episodes.
     /// This snapshot is for one clearance, one session and one clock.
     /// Rebuild after changes. No recognition, delivery or feedback is recorded.
@@ -731,6 +889,69 @@ impl Brain {
         context: &RecognitionContext,
     ) -> Result<EpisodeIndex, Error> {
         self.inner.episode_index(visibility, context)
+    }
+
+    /// Compare prior runs by observed actions and the text known before
+    /// each action. Supply the two wings that contain observations and
+    /// actions, respectively. Rebuild on edits or scope changes.
+    pub fn workflow_index(
+        &self,
+        visibility: Visibility,
+        context: &RecognitionContext,
+        observation_wing: &str,
+        action_wing: &str,
+    ) -> Result<WorkflowIndex, Error> {
+        self.inner
+            .workflow_index(visibility, context, observation_wing, action_wing)
+    }
+
+    /// Compare runs using an explicit observation ranking and action basis.
+    /// [WorkflowConfig::latest_action] admits different earlier sequences and
+    /// exposes the shared length on every witness. No action is executed.
+    pub fn workflow_index_with(
+        &self,
+        visibility: Visibility,
+        context: &RecognitionContext,
+        observation_wing: &str,
+        action_wing: &str,
+        config: WorkflowConfig,
+    ) -> Result<WorkflowIndex, Error> {
+        self.inner
+            .workflow_index_with(visibility, context, observation_wing, action_wing, config)
+    }
+
+    /// Verify that a streaming tracker still refers to the same eligible
+    /// episodes. Rebuild it after a failed check.
+    pub fn verify_routine(
+        &self,
+        tracker: &RoutineTracker,
+        visibility: Visibility,
+        context: &RecognitionContext,
+    ) -> Result<(), Error> {
+        self.inner.verify_routine(tracker, visibility, context)
+    }
+
+    /// Build a read-only, visibility- and clock-scoped streaming routine
+    /// tracker over eligible prior episodes. Feed independent live
+    /// observations via [`RoutineTracker::observe`] to receive edge-triggered
+    /// lock, transfer and divergence events backed by verified records.
+    pub fn routine_tracker(
+        &self,
+        visibility: Visibility,
+        context: &RecognitionContext,
+    ) -> Result<RoutineTracker, Error> {
+        self.inner.routine_tracker(visibility, context)
+    }
+
+    /// Like [`Self::routine_tracker`] with custom [`spectral_recognition::StreamConfig`].
+    pub fn routine_tracker_with_config(
+        &self,
+        visibility: Visibility,
+        context: &RecognitionContext,
+        config: spectral_recognition::StreamConfig,
+    ) -> Result<RoutineTracker, Error> {
+        self.inner
+            .routine_tracker_with_config(visibility, context, config)
     }
 
     /// Fast, read-only ordered recognition over 3–16 observations. Returns
@@ -1286,6 +1507,7 @@ pub struct BrainBuilder {
     entity_policy: Option<EntityPolicy>,
     fts_tokenizer: Option<String>,
     fingerprints: Option<bool>,
+    enable_spectrogram: bool,
     read_only: bool,
     auto_ontology: bool,
 }
@@ -1353,11 +1575,14 @@ impl BrainBuilder {
         self
     }
 
-    // Note: `enable_spectrogram` was deleted outright from the builder:
-    // spectrogram-as-recall is retired (0/500 contexts changed, ORACLE_TIER0)
-    // and Permagent — the only consumer — never called it. Historical
-    // experiments use `spectral::graph::brain::BrainConfig` directly with the
-    // `spectrogram-legacy` feature.
+    /// Enable write-time cognitive spectrogram persistence (`memory_spectrogram`)
+    /// on ingest. This requires the default `spectrogram-legacy` feature.
+    /// The default setting is false. Query-time Harmony profiles work
+    /// independently of persistence, including in minimal builds.
+    pub fn spectrogram(mut self, on: bool) -> Self {
+        self.enable_spectrogram = on;
+        self
+    }
 
     /// Set the FTS5 tokenizer for the memories full-text index.
     ///
@@ -1426,9 +1651,7 @@ impl BrainBuilder {
             wing_rules: self.wing_rules,
             hall_rules: self.hall_rules,
             device_id: self.device_id,
-            // Spectrogram-as-recall is retired (0/500, ORACLE_TIER0); the
-            // facade never enables it.
-            enable_spectrogram: false,
+            enable_spectrogram: self.enable_spectrogram,
             entity_policy: self.entity_policy.unwrap_or_default(),
             sqlite_mmap_size: None,
             fts_tokenizer: self.fts_tokenizer,

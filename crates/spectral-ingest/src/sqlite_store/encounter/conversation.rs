@@ -1,16 +1,19 @@
 //! Bridge live, scoped rows and the conversation index. Every selected
 //! message is read again at the caller's clearance and clock.
 use super::dialogue::{dialogue_end, dialogue_start};
-use super::{connection_cutoff, parse_store_time, visibility_rank, SqliteStore, VIS_RANK_SQL};
-use crate::document::{
-    ConversationChanges, ConversationIndex, ConversationMatch, Embedder, KnownRow,
+use super::{
+    connection_cutoff, fields, parse_store_time, read_memory, visibility_rank, EncounterMemory,
+    SqliteStore, VIS_RANK_SQL,
 };
-use crate::sqlite_store::CHANGE_LOG;
+use crate::document::{
+    ConstellationHit, ConversationChanges, ConversationIndex, ConversationMatch, ConversationQuery,
+    Embedder, KnownRow,
+};
 use crate::MemoryHit;
 use anyhow::Result;
 use chrono::{DateTime, Utc};
-use rusqlite::params;
 use rusqlite::types::{Value, ValueRef};
+use rusqlite::{params, OptionalExtension};
 use spectral_core::visibility::Visibility;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, Weak};
@@ -20,7 +23,7 @@ use std::sync::{Arc, Mutex, Weak};
 #[derive(Clone)]
 pub(crate) struct ConversationStamp {
     owner: Weak<Mutex<rusqlite::Connection>>,
-    revision: (u64, i64),
+    revision: (u64, i64, u64),
     since: Option<String>,
     until: Option<String>,
 }
@@ -32,6 +35,15 @@ pub struct ConversationHits {
     /// False if the supplied index no longer described the visible records
     /// and this search brought a copy up to date.
     pub reused_index: bool,
+}
+
+/// One inspected prior record with a matching cognitive action profile.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StructuralAnalogy {
+    pub memory: EncounterMemory,
+    /// Symmetric cognitive profile similarity in [0, 1].
+    pub similarity: f64,
+    pub action_type: spectral_core::cognitive::ActionType,
 }
 
 /// What a row's stored times work out to: when it was observed, and the
@@ -63,6 +75,22 @@ struct Scanned {
 }
 
 impl SqliteStore {
+    /// Track episode-only moves once an index actually depends on the
+    /// grouping. Keep them out of the content revision and the text log.
+    /// A rollback restores both counters. External writes use data_version.
+    fn conversation_revision(&self, start_tracking: bool) -> Result<(u64, i64, u64)> {
+        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("lock: {e}"))?;
+        if start_tracking && !conn.is_readonly(rusqlite::MAIN_DB)? {
+            conn.execute_batch(
+                "CREATE TEMP TRIGGER IF NOT EXISTS conversation_move
+                 AFTER UPDATE OF episode_id ON main.memories
+                 WHEN OLD.episode_id IS NOT NEW.episode_id AND OLD.content IS NEW.content
+                 BEGIN UPDATE recognition_changes SET layout=layout+1; END;",
+            )?;
+        }
+        Self::projection_revision(&conn)
+    }
+
     /// Index every message visible to this audience and valid at `before`.
     pub fn conversation_index(
         &self,
@@ -71,6 +99,24 @@ impl SqliteStore {
         embedder: Option<Arc<dyn Embedder>>,
     ) -> Result<ConversationIndex> {
         let mut index = ConversationIndex::empty(visibility, embedder);
+        self.refresh_conversation_index(&mut index, before)?;
+        Ok(index)
+    }
+
+    /// Like [`Self::conversation_index`], persisting per-memory vectors in the
+    /// local `memory_vectors` table keyed by `(memory_id, model_id, content_hash)`.
+    /// Only visible, clock-valid messages are ever read from cache or passed to
+    /// `embedder`. Read-only stores read cached vectors without mutating disk.
+    pub fn conversation_index_cached(
+        &self,
+        visibility: Visibility,
+        before: DateTime<Utc>,
+        model_id: &str,
+        embedder: Arc<dyn Embedder>,
+    ) -> Result<ConversationIndex> {
+        anyhow::ensure!(!model_id.trim().is_empty(), "model_id must not be empty");
+        let mut index = ConversationIndex::empty(visibility, Some(embedder));
+        index.embedder_model_id = Some(model_id.to_owned());
         self.refresh_conversation_index(&mut index, before)?;
         Ok(index)
     }
@@ -92,7 +138,7 @@ impl SqliteStore {
         if let Some(changes) = self.refresh_from_log(index, visibility, &cutoff)? {
             return Ok(changes);
         }
-        let revision = self.recognition_revision()?;
+        let revision = self.conversation_revision(true)?;
         let observed = self.observation_time();
         let (from, start) = (
             dialogue_start(observed),
@@ -230,6 +276,27 @@ impl SqliteStore {
         );
         snapshot.finish()?;
         drop(conn);
+        let mut cached_vectors: HashMap<usize, Vec<f32>> = HashMap::new();
+        if let (Some(model_id), Some(embedder)) =
+            (index.embedder_model_id.as_deref(), index.embedder.as_deref())
+        {
+            if !wanted.is_empty() {
+                let items: Vec<(&str, &str, blake3::Hash)> = wanted
+                    .iter()
+                    .map(|&i| {
+                        let text = texts[i].as_deref().expect("checked");
+                        (scanned[i].key.as_str(), text, blake3::hash(text.as_bytes()))
+                    })
+                    .collect();
+                let resolved =
+                    self.resolve_cached_vectors(model_id, embedder, index, revision, &items)?;
+                for (&i, vec) in wanted.iter().zip(resolved) {
+                    if let Some(v) = vec {
+                        cached_vectors.insert(i, v);
+                    }
+                }
+            }
+        }
         let rows = valid.iter().map(|&i| {
             let (row, text) = (&scanned[i], texts[i].as_deref());
             KnownRow {
@@ -242,6 +309,7 @@ impl SqliteStore {
                     None => row.hash.expect("unread rows have a hash"),
                 },
                 text,
+                vector: cached_vectors.remove(&i),
             }
         });
         let changes = index.apply(rows.collect())?;
@@ -249,7 +317,7 @@ impl SqliteStore {
             .into_iter()
             .map(|row| (row.key, row.times))
             .collect();
-        if self.recognition_revision()? == revision {
+        if self.conversation_revision(false)? == revision {
             index.stamp = Some(ConversationStamp {
                 owner: Arc::downgrade(&self.conn),
                 revision,
@@ -288,30 +356,14 @@ impl SqliteStore {
                 .prepare_cached("PRAGMA data_version")?
                 .query_row([], |r| r.get(0))?)
         };
-        let (from, to): (u64, u64) = (
-            stamp.revision.0,
-            conn.prepare_cached("SELECT n FROM temp.recognition_changes")?
-                .query_row([], |r| r.get(0))?,
-        );
-        if external(&conn)? != stamp.revision.1 || to <= from || to - from > CHANGE_LOG {
+        let from = stamp.revision.0;
+        let (to, version, layout) = Self::projection_revision(&conn)?;
+        if version != stamp.revision.1 || layout != stamp.revision.2 {
             return Ok(None);
         }
-        let mut keys = Vec::new();
-        {
-            let mut read = conn.prepare_cached(
-                "SELECT key, old_key FROM temp.memory_changes WHERE n > ?1 AND n <= ?2",
-            )?;
-            let mut rows = read.query(params![from, to])?;
-            let mut logged = 0;
-            while let Some(r) = rows.next()? {
-                logged += 1;
-                keys.push(r.get::<_, String>(0)?);
-                keys.extend(r.get::<_, Option<String>>(1)?);
-            }
-            if logged != to - from {
-                return Ok(None);
-            }
-        }
+        let Some(keys) = Self::changed_keys(&conn, from, to)? else {
+            return Ok(None);
+        };
         let changed: HashSet<&str> = keys.iter().map(String::as_str).collect();
         // Past this share of a large index, one scan of every row costs less.
         if changed.len() * 8 > index.len().max(512) {
@@ -382,7 +434,42 @@ impl SqliteStore {
             return Ok(None);
         }
         drop(conn);
-        let rows = found.iter().filter_map(|(key, times, row)| {
+        let mut cached_vectors: HashMap<usize, Vec<f32>> = HashMap::new();
+        if let (Some(model_id), Some(embedder)) =
+            (index.embedder_model_id.as_deref(), index.embedder.as_deref())
+        {
+            let unheld_indices: Vec<usize> = found
+                .iter()
+                .enumerate()
+                .filter_map(|(idx, (_, _, row))| {
+                    row.as_ref()
+                        .and_then(|(_, _, content)| content.as_ref().map(|_| idx))
+                })
+                .collect();
+            if !unheld_indices.is_empty() {
+                let items: Vec<(&str, &str, blake3::Hash)> = unheld_indices
+                    .iter()
+                    .map(|&idx| {
+                        let (key, _, row) = &found[idx];
+                        let text = row.as_ref().unwrap().2.as_deref().unwrap();
+                        (*key, text, blake3::hash(text.as_bytes()))
+                    })
+                    .collect();
+                let resolved = self.resolve_cached_vectors(
+                    model_id,
+                    embedder,
+                    index,
+                    (to, version, layout),
+                    &items,
+                )?;
+                for (idx, vec) in unheld_indices.into_iter().zip(resolved) {
+                    if let Some(v) = vec {
+                        cached_vectors.insert(idx, v);
+                    }
+                }
+            }
+        }
+        let rows = found.iter().enumerate().filter_map(|(idx, (key, times, row))| {
             let (episode, hash, content) = row.as_ref()?;
             Some(KnownRow {
                 key,
@@ -394,6 +481,7 @@ impl SqliteStore {
                     None => hash.expect("unread rows have a hash"),
                 },
                 text: content.as_deref(),
+                vector: cached_vectors.remove(&idx),
             })
         });
         let changes = index.apply_changes(&held, rows.collect())?;
@@ -405,7 +493,7 @@ impl SqliteStore {
         }
         index.stamp = Some(ConversationStamp {
             owner: stamp.owner,
-            revision: (to, stamp.revision.1),
+            revision: (to, version, layout),
             since,
             until,
         });
@@ -425,7 +513,100 @@ impl SqliteStore {
             && stamp.owner.ptr_eq(&Arc::downgrade(&self.conn))
             && !stamp.since.as_deref().is_some_and(|t| cutoff < t)
             && !stamp.until.as_deref().is_some_and(|t| t <= cutoff)
-            && stamp.revision == self.recognition_revision()?)
+            && stamp.revision == self.conversation_revision(false)?)
+    }
+
+    /// True iff `index` already matches the exact live records visible to
+    /// `visibility` at `before` without needing any clone or refresh.
+    pub fn conversation_index_is_current(
+        &self,
+        index: &ConversationIndex,
+        visibility: Visibility,
+        before: DateTime<Utc>,
+    ) -> Result<bool> {
+        let cutoff = connection_cutoff(before);
+        self.describes(index, visibility, &cutoff)
+    }
+
+    /// Reuse visible profiles but read session membership and source bytes
+    /// together. A session link can change without a content revision.
+    pub fn structural_analogies(
+        &self,
+        index: &ConversationIndex,
+        observation: &str,
+        visibility: Visibility,
+        before: DateTime<Utc>,
+        active_session: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<StructuralAnalogy>> {
+        if limit == 0 || observation.trim().is_empty() {
+            return Ok(Vec::new());
+        }
+        let cutoff = connection_cutoff(before);
+        anyhow::ensure!(
+            self.describes(index, visibility, &cutoff)?,
+            "stale analogy index"
+        );
+        let rank = visibility_rank(visibility);
+        let active = active_session.filter(|s| !s.trim().is_empty());
+        let target = spectral_core::cognitive::CognitiveProfile::from_text(observation);
+        let mut result = Vec::new();
+        {
+            let reader = self.read_conn();
+            let conn = reader.lock().map_err(|e| anyhow::anyhow!("lock: {e}"))?;
+            let tx = conn.unchecked_transaction()?;
+            let mut linked = HashSet::new();
+            if let Some(session) = active {
+                let mut read = tx.prepare_cached(&format!(
+                    "SELECT m.key FROM memory_sessions ms JOIN memories m ON m.id=ms.memory_id
+                     WHERE ms.session_id=?1 AND {VIS_RANK_SQL} >= ?2"
+                ))?;
+                let mut rows = read.query(params![session, rank])?;
+                while let Some(row) = rows.next()? {
+                    linked.insert(row.get::<_, String>(0)?);
+                }
+            }
+            let selected = index.analogy_candidates(
+                &target,
+                blake3::hash(observation.as_bytes()),
+                before,
+                active,
+                &linked,
+                limit,
+            );
+            let at = self.observation_time();
+            let columns = fields(at);
+            let observed = dialogue_start(at);
+            let since = dialogue_start("COALESCE(m.valid_from,m.created_at)");
+            let until = dialogue_end("m.valid_to");
+            let mut read = tx.prepare_cached(&format!(
+                "SELECT {columns} FROM memories m
+                 WHERE m.key=?1 AND {VIS_RANK_SQL} >= ?2 AND {observed} < ?3
+                   AND {since} <= ?3 AND ?3 < {until}
+                   AND (?4 IS NULL OR m.episode_id IS NOT ?4)"
+            ))?;
+            for (key, digest, similarity) in selected {
+                let mut rows = read.query(params![key, rank, cutoff, active])?;
+                let row = rows
+                    .next()?
+                    .ok_or_else(|| anyhow::anyhow!("unavailable analogy"))?;
+                let memory = read_memory(row)?;
+                anyhow::ensure!(
+                    blake3::hash(memory.content.as_bytes()) == digest,
+                    "analogy version changed"
+                );
+                result.push(StructuralAnalogy {
+                    memory,
+                    similarity,
+                    action_type: target.action_type,
+                });
+            }
+        }
+        anyhow::ensure!(
+            self.describes(index, visibility, &cutoff)?,
+            "analogy snapshot changed"
+        );
+        Ok(result)
     }
 
     /// Search messages and read the selected ones. A supplied index is used
@@ -456,8 +637,11 @@ impl SqliteStore {
                     Some(index) => {
                         let mut empty =
                             ConversationIndex::empty(visibility, index.embedder.clone());
+                        empty.embedder_model_id = index.embedder_model_id.clone();
                         empty.speaker_cue = index.speaker_cue;
                         empty.date_cue = index.date_cue;
+                        empty.event_date_cue = index.event_date_cue;
+                        empty.isolate_notes = index.isolate_notes;
                         empty
                     }
                     None => ConversationIndex::empty(visibility, None),
@@ -475,6 +659,416 @@ impl SqliteStore {
             reused_index: reused.is_some(),
         })
     }
+
+    /// Persist Shazam-style landmark constellation pairs (`anchor_key`,
+    /// `target_key`, `hash`, `gap_bucket`) into `constellation_fingerprints`
+    /// under `anchor_hall = 'landmark'`, `target_hall = 'landmark'`.
+    /// Rows inherit `ON DELETE CASCADE` from `memories.id`, so `Brain::forget`
+    /// purges them automatically under D1–D5 deletion guarantees.
+    pub fn store_landmark_constellations(
+        &self,
+        pairs: &[(String, String, String, &'static str)],
+    ) -> Result<usize> {
+        self.store_landmarks(pairs, None)
+    }
+
+    /// Persist pairs only for this audience and this exact reading of the
+    /// store. An edit during extraction invalidates the whole batch.
+    pub fn persist_index_landmarks(
+        &self,
+        index: &ConversationIndex,
+        before: DateTime<Utc>,
+        max_turn_gap: usize,
+        max_pairs_per_conv: usize,
+    ) -> Result<usize> {
+        let scope = index.visibility();
+        anyhow::ensure!(
+            self.conversation_index_is_current(index, scope, before)?,
+            "stale or foreign landmark index"
+        );
+        let revision = index
+            .stamp
+            .as_ref()
+            .expect("checked current index")
+            .revision;
+        let pairs = index.extract_landmark_constellations(max_turn_gap, max_pairs_per_conv);
+        self.store_landmarks(&pairs, Some((scope, revision)))
+    }
+
+    fn store_landmarks(
+        &self,
+        pairs: &[(String, String, String, &'static str)],
+        snapshot: Option<(Visibility, (u64, i64, u64))>,
+    ) -> Result<usize> {
+        if pairs.is_empty() {
+            return Ok(0);
+        }
+        let mut conn = self.conn.lock().map_err(|e| anyhow::anyhow!("lock: {e}"))?;
+        if conn.is_readonly(rusqlite::MAIN_DB)? {
+            return Ok(0);
+        }
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let prefix = if let Some((scope, revision)) = snapshot {
+            anyhow::ensure!(
+                Self::projection_revision(&tx)? == revision,
+                "memory revision changed during landmark extraction"
+            );
+            format!("lmfp|{}|", visibility_rank(scope))
+        } else {
+            "lmfp|".to_owned()
+        };
+        let mut inserted = 0usize;
+        {
+            // Cache by borrowed key so an anchor participating in many
+            // pairs requires just one lookup. Surface SQL errors to callers.
+            let mut lookup = tx.prepare_cached("SELECT id, wing FROM memories WHERE key=?1")?;
+            let mut endpoints = HashMap::new();
+            for (a, b, _, _) in pairs {
+                for key in [a.as_str(), b.as_str()] {
+                    if let std::collections::hash_map::Entry::Vacant(place) = endpoints.entry(key) {
+                        let row: Option<(String, Option<String>)> = lookup
+                            .query_row([key], |r| Ok((r.get(0)?, r.get(1)?)))
+                            .optional()?;
+                        anyhow::ensure!(
+                            snapshot.is_none() || row.is_some(),
+                            "missing landmark endpoint"
+                        );
+                        place.insert(row);
+                    }
+                }
+            }
+            let mut insert = tx.prepare_cached(
+                "INSERT INTO constellation_fingerprints
+                 (id, fingerprint_hash, anchor_memory_id, target_memory_id, wing,
+                  anchor_hall, target_hall, time_delta_bucket)
+                 VALUES (?1, ?2, ?3, ?4, ?5, 'landmark', 'landmark', ?6)
+                 ON CONFLICT(id) DO NOTHING",
+            )?;
+            for (anchor_key, target_key, hash, bucket) in pairs {
+                let Some((a_id, wing)) = &endpoints[anchor_key.as_str()] else {
+                    continue;
+                };
+                let Some((t_id, _)) = &endpoints[target_key.as_str()] else {
+                    continue;
+                };
+                if a_id == t_id {
+                    continue;
+                }
+                let (lo, hi) = if a_id <= t_id {
+                    (a_id, t_id)
+                } else {
+                    (t_id, a_id)
+                };
+                let row_id = format!(
+                    "{prefix}{:016x}",
+                    u64::from_be_bytes(
+                        blake3::hash(format!("{hash}|{lo}|{hi}").as_bytes()).as_bytes()[..8]
+                            .try_into()
+                            .expect("blake3 >= 8 bytes")
+                    )
+                );
+                inserted += insert.execute(params![
+                    row_id,
+                    hash,
+                    a_id,
+                    t_id,
+                    wing.as_deref().unwrap_or("default"),
+                    bucket
+                ])?;
+            }
+        }
+        tx.commit()?;
+        Ok(inserted)
+    }
+
+    /// Fast O(log N) PRIMARY KEY range-seek check for whether any Shazam
+    /// landmark constellations (`id LIKE 'lmfp|%'`) are persisted — takes ~3us
+    /// even when millions of legacy categorical `constellation_fingerprints` exist.
+    pub fn has_landmark_constellations(&self) -> Result<bool> {
+        let reader = self.read_conn();
+        let conn = reader.lock().map_err(|e| anyhow::anyhow!("lock: {e}"))?;
+        let has_any: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM constellation_fingerprints WHERE id >= 'lmfp|' AND id < 'lmfp}' LIMIT 1)",
+            [],
+            |r| r.get(0),
+        )?;
+        Ok(has_any)
+    }
+
+    /// Query persisted Shazam-style landmark constellation rows matching `hashes`,
+    /// strictly enforcing audience visibility, observation clock `before`, and
+    /// `[valid_from, valid_to)` bounds on BOTH endpoints of every pair.
+    /// Fast-exits in O(log N) via PRIMARY KEY seek when no landmark rows exist.
+    pub fn query_landmark_constellations(
+        &self,
+        hashes: &[String],
+        visibility: Visibility,
+        before: DateTime<Utc>,
+        limit: usize,
+    ) -> Result<Vec<(String, usize)>> {
+        if hashes.is_empty() || limit == 0 {
+            return Ok(Vec::new());
+        }
+        let mut counts = HashMap::new();
+        for (ka, kt, _) in self.landmark_pairs(hashes, visibility, before, true)? {
+            *counts.entry(ka).or_insert(0) += 1;
+            *counts.entry(kt).or_insert(0) += 1;
+        }
+        let mut out: Vec<(String, usize)> = counts.into_iter().collect();
+        out.sort_unstable_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        out.truncate(limit);
+        Ok(out)
+    }
+
+    /// Validate every old nomination against the live transcript. Never
+    /// give unscoped legacy rows or a different audience's statistics a vote.
+    pub fn indexed_landmark_hits(
+        &self,
+        index: &ConversationIndex,
+        query: &ConversationQuery<'_>,
+        before: DateTime<Utc>,
+        max_turn_gap: usize,
+        limit: usize,
+    ) -> Result<Vec<ConstellationHit>> {
+        if max_turn_gap == 0 || limit == 0 || !self.has_landmark_constellations()? {
+            return Ok(Vec::new());
+        }
+        let visibility = index.visibility();
+        anyhow::ensure!(
+            self.conversation_index_is_current(index, visibility, before)?,
+            "stale or foreign landmark index"
+        );
+        index.persisted_landmark_hits(query, max_turn_gap, limit, |hashes| {
+            self.landmark_pairs(hashes, visibility, before, false)
+        })
+    }
+
+    fn landmark_pairs(
+        &self,
+        hashes: &[String],
+        visibility: Visibility,
+        before: DateTime<Utc>,
+        include_legacy: bool,
+    ) -> Result<Vec<(String, String, String)>> {
+        let reader = self.read_conn();
+        let conn = reader.lock().map_err(|e| anyhow::anyhow!("lock: {e}"))?;
+        let rank = visibility_rank(visibility);
+        let cutoff = connection_cutoff(before);
+        let observed = self.observation_time();
+        let obs_a = dialogue_start(&observed.replace("m.", "a."));
+        let from_a = dialogue_start("COALESCE(a.valid_from,a.created_at)");
+        let end_a = dialogue_end("a.valid_to");
+        let obs_t = dialogue_start(&observed.replace("m.", "t."));
+        let from_t = dialogue_start("COALESCE(t.valid_from,t.created_at)");
+        let end_t = dialogue_end("t.valid_to");
+        let vis_a = VIS_RANK_SQL.replace("m.", "a.");
+        let vis_t = VIS_RANK_SQL.replace("m.", "t.");
+
+        // One cached statement for all query widths. IN treats repeated
+        // hashes as one request, even across the old 128-parameter boundary.
+        let sql = format!(
+            "SELECT a.key, t.key, f.fingerprint_hash
+             FROM constellation_fingerprints f
+             JOIN memories a ON a.id = f.anchor_memory_id
+             JOIN memories t ON t.id = f.target_memory_id
+             WHERE f.anchor_hall = 'landmark' AND f.target_hall = 'landmark'
+               AND f.fingerprint_hash IN (SELECT value FROM json_each(?3))
+               AND (substr(f.id,1,7)=?4 OR (?5 AND length(f.id)=21 AND substr(f.id,1,5)='lmfp|'))
+               AND a.episode_id=t.episode_id AND a.episode_id<>''
+               AND {vis_a} >= ?1 AND {vis_t} >= ?1
+               AND {obs_a} < {obs_t}
+               AND {obs_a} <= ?2 AND {from_a} <= ?2 AND ?2 < {end_a}
+               AND {obs_t} <= ?2 AND {from_t} <= ?2 AND ?2 < {end_t}"
+        );
+        let mut stmt = conn.prepare_cached(&sql)?;
+        let json = serde_json::to_string(hashes)?;
+        let rows = stmt.query_map(
+            params![rank, cutoff, json, format!("lmfp|{rank}|"), include_legacy],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Look up cached vectors in `memory_vectors` for visible keys matching
+    /// `(memory_id, model_id, content_hash)`, call `embedder` ONLY for misses,
+    /// and persist newly computed vectors when the store is writable.
+    fn resolve_cached_vectors(
+        &self,
+        model_id: &str,
+        embedder: &dyn Embedder,
+        index: &ConversationIndex,
+        revision: (u64, i64, u64),
+        items: &[(&str, &str, blake3::Hash)],
+    ) -> Result<Vec<Option<Vec<f32>>>> {
+        if items.is_empty() {
+            return Ok(Vec::new());
+        }
+        let rank = visibility_rank(index.visibility());
+        let mut resolved = vec![None; items.len()];
+        let mut ids = Vec::with_capacity(items.len());
+        let mut width = index.vector_width();
+        let mut inconsistent = false;
+        let has_table: bool;
+        {
+            let reader = self.read_conn();
+            let conn = reader.lock().map_err(|e| anyhow::anyhow!("lock: {e}"))?;
+            has_table = conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='memory_vectors')",
+                [],
+                |r| r.get(0),
+            )?;
+            if has_table {
+                let mut stmt = conn.prepare_cached(&format!(
+                    "SELECT m.id, mv.content_hash, mv.dims, mv.vector
+                     FROM memories m
+                     LEFT JOIN memory_vectors mv
+                       ON mv.memory_id = m.id AND mv.model_id = ?2
+                     WHERE m.key = ?1 AND {VIS_RANK_SQL} >= ?3"
+                ))?;
+                for (idx, &(key, _, digest)) in items.iter().enumerate() {
+                    let (id, cached): (String, _) =
+                        stmt.query_row(params![key, model_id, rank], |r| {
+                            // A malformed cache value is a miss. Database errors
+                            // and vanished or hidden source rows are not misses.
+                            let cached =
+                                if r.get_ref(1)?.as_str().ok() == Some(digest.to_hex().as_str()) {
+                                    let dims = r
+                                        .get_ref(2)?
+                                        .as_i64()
+                                        .ok()
+                                        .and_then(|v| usize::try_from(v).ok());
+                                    let bytes = r.get_ref(3)?.as_blob().ok();
+                                    dims.zip(bytes).and_then(|(d, b)| decode_vector(d, b))
+                                } else {
+                                    None
+                                };
+                            Ok((r.get(0)?, cached))
+                        })?;
+                    ids.push(id);
+                    if let Some(vector) = cached {
+                        if *width.get_or_insert(vector.len()) == vector.len() {
+                            resolved[idx] = Some(vector);
+                        } else if index.vector_width().is_none() {
+                            // Without an existing index there is no authority
+                            // for which of two cached dimensions was correct.
+                            inconsistent = true;
+                        }
+                    }
+                }
+            }
+        }
+        anyhow::ensure!(
+            self.conversation_revision(false)? == revision,
+            "changed embedding snapshot"
+        );
+        if inconsistent {
+            resolved.fill(None);
+            width = None;
+        }
+        let misses: Vec<_> = (0..items.len())
+            .filter(|&i| resolved[i].is_none())
+            .collect();
+        if misses.is_empty() {
+            return Ok(resolved);
+        }
+        // The model ID promises a stable mapping from text to vector. Share
+        // computation across exact copies, keeping one cache row per memory
+        // for independent visibility, version checks and erasure.
+        let mut by_text = HashMap::with_capacity(items.len());
+        for (i, vector) in resolved.iter().enumerate() {
+            if vector.is_some() {
+                by_text.insert(items[i].2, i);
+            }
+        }
+        let mut unique = Vec::new();
+        let mut copies = Vec::new();
+        for &i in &misses {
+            if let Some(&prior) = by_text.get(&items[i].2) {
+                copies.push((i, prior));
+            } else {
+                by_text.insert(items[i].2, i);
+                unique.push(i);
+            }
+        }
+        if !unique.is_empty() {
+            let texts: Vec<_> = unique.iter().map(|&i| items[i].1).collect();
+            let computed = embedder.embed(&texts)?;
+            anyhow::ensure!(
+                computed.len() == unique.len(),
+                "one vector per text required"
+            );
+            for (i, vector) in unique.into_iter().zip(computed) {
+                anyhow::ensure!(
+                    !vector.is_empty() && vector.len() == *width.get_or_insert(vector.len()),
+                    "vector length changed"
+                );
+                anyhow::ensure!(
+                    vector.iter().map(|v| v * v).sum::<f32>().is_finite(),
+                    "vector is not finite"
+                );
+                resolved[i] = Some(vector);
+            }
+        }
+        for (to, from) in copies {
+            resolved[to] = resolved[from].clone();
+        }
+        // Never hold the store across a call into an embedder. Recheck the
+        // snapshot under a write reservation before publishing any result.
+        let mut conn = self.conn.lock().map_err(|e| anyhow::anyhow!("lock: {e}"))?;
+        if has_table && !conn.is_readonly(rusqlite::MAIN_DB)? {
+            let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            anyhow::ensure!(
+                Self::projection_revision(&tx)? == revision,
+                "changed embedding snapshot"
+            );
+            {
+                let mut insert = tx.prepare_cached(
+                    "INSERT OR REPLACE INTO memory_vectors
+                     (memory_id, model_id, content_hash, dims, vector)
+                     VALUES (?1, ?2, ?3, ?4, ?5)",
+                )?;
+                for i in misses {
+                    let vector = resolved[i].as_ref().expect("resolved cache miss");
+                    insert.execute(params![
+                        ids[i],
+                        model_id,
+                        items[i].2.to_hex().as_str(),
+                        vector.len() as i64,
+                        encode_vector(vector)
+                    ])?;
+                }
+            }
+            tx.commit()?;
+        } else {
+            anyhow::ensure!(
+                Self::projection_revision(&conn)? == revision,
+                "changed embedding snapshot"
+            );
+        }
+        Ok(resolved)
+    }
+}
+
+fn encode_vector(v: &[f32]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(v.len() * 4);
+    for &x in v {
+        out.extend_from_slice(&x.to_le_bytes());
+    }
+    out
+}
+
+fn decode_vector(dims: usize, blob: &[u8]) -> Option<Vec<f32>> {
+    if dims == 0 || blob.len() != dims.checked_mul(4)? {
+        return None;
+    }
+    let mut out = Vec::with_capacity(dims);
+    let mut norm = 0.0_f32;
+    for chunk in blob.chunks_exact(4) {
+        let x = f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+        norm += x * x;
+        out.push(x);
+    }
+    norm.is_finite().then_some(out)
 }
 
 #[cfg(test)]

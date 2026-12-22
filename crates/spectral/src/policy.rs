@@ -124,6 +124,8 @@ pub enum RetrievalRoute {
     Graph,
     /// Cascade (L1→L2→L3).
     Cascade,
+    /// Unified zero-LLM Spectral Harmony engine (`Brain::harmony_search`).
+    Harmony,
 }
 
 /// Version of the retrieval policy. Cite this alongside any published result

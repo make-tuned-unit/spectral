@@ -71,6 +71,27 @@ pub struct EvalConfig {
     pub expansion_cache: Option<PathBuf>,
 }
 
+impl EvalConfig {
+    // A mixed route may use the grouped renderer for only some questions.
+    // Its checkpoint still needs to identify the renderer for the entire run.
+    fn renders_numbered_turns(&self) -> bool {
+        if self.ingest_strategy == IngestStrategy::PerSession {
+            return false;
+        }
+        match self.render_mode {
+            RenderMode::SessionGrouped => true,
+            RenderMode::TactBlock => false,
+            RenderMode::Harness => match self.retrieval_path_override {
+                Some(path) => matches!(path, RetrievalPath::Cascade | RetrievalPath::Harmony),
+                None => {
+                    self.use_cascade
+                        || matches!(self.retrieval_path, RetrievalPath::Cascade | RetrievalPath::Harmony)
+                }
+            },
+        }
+    }
+}
+
 impl Default for EvalConfig {
     fn default() -> Self {
         Self {
@@ -231,12 +252,22 @@ impl AccuracyEval {
     /// work_dir must never inherit each other's results (this silently
     /// produced identical A/B arms before the fingerprint existed).
     fn config_fingerprint(&self) -> String {
-        let mut env_levers: Vec<String> = std::env::vars()
+        // Unrelated environment values (e.g. the executable path) may not be UTF-8.
+        let mut env_levers: Vec<String> = std::env::vars_os()
+            .filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)))
             .filter(|(k, _)| k.starts_with("SPECTRAL_"))
             .map(|(k, v)| format!("{k}={v}"))
             .collect();
         env_levers.sort();
-        let config_json = serde_json::to_string(&self.config).unwrap_or_default();
+        let mut config_json = serde_json::to_string(&self.config).unwrap_or_default();
+        if self.config.renders_numbered_turns() {
+            // Lexically ordered reader prompts cannot be mixed into a numeric run.
+            config_json.push_str("|numeric-turn-order-v1");
+        }
+        if self.config.ingest_strategy == IngestStrategy::PerTurnLabeled {
+            // Older checkpoints exposed LongMemEval answer session IDs.
+            config_json.push_str("|blind-sessions-v1");
+        }
         blake3::hash(
             format!(
                 "{config_json}|{}|{}|{:?}|{}|{}",
@@ -254,6 +285,10 @@ impl AccuracyEval {
 
     /// Run the full evaluation.
     pub fn run(&self) -> Result<EvalReport> {
+        ingest::check_fixture_mode(
+            self.config.ingest_strategy,
+            self.config.retrieval_path_override,
+        )?;
         self.load_expansion_cache()?;
         let questions_all = crate::dataset::load_dataset(&self.config.dataset_path)?;
         let questions = self.filter_questions(&questions_all);
@@ -270,6 +305,7 @@ impl AccuracyEval {
             RetrievalPath::Tact => "tact",
             RetrievalPath::Graph => "graph",
             RetrievalPath::Cascade => "cascade",
+            RetrievalPath::Harmony => "harmony",
         };
         let checkpoint_path = self.config.work_dir.join("checkpoint.json");
         let judge_rubric_fingerprint = crate::judge::rubric_fingerprint();
@@ -458,17 +494,25 @@ impl AccuracyEval {
     /// Run a single question: ingest, retrieve, act, judge.
     fn eval_single(&self, question: &Question, category: Category) -> Result<SingleResult> {
         let start = std::time::Instant::now();
-        let brain_dir = self
-            .config
-            .work_dir
-            .join(format!("brain_{}", question.question_id));
+        // An interrupted question may leave a partially ingested database.
+        // Never reopen it on resume or mix old labeled keys with blind keys.
+        let temp;
+        let brain_dir = if self.config.ingest_strategy == IngestStrategy::PerTurnLabeled {
+            std::fs::create_dir_all(&self.config.work_dir)?;
+            temp = tempfile::tempdir_in(&self.config.work_dir)?;
+            temp.path().to_owned()
+        } else {
+            self.config
+                .work_dir
+                .join(format!("brain_{}", question.question_id))
+        };
 
         // Ingest
         let brain = ingest::ingest_question(question, &brain_dir, self.config.ingest_strategy)?;
 
         // Apply descriptions for FTS enrichment (if provided)
         if let Some(ref descs) = self.descriptions {
-            let _ = crate::describe::apply_descriptions(&brain, descs);
+            ingest::apply_descriptions(&brain, question, self.config.ingest_strategy, descs)?;
         }
 
         // Classify question shape first — it gates expansion below and routes
@@ -618,6 +662,15 @@ impl AccuracyEval {
                 )?;
                 (formatted, hits, Some(telemetry))
             }
+            RetrievalPath::Harmony => {
+                let (formatted, hits) = retrieval::retrieve_harmony(
+                    &brain,
+                    &retrieval_query,
+                    &self.config.retrieval,
+                    question_date,
+                )?;
+                (formatted, hits, None)
+            }
         };
         let retrieval_wall_ms = retrieval_start.elapsed().as_millis() as u64;
         let memory_count = memories.len();
@@ -625,7 +678,10 @@ impl AccuracyEval {
         // Fallback: extract session IDs from "--- Session <id> ---" headers
         // or keys from "[date] [wing/hall] key: content" flat format.
         let memory_keys: Vec<String> = if !raw_hits.is_empty() {
-            raw_hits.iter().map(|h| h.key.clone()).collect()
+            raw_hits
+                .iter()
+                .map(|h| ingest::report_key(question, self.config.ingest_strategy, &h.key))
+                .collect::<Result<_>>()?
         } else {
             memories
                 .iter()
@@ -1074,6 +1130,59 @@ mod tests {
                 haystack_dates: vec!["2023/03/01 (Wed) 12:00".into()],
             },
         ]
+    }
+
+    #[test]
+    fn numeric_turn_checkpoint_version_follows_the_effective_renderer() {
+        let mut config = EvalConfig {
+            retrieval_path: RetrievalPath::TopkFts,
+            ..Default::default()
+        };
+        assert!(!config.renders_numbered_turns());
+        config.use_cascade = true;
+        assert!(config.renders_numbered_turns());
+        config.retrieval_path_override = Some(RetrievalPath::Tact);
+        assert!(!config.renders_numbered_turns());
+        config.retrieval_path_override = Some(RetrievalPath::Harmony);
+        config.ingest_strategy = IngestStrategy::PerTurnLabeled;
+        assert!(config.renders_numbered_turns());
+        config.render_mode = RenderMode::TactBlock;
+        assert!(!config.renders_numbered_turns());
+        config.render_mode = RenderMode::SessionGrouped;
+        assert!(config.renders_numbered_turns());
+        config.ingest_strategy = IngestStrategy::PerSession;
+        assert!(!config.renders_numbered_turns());
+    }
+
+    #[test]
+    fn harmony_reports_source_keys_without_showing_them_to_the_reader() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut q = test_questions().pop().unwrap();
+        q.haystack_session_ids[0] = "answer_secret".into();
+        let path = dir.path().join("dataset.json");
+        std::fs::write(&path, serde_json::to_vec(&[q]).unwrap()).unwrap();
+        let config = EvalConfig {
+            dataset_path: path,
+            work_dir: dir.path().join("work"),
+            ingest_strategy: IngestStrategy::PerTurnLabeled,
+            retrieval_path: RetrievalPath::Harmony,
+            retrieval_path_override: Some(RetrievalPath::Harmony),
+            ..Default::default()
+        };
+        let eval = AccuracyEval::new(
+            config,
+            Box::new(MockActor::new("Red")),
+            Box::new(MockJudge::always_pass()),
+        );
+        let report = eval.run().unwrap();
+        assert_eq!(report.clean, 1);
+        let row = &report.results[0];
+        let context = row.actor_context.as_deref().unwrap();
+        assert!(context.contains("--- Session s00000 "));
+        assert!(!context.contains("answer_secret"));
+        assert!(row
+            .retrieved_memory_keys
+            .contains(&"answer_secret:turn:0:user".to_owned()));
     }
 
     #[test]

@@ -11,12 +11,13 @@ keywords = ["memory", "ai-agents", "llm", "retrieval", "recognition"]
 categories = ["data-structures", "database", "text-processing"]
 
 [dependencies]
+spectral-archivist = { path = "../spectral-archivist", default-features = false }
 spectral-core = { path = "../spectral-core" }
 spectral-ingest = { path = "../spectral-ingest" }
 spectral-cascade = { path = "../spectral-cascade" }
-spectral-graph = { path = "../spectral-graph" }
+spectral-graph = { path = "../spectral-graph", default-features = false }
 spectral-tact = { path = "../spectral-tact" }
-spectral-spectrogram = { path = "../spectral-spectrogram", optional = true }
+spectral-spectrogram = { path = "../spectral-spectrogram" }
 spectral-recognition = { path = "../spectral-recognition" }
 chrono = { workspace = true }
 regex = { workspace = true }
@@ -28,13 +29,12 @@ tokio = { workspace = true }
 fastembed = { version = "5", optional = true, default-features = false, features = ["ort-download-binaries-native-tls", "hf-hub-native-tls"] }
 
 [features]
-default = ["http-llm"]
+default = ["http-llm", "spectrogram-legacy"]
 http-llm = ["dep:reqwest"]
 neural-bench = ["dep:fastembed"]
-# Spectrogram-as-recall is retired: 0/500 contexts changed in the Tier-0
-# retrieval oracle (docs/internal/ORACLE_TIER0.md). This off-by-default
-# feature re-exposes the deprecated entry points for historical experiments.
-spectrogram-legacy = ["dep:spectral-spectrogram", "spectral-graph/spectrogram-legacy"]
+# Retained as an enabled-by-default compatibility feature; Spectrography v2 is
+# now compiled as a first-class layer.
+spectrogram-legacy = ["spectral-graph/spectrogram-legacy"]
 
 [dev-dependencies]
 blake3 = { workspace = true }

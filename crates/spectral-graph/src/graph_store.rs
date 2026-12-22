@@ -24,6 +24,11 @@ use spectral_core::visibility::Visibility;
 
 use crate::Error;
 
+mod observations;
+mod sources;
+pub(crate) use sources::GraphView;
+use sources::Origin;
+
 /// A node in the knowledge graph.
 #[derive(Debug, Clone)]
 pub struct Entity {
@@ -106,6 +111,9 @@ pub struct Neighborhood {
 /// SQLite-backed knowledge-graph store.
 pub struct GraphStore {
     conn: Mutex<Connection>,
+    // Read-only handles may be inspecting a database from before the
+    // first writer installed the per-audience origins.
+    origins: bool,
 }
 
 impl std::fmt::Debug for GraphStore {
@@ -132,6 +140,7 @@ impl GraphStore {
         Self::apply_pragmas(&conn)?;
         create_schema(&conn)?;
         Ok(Self {
+            origins: true,
             conn: Mutex::new(conn),
         })
     }
@@ -161,6 +170,7 @@ impl GraphStore {
         let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         conn.busy_timeout(BUSY_TIMEOUT)?;
         Ok(Self {
+            origins: observations::available(&conn)?,
             conn: Mutex::new(conn),
         })
     }
@@ -171,6 +181,7 @@ impl GraphStore {
         conn.busy_timeout(BUSY_TIMEOUT)?;
         create_schema(&conn)?;
         Ok(Self {
+            origins: true,
             conn: Mutex::new(conn),
         })
     }
@@ -204,7 +215,9 @@ impl GraphStore {
                  entity_type = excluded.entity_type,
                  canonical   = excluded.canonical,
                  visibility  = excluded.visibility,
+                 source_version = NULL,
                  created_at  = CASE WHEN entity.visibility = excluded.visibility
+                                    AND entity.source_version IS NULL
                                     THEN entity.created_at ELSE excluded.created_at END,
                  updated_at  = excluded.updated_at,
                  weight      = excluded.weight",
@@ -247,26 +260,7 @@ impl GraphStore {
     /// duplicate edges are permitted (dedup happens on read).
     pub fn insert_triple(&self, triple: &Triple) -> Result<(), Error> {
         let conn = self.lock()?;
-        let doc_id: Option<Vec<u8>> = triple.source_doc_id.map(|b| b.to_vec());
-        conn.execute(
-            "INSERT INTO triple
-                 (from_id, to_id, predicate, confidence, source_doc_id,
-                  source_brain_id, asserted_at, visibility, weight)
-             SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9
-             WHERE EXISTS (SELECT 1 FROM entity WHERE id = ?1)
-               AND EXISTS (SELECT 1 FROM entity WHERE id = ?2)",
-            params![
-                triple.from.as_bytes().to_vec(),
-                triple.to.as_bytes().to_vec(),
-                triple.predicate,
-                triple.confidence,
-                doc_id,
-                triple.source_brain_id.as_bytes().to_vec(),
-                triple.asserted_at.to_rfc3339(),
-                visibility_to_str(triple.visibility),
-                triple.weight,
-            ],
-        )?;
+        observations::assert_edge(&conn, triple, false, None, None)?;
         Ok(())
     }
 
@@ -275,8 +269,8 @@ impl GraphStore {
     ///
     /// Deterministic supersession: the decision is made on the entity pair and
     /// predicate name alone — no embedding, no similarity threshold, no LLM
-    /// call. If a live assertion already points at the *same* object, nothing
-    /// is superseded and nothing is duplicated (idempotent re-assertion). If it
+    /// call. Reasserting a live value at its current or narrower visibility
+    /// is idempotent. An explicit wider assertion starts a new interval. If it
     /// points at a different object, that row's validity interval is closed at
     /// `asserted_at` and the new assertion becomes the live one.
     ///
@@ -304,53 +298,7 @@ impl GraphStore {
     ) -> Result<usize, Error> {
         let mut conn = self.lock()?;
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        let from = triple.from.as_bytes().to_vec();
-        let to = triple.to.as_bytes().to_vec();
-        let now = triple.asserted_at.to_rfc3339();
-
-        // Already live with this exact object → idempotent no-op.
-        let already: i64 = tx.query_row(
-            "SELECT COUNT(*) FROM triple
-             WHERE from_id = ?1 AND predicate = ?2 AND to_id = ?3 AND valid_to IS NULL",
-            params![from, triple.predicate, to],
-            |r| r.get(0),
-        )?;
-        if already > 0 {
-            tx.commit()?;
-            return Ok(0);
-        }
-
-        // Insert FIRST so the retirement can point at the assertion that
-        // caused it; the new row has a different object, so the UPDATE below
-        // cannot match it.
-        let doc_id: Option<Vec<u8>> = triple.source_doc_id.map(|b| b.to_vec());
-        tx.execute(
-            "INSERT INTO triple
-                 (from_id, to_id, predicate, confidence, source_doc_id,
-                  source_brain_id, asserted_at, visibility, weight, valid_to)
-             SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, NULL
-             WHERE EXISTS (SELECT 1 FROM entity WHERE id = ?1)
-               AND EXISTS (SELECT 1 FROM entity WHERE id = ?2)",
-            params![
-                from,
-                to,
-                triple.predicate,
-                triple.confidence,
-                doc_id,
-                triple.source_brain_id.as_bytes().to_vec(),
-                now,
-                visibility_to_str(triple.visibility),
-                triple.weight,
-            ],
-        )?;
-        let new_rowid = tx.last_insert_rowid();
-
-        let retired = tx.execute(
-            "UPDATE triple
-                SET valid_to = ?1, superseded_by = ?2, superseded_by_agent = ?3
-             WHERE from_id = ?4 AND predicate = ?5 AND to_id <> ?6 AND valid_to IS NULL",
-            params![now, new_rowid, agent, from, triple.predicate, to],
-        )?;
+        let retired = observations::assert_edge(&tx, triple, true, agent, None)?;
         tx.commit()?;
         Ok(retired)
     }
@@ -503,14 +451,19 @@ impl GraphStore {
         as_of: DateTime<Utc>,
     ) -> Result<Vec<Triple>, Error> {
         let all = self.find_triples_including_superseded(from, to, predicate)?;
-        let stamp = as_of.to_rfc3339();
-        Ok(all
-            .into_iter()
-            .filter(|(t, valid_to)| {
-                t.asserted_at <= as_of && valid_to.as_deref().is_none_or(|v| v > stamp.as_str())
-            })
-            .map(|(t, _)| t)
-            .collect())
+        let mut current = Vec::new();
+        for (triple, valid_to) in all {
+            if triple.asserted_at <= as_of
+                && valid_to
+                    .as_deref()
+                    .map(parse_dt)
+                    .transpose()?
+                    .is_none_or(|end| as_of < end)
+            {
+                current.push(triple);
+            }
+        }
+        Ok(current)
     }
 
     /// Find triples matching a pattern. `None` values are wildcards.
@@ -553,8 +506,8 @@ impl GraphStore {
         Ok(out)
     }
 
-    /// Live triples whose provenance `source_doc_id` equals `doc` (R43: the
-    /// triples extracted from one memory).
+    /// Administrative lookup by content hash. May include unrelated copies
+    /// and stale extractions. Use Brain::triples_from_memory for live sources.
     pub fn find_triples_by_doc(&self, doc: &[u8; 32]) -> Result<Vec<Triple>, Error> {
         let conn = self.lock()?;
         let mut stmt = conn.prepare(
@@ -568,6 +521,32 @@ impl GraphStore {
             out.push(r??);
         }
         Ok(out)
+    }
+
+    pub(crate) fn find_triples_by_version(
+        &self,
+        source: spectral_ingest::sqlite_store::encounter::GraphSource,
+        mut view: GraphView<'_>,
+    ) -> Result<Vec<Triple>, Error> {
+        if !self.origins {
+            return Ok(Vec::new());
+        }
+        let reader = self.lock()?;
+        let conn = reader.unchecked_transaction()?;
+        let mut stmt = conn.prepare_cached(
+            "SELECT from_id,to_id,predicate,confidence,source_doc_id,source_brain_id,
+                    asserted_at,visibility,weight,valid_to,superseded_by,source_version
+             FROM triple WHERE source_version=?1 AND source_doc_id=?2 ORDER BY rowid",
+        )?;
+        let mut rows = stmt.query(params![source.version, source.document])?;
+        let mut edges = Vec::new();
+        while let Some(row) = rows.next()? {
+            if let Some((edge, _)) = scoped_edge(&conn, row, &mut view)? {
+                edges.push(edge);
+            }
+        }
+        view.validate()?;
+        Ok(edges)
     }
 
     /// Every assertion matching the pattern, live or retired, paired with its
@@ -646,21 +625,56 @@ impl GraphStore {
         scope: Visibility,
         at: DateTime<Utc>,
     ) -> Result<Neighborhood, Error> {
-        let conn = self.lock()?;
+        let reader = self.lock()?;
+        let conn = reader.unchecked_transaction()?;
+        let mut view = GraphView::new(scope, at, None, None);
+        Ok(self.walk(&conn, start, max_hops, &mut view)?.0)
+    }
+
+    /// Use one graph snapshot and one source cache for the whole query.
+    pub(crate) fn visit_neighborhoods(
+        &self,
+        seeds: impl Iterator<Item = EntityId>,
+        max_hops: u32,
+        mut view: GraphView<'_>,
+        mut visit: impl FnMut(EntityId, Neighborhood, Vec<Option<String>>),
+    ) -> Result<(), Error> {
+        let reader = self.lock()?;
+        let conn = reader.unchecked_transaction()?;
+        for seed in seeds {
+            let (hood, sources) = self.walk(&conn, &seed, max_hops, &mut view)?;
+            if !hood.entities.is_empty() {
+                visit(seed, hood, sources);
+            }
+        }
+        view.validate()
+    }
+
+    fn walk(
+        &self,
+        conn: &Connection,
+        start: &EntityId,
+        max_hops: u32,
+        view: &mut GraphView<'_>,
+    ) -> Result<(Neighborhood, Vec<Option<String>>), Error> {
+        let (scope, at) = (view.scope, view.at);
+        let mut sources = Vec::new();
         let mut truncated = false;
         let mut visited = HashSet::new();
         let mut seen_edges: HashSet<(EntityId, EntityId, String)> = HashSet::new();
         let mut all_entities = Vec::new();
         let mut all_triples = Vec::new();
 
-        let allowed = |e: &Entity| e.visibility.allows(scope) && e.created_at <= at;
-        let Some(seed) = get_entity_conn(&conn, start)?.filter(allowed) else {
-            return Ok(Neighborhood {
-                entities: vec![],
-                triples: vec![],
-                documents: vec![],
-                truncated: false,
-            });
+        let Some(seed) = observations::visible_entity(conn, self.origins, start, view)? else {
+            return Ok((
+                Neighborhood {
+                    entities: vec![],
+                    triples: vec![],
+                    documents: vec![],
+                    truncated: false,
+                },
+                sources,
+            ));
         };
         all_entities.push(seed);
         visited.insert(*start);
@@ -673,10 +687,17 @@ impl GraphStore {
             let mut next_frontier = Vec::new();
             'hop: for id in &frontier {
                 for outgoing in [true, false] {
-                    for triple in find_triples_directed(&conn, id, outgoing, scope, at)? {
+                    // Stop resolving sources as soon as the budget fills.
+                    let mut edges = directed(conn, outgoing, self.origins)?;
+                    let mut rows = edges.query([id.as_bytes().as_slice()])?;
+                    while let Some(row) = rows.next()? {
+                        let Some((triple, source)) = scoped_edge(conn, row, view)? else {
+                            continue;
+                        };
                         let other = if outgoing { triple.to } else { triple.from };
                         if !visited.contains(&other) {
-                            let Some(entity) = get_entity_conn(&conn, &other)?.filter(allowed)
+                            let Some(entity) =
+                                observations::visible_entity(conn, self.origins, &other, view)?
                             else {
                                 continue;
                             };
@@ -686,6 +707,7 @@ impl GraphStore {
                         }
                         let key = (triple.from, triple.to, triple.predicate.clone());
                         if seen_edges.insert(key) {
+                            sources.push(source);
                             all_triples.push(triple);
                         }
                         if all_triples.len() >= Self::MAX_TRIPLES
@@ -716,11 +738,11 @@ impl GraphStore {
         // Sort first: same graph, same documents, every run.
         let mut visited_ordered: Vec<EntityId> = visited.iter().copied().collect();
         visited_ordered.sort_by(|a, b| a.as_bytes().cmp(b.as_bytes()));
-        let mut mentions = conn.prepare(
-            "SELECT d.id, d.source, d.ingested_at, d.visibility, m.extracted_at
-             FROM document d JOIN mention m ON m.doc_id = d.id
-             WHERE m.entity_id = ?1 ORDER BY m.doc_id",
-        )?;
+        let mut mentions = conn.prepare_cached(if self.origins {
+            observations::SCOPED_DOCUMENTS
+        } else {
+            observations::PRIMARY_DOCUMENTS
+        })?;
         'doc_scan: for entity_id in &visited_ordered {
             let mut rows = mentions.query(params![entity_id.as_bytes().as_slice()])?;
             while let Some(row) = rows.next()? {
@@ -738,12 +760,15 @@ impl GraphStore {
             }
         }
 
-        Ok(Neighborhood {
-            entities: all_entities,
-            triples: all_triples,
-            documents: all_documents,
-            truncated,
-        })
+        Ok((
+            Neighborhood {
+                entities: all_entities,
+                triples: all_triples,
+                documents: all_documents,
+                truncated,
+            },
+            sources,
+        ))
     }
 
     /// Upsert a document node.
@@ -806,9 +831,15 @@ impl GraphStore {
     /// is unique).
     pub fn count_mentions(&self, doc_id: &[u8; 32], entity_id: &EntityId) -> Result<usize, Error> {
         let conn = self.lock()?;
+        let sql = if self.origins {
+            "SELECT EXISTS(SELECT 1 FROM mention WHERE doc_id=?1 AND entity_id=?2
+                       UNION ALL SELECT 1 FROM mention_origin WHERE doc_id=?1 AND entity_id=?2)"
+        } else {
+            "SELECT count(*) FROM mention WHERE doc_id=?1 AND entity_id=?2"
+        };
         let n: i64 = conn.query_row(
-            "SELECT count(*) FROM mention WHERE doc_id = ?1 AND entity_id = ?2",
-            params![doc_id.to_vec(), entity_id.as_bytes().to_vec()],
+            sql,
+            params![doc_id.as_slice(), entity_id.as_bytes().as_slice()],
             |r| r.get(0),
         )?;
         Ok(n as usize)
@@ -860,6 +891,7 @@ fn create_schema(conn: &Connection) -> Result<(), Error> {
          CREATE INDEX IF NOT EXISTS idx_mention_entity ON mention(entity_id);",
     )?;
     migrate_bitemporal_triple(conn)?;
+    observations::install(conn)?;
     Ok(())
 }
 
@@ -931,38 +963,47 @@ fn get_entity_conn(conn: &Connection, id: &EntityId) -> Result<Option<Entity>, E
     .transpose()
 }
 
-fn find_triples_directed(
+fn directed(
     conn: &Connection,
-    id: &EntityId,
     outgoing: bool,
-    scope: Visibility,
-    at: DateTime<Utc>,
-) -> Result<Vec<Triple>, Error> {
-    let sql = if outgoing {
-        "SELECT from_id, to_id, predicate, confidence, source_doc_id,
-                source_brain_id, asserted_at, visibility, weight, valid_to
-         FROM triple WHERE from_id = ?1"
+    origins: bool,
+) -> Result<rusqlite::CachedStatement<'_>, Error> {
+    let endpoint = if outgoing { "from_id" } else { "to_id" };
+    // A read-only database may predate supersession and source versions.
+    let links = if origins {
+        "superseded_by, source_version"
     } else {
-        "SELECT from_id, to_id, predicate, confidence, source_doc_id,
-                source_brain_id, asserted_at, visibility, weight, valid_to
-         FROM triple WHERE to_id = ?1"
+        "NULL, NULL"
     };
-    let mut stmt = conn.prepare(sql)?;
-    let mut rows = stmt.query(params![id.as_bytes().to_vec()])?;
-    let mut out = Vec::new();
-    while let Some(row) = rows.next()? {
-        let triple = triple_from_row(row)?;
-        if !triple.visibility.allows(scope) || triple.asserted_at > at {
-            continue;
-        }
-        if let Some(until) = row.get::<_, Option<String>>(9)? {
-            if parse_dt(&until)? <= at {
-                continue;
-            }
-        }
-        out.push(triple);
+    Ok(conn.prepare_cached(&format!(
+        "SELECT from_id, to_id, predicate, confidence, source_doc_id,
+                source_brain_id, asserted_at, visibility, weight, valid_to, {links}
+         FROM triple WHERE {endpoint}=?1 ORDER BY rowid"
+    ))?)
+}
+
+fn scoped_edge(
+    conn: &Connection,
+    row: &rusqlite::Row<'_>,
+    view: &mut GraphView<'_>,
+) -> Result<Option<(Triple, Option<String>)>, Error> {
+    let triple = triple_from_row(row)?;
+    if !triple.visibility.allows(view.scope) || triple.asserted_at > view.at {
+        return Ok(None);
     }
-    Ok(out)
+    if let Some(until) = row.get::<_, Option<String>>(9)? {
+        if parse_dt(&until)? <= view.at
+            && !observations::hidden_replacement(conn, &triple, row.get(10)?, view)?
+        {
+            return Ok(None);
+        }
+    }
+    let source = match view.origin(row.get(11)?, triple.source_doc_id.as_ref())? {
+        None => return Ok(None),
+        Some(Origin::Independent) => None,
+        Some(Origin::Memory(key)) => Some(key.to_owned()),
+    };
+    Ok(Some((triple, source)))
 }
 
 // --- Row parsing (each returns Result<T, Error> wrapped so rusqlite closures stay infallible) ---

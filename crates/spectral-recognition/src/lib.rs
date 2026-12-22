@@ -38,7 +38,7 @@
 //! (default features) is the audit: no reqwest, no fastembed, no ort.
 
 mod conflict;
-pub use conflict::RecognitionConflict;
+pub use conflict::{detect_conflict, RecognitionConflict};
 pub mod eval;
 mod extract;
 pub mod minhash;
@@ -75,10 +75,10 @@ pub struct RecognitionConfig {
     /// Target zone: peaks pair only within this token distance. One-sided —
     /// dropout shrinks distances, so surviving pairs never fall out.
     pub pair_window: usize,
-    /// Winnowing k-gram size in tokens.
+    /// Winnowing k-gram size in tokens. Zero disables this channel.
     pub kgram: usize,
-    /// Winnowing window size. Guarantee: shared runs >= window + kgram - 1
-    /// tokens are always detected.
+    /// Winnowing window size. Zero disables this channel. With both sizes
+    /// positive, shared runs >= window + kgram - 1 tokens are detected.
     pub window: usize,
     /// MinHash lexical-similarity channel (widely-accepted near-duplicate
     /// sketch). Set `minhash.weight = 0.0` to disable.
@@ -207,7 +207,7 @@ impl<S: RecognitionStore> RecognitionEngine<S> {
         if self.store.is_enrolled(memory_id)? {
             return Ok(());
         }
-        let mut prints = fingerprint_stimulus_with(content, &self.config, self.term_idf());
+        let (mut prints, set) = extract::channels(content, &self.config, self.term_idf());
         // A repeated run can win several nonconsecutive windows. It is
         // still one posting for this memory, as in SQLite's unique index.
         // Keep every occurrence in the stimulus when probing.
@@ -221,8 +221,7 @@ impl<S: RecognitionStore> RecognitionEngine<S> {
         // becomes a candidate — maximal recall, which matters for heavily
         // degraded re-encounters. (MinHash-LSH banding remains available in
         // `minhash` for larger-scale deployments.)
-        if self.config.minhash.weight > 0.0 {
-            let set = minhash::shingle_set(content, self.config.minhash.shingle);
+        if let Some(set) = set {
             let _ = self.store.index_minhash(memory_id, &set, &set);
         }
         Ok(())
@@ -249,27 +248,20 @@ impl<S: RecognitionStore> RecognitionEngine<S> {
             gram_hashes: Vec::new(),
             token_count: 0,
         };
-        // One decision, read twice. Written as two separate comparisons this
-        // was untestable: at zero weight each site alone is unobservable — the
-        // first computes shingles nothing indexes, the second indexes an empty
-        // set — while together they are observable. A single binding makes the
-        // gate one thing that can be got wrong, and therefore one thing a test
-        // can pin.
-        let minhash_on = self.config.minhash.weight > 0.0;
-        let mut shingles: std::collections::HashSet<u64> = std::collections::HashSet::new();
+        let mut shingles: Option<Vec<u64>> = None;
         let mut any = false;
         for part in parts {
             if part.trim().is_empty() {
                 continue;
             }
             any = true;
-            let p = fingerprint_stimulus_with(part, &self.config, self.term_idf());
+            let (p, part_set) = extract::channels(part, &self.config, self.term_idf());
             merged.peaks.extend(p.peaks);
             merged.pair_hashes.extend(p.pair_hashes);
             merged.gram_hashes.extend(p.gram_hashes);
             merged.token_count += p.token_count;
-            if minhash_on {
-                shingles.extend(minhash::shingle_set(part, self.config.minhash.shingle));
+            if let Some(set) = part_set {
+                shingles.get_or_insert_with(Vec::new).extend(set);
             }
         }
         if !any {
@@ -282,8 +274,11 @@ impl<S: RecognitionStore> RecognitionEngine<S> {
         merged.gram_hashes.sort_by_key(|(h, _)| *h);
         merged.gram_hashes.dedup_by_key(|(h, _)| *h);
         self.store.index_memory(memory_id, &merged)?;
-        if minhash_on {
-            let set: Vec<u64> = shingles.into_iter().collect();
+        if let Some(mut set) = shingles {
+            // The default store merges two sorted arrays for containment.
+            // Preserve the same invariant as single-part enrollment.
+            set.sort_unstable();
+            set.dedup();
             let _ = self.store.index_minhash(memory_id, &set, &set);
         }
         Ok(())
@@ -310,7 +305,7 @@ impl<S: RecognitionStore> RecognitionEngine<S> {
         stimulus: &str,
         scope: Option<&HashSet<String>>,
     ) -> Result<RecognitionResult> {
-        let prints = fingerprint_stimulus_with(stimulus, &self.config, self.term_idf());
+        let (prints, shingles) = extract::channels(stimulus, &self.config, self.term_idf());
         let mut pair_matches = self.store.lookup_pairs(&prints.pair_hashes)?;
         let mut gram_matches = self.store.lookup_grams(&prints.gram_hashes)?;
         let enrolled = if let Some(ids) = scope {
@@ -344,8 +339,7 @@ impl<S: RecognitionStore> RecognitionEngine<S> {
         };
 
         // Count normalized shingle intersections using the inverted index.
-        let minhash_matches = if self.config.minhash.weight > 0.0 {
-            let probe_set = minhash::shingle_set(stimulus, self.config.minhash.shingle);
+        let minhash_matches = if let Some(probe_set) = shingles {
             match self.store.shingle_matches(&probe_set) {
                 Ok(mut matches) => {
                     if let Some(ids) = scope {
@@ -382,9 +376,7 @@ impl RecognitionEngine<SqliteRecognitionStore> {
         if self.store.current(id, content_hash)? {
             return Ok(());
         }
-        let prints = fingerprint_stimulus_with(content, &self.config, self.term_idf());
-        let set = (self.config.minhash.weight > 0.0)
-            .then(|| minhash::shingle_set(content, self.config.minhash.shingle));
+        let (prints, set) = extract::channels(content, &self.config, self.term_idf());
         self.store
             .replace(id, content_hash, &prints, set.as_deref())
     }
@@ -723,5 +715,58 @@ mod tests {
             deploy.gram_hits > 0,
             "verbatim run must produce winnowed-gram hits"
         );
+    }
+}
+
+#[cfg(test)]
+mod channel_tests {
+    use super::*;
+
+    #[test]
+    fn multi_part_enrollment_indexes_the_sorted_union_without_boundary_shingles() -> Result<()> {
+        let parts = [
+            "Identify the owner before sending a reminder in March",
+            "Schedule the blue ferry to Sydney for May",
+            "the owner before sending a reminder",
+        ];
+        let mut engine = RecognitionEngine::new(
+            InMemoryRecognitionStore::default(),
+            RecognitionConfig::default(),
+        );
+        engine.enroll_parts("both", &parts)?;
+        let mut expected: Vec<_> = parts
+            .iter()
+            .flat_map(|s| minhash::shingle_set(s, 2))
+            .collect();
+        expected.sort_unstable();
+        expected.dedup();
+        let matches = engine.store().shingle_matches(&expected)?;
+        assert_eq!(matches.len(), 1);
+        assert_eq!(matches[0].similarity, 1.0);
+        let via = engine.store().lookup_minhash(&expected)?;
+        assert_eq!(via[0].1, expected);
+        assert!(engine
+            .store()
+            .shingle_matches(&minhash::shingle_set("March Schedule", 2))?
+            .is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn zero_gram_parameters_disable_only_the_winnowing_channel() {
+        let text = "The April order for Boston should leave the harbour on time";
+        let reference = fingerprint_stimulus(text, &RecognitionConfig::default());
+        assert!(!reference.gram_hashes.is_empty());
+        for (kgram, window) in [(0, 2), (2, 0), (0, 0)] {
+            let config = RecognitionConfig {
+                kgram,
+                window,
+                ..Default::default()
+            };
+            let probe = fingerprint_stimulus(text, &config);
+            assert!(probe.gram_hashes.is_empty());
+            assert_eq!(probe.peaks, reference.peaks);
+            assert_eq!(probe.pair_hashes, reference.pair_hashes);
+        }
     }
 }

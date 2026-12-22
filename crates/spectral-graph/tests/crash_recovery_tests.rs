@@ -1,31 +1,9 @@
-//! Crash-recovery tests for Spectral Brain.
-//!
-//! These tests verify what happens when a brain is dropped mid-operation
-//! and then reopened. The goal is to prove either that writes are atomic
-//! (all-or-nothing) or to document the exact failure mode.
-//!
-//! # Findings
-//!
-//! ## SQLite (memory store)
-//! SQLite with WAL mode provides per-statement atomicity. Each INSERT is
-//! atomic. However, `MemoryStore::write()` does multiple INSERTs (one for
-//! the memory, then one per fingerprint) without an explicit transaction.
-//! If the process crashes between them, the memory exists but some
-//! fingerprints may be missing. This is the "orphan memory" scenario.
-//!
-//! In practice, SQLite WAL + `PRAGMA synchronous = NORMAL` means data
-//! written before the crash is durable. The risk is partial fingerprint
-//! sets, not data corruption.
-//!
-//! ## Kuzu (graph store)
-//! `Brain::assert()` does three separate Kuzu operations (upsert subject,
-//! upsert object, insert triple). Each is its own connection+statement.
-//! Kuzu doesn't expose user-facing transactions in its Rust API. If the
-//! process crashes between operations, entities may exist without their
-//! connecting triple. This is a "dangling entity" scenario.
-//!
-//! Since `upsert_entity` is idempotent, re-running the assert after
-//! recovery will fix the state.
+//! Verify committed work across drops and reopens. These tests do not
+//! simulate a process kill or power loss. The graph assertion, its endpoints,
+//! and functional retirement share one transaction. Document ingestion and
+//! its mentions also commit together. See scoped_assertions for forced
+//! failures. Memory rows and their fingerprint links share a transaction
+//! in memory.db, separate from graph and recognition databases.
 
 use std::path::PathBuf;
 
@@ -104,9 +82,7 @@ fn brain_reopens_after_drop_during_remember() {
 
 /// Verify that a brain can be reopened after an abrupt drop during assert().
 ///
-/// Brain::assert() does three Kuzu operations: upsert subject, upsert
-/// object, insert triple. If all three complete before drop, the data
-/// should survive reopen.
+/// After commit both endpoints and the edge should survive a reopen.
 #[test]
 fn brain_reopens_after_drop_during_assert() {
     let tmp = TempDir::new().unwrap();
@@ -132,8 +108,7 @@ fn brain_reopens_after_drop_during_assert() {
 }
 
 /// Verify that a brain can be reopened after an abrupt drop during
-/// ingest_document(). Document ingestion writes a Document node plus
-/// one Mentions edge per matched entity — multiple Kuzu operations.
+/// ingest_document(). The document and mentions are read back together.
 #[test]
 fn brain_reopens_after_drop_during_ingest_document() {
     let tmp = TempDir::new().unwrap();
@@ -168,18 +143,8 @@ fn brain_reopens_after_drop_during_ingest_document() {
     }
 }
 
-/// Test what happens when a memory is written but fingerprints are
-/// partially missing ("orphan memory").
-///
-/// LIMITATION: SqliteStore::write() does not wrap the memory INSERT and
-/// fingerprint INSERTs in a single transaction. A crash between the two
-/// leaves a memory without all its fingerprints. This doesn't cause
-/// corruption — the memory is still retrievable via FTS — but fingerprint-
-/// based retrieval may miss it until the next ingest pairs it again.
-///
-/// This test verifies the brain handles this gracefully on reopen:
-/// the orphan memory is readable, and a subsequent remember() with a
-/// different key can still generate fingerprints pairing against it.
+/// Previously committed memories remain available as peers for new
+/// fingerprints after reopening. A first memory without peers has no links.
 #[test]
 fn fingerprint_orphan_detection() {
     let tmp = TempDir::new().unwrap();
@@ -210,10 +175,7 @@ fn fingerprint_orphan_detection() {
     {
         let brain = Brain::open(brain_config(&tmp)).unwrap();
 
-        // LIMITATION: We can't easily test a partial-fingerprint state
-        // without injecting a fault into SqliteStore::write(). Instead,
-        // we verify the graceful case: both memories survived, and a
-        // third memory can still generate fingerprints pairing with them.
+        // Verify both earlier peers remain reachable after reopening.
         let r = brain
             .remember_with(
                 "third-memory",

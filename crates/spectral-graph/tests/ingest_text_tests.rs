@@ -356,3 +356,58 @@ fn ingest_text_custom_memory_key() {
     // The memory key is hashed into the ID, so just verify it went through
     assert!(!result.memory.memory_id.is_empty());
 }
+
+#[test]
+fn accepted_extractions_follow_the_stored_source_and_its_audience() -> anyhow::Result<()> {
+    let dir = TempDir::new()?;
+    let b = brain_with_llm(&dir, Box::new(MockLlmClient {
+        canned_response: r#"{"triples":[{"subject":"Mark","predicate":"studies","object":"Library","confidence":0.9}]}"#.into(),
+    }));
+    let body = "Mark studies the library.";
+    let opts = |key: &str, visibility| IngestTextOpts {
+        visibility,
+        memory_key: Some(key.into()),
+        ..Default::default()
+    };
+    // A failed primary write cannot leave a graph-only claim behind.
+    b.remember_with(
+        "shared",
+        "Earlier text",
+        spectral_graph::brain::RememberOpts {
+            visibility: Visibility::Public,
+            ..Default::default()
+        },
+    )?;
+    assert!(b
+        .ingest_text(body, opts("shared", Visibility::Private))
+        .is_err());
+    assert!(b
+        .recall_graph("Mark", Visibility::Private)?
+        .seed_entities
+        .is_empty());
+    let report = b.ingest_text(body, opts("diary", Visibility::Private))?;
+    assert_eq!(report.triples_asserted, 1);
+    assert_eq!(b.triples_from_memory(&report.memory.memory_id)?.len(), 1);
+    assert_eq!(
+        b.recall_graph("Mark", Visibility::Private)?.triple_sources,
+        [Some("diary".to_owned())]
+    );
+    assert!(b
+        .recall_graph("Mark", Visibility::Public)?
+        .triples
+        .is_empty());
+    // Requesting a wider label on a replay cannot publish its contents.
+    assert!(b
+        .ingest_text(body, opts("diary", Visibility::Public))
+        .is_err());
+    assert!(b
+        .recall_graph("Mark", Visibility::Public)?
+        .seed_entities
+        .is_empty());
+    b.forget("diary")?;
+    assert!(b
+        .recall_graph("Mark", Visibility::Private)?
+        .seed_entities
+        .is_empty());
+    Ok(())
+}

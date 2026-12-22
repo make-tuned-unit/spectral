@@ -35,7 +35,8 @@ pub struct TactConfig {
     pub min_words: usize,
     /// Maximum results to return.
     pub max_results: usize,
-    /// Maximum characters in the context bundle (~tokens * 4).
+    /// UTF-8 byte budget for the evidence itself, including separators
+    /// and any truncation marker. The fixed wrapper is separate.
     pub max_context_chars: usize,
     /// Wing detection rules: (regex_pattern, wing_name).
     pub wing_rules: Vec<(String, String)>,
@@ -135,7 +136,14 @@ pub async fn retrieve_memories(
     config: &TactConfig,
     store: &dyn MemoryStore,
 ) -> anyhow::Result<TactResult> {
-    retrieve_inner(user_msg, None, config, store, Visibility::Private, false).await
+    retrieve_inner(
+        user_msg,
+        None,
+        config,
+        extractor::Source::Visible(store, Visibility::Private),
+        false,
+    )
+    .await
 }
 
 /// [`retrieve_memories`] for one audience, with an **ambient wing hint**.
@@ -157,7 +165,14 @@ pub async fn retrieve_memories_scoped(
     store: &dyn MemoryStore,
     visibility: Visibility,
 ) -> anyhow::Result<TactResult> {
-    retrieve_inner(user_msg, wing_hint, config, store, visibility, false).await
+    retrieve_inner(
+        user_msg,
+        wing_hint,
+        config,
+        extractor::Source::Visible(store, visibility),
+        false,
+    )
+    .await
 }
 
 /// Run the full TACT retrieval pipeline with no visibility boundary.
@@ -177,18 +192,42 @@ pub async fn retrieve_scoped(
     store: &dyn MemoryStore,
     visibility: Visibility,
 ) -> anyhow::Result<TactResult> {
-    retrieve_inner(user_msg, None, config, store, visibility, true).await
+    retrieve_inner(
+        user_msg,
+        None,
+        config,
+        extractor::Source::Visible(store, visibility),
+        true,
+    )
+    .await
+}
+
+/// Classify and retrieve with a single evidence window across all tiers.
+/// The caller can use the same reader for any supplementary word search.
+pub async fn retrieve_memories_in(
+    user_msg: &str,
+    wing_hint: Option<&str>,
+    config: &TactConfig,
+    reader: spectral_ingest::sqlite_store::encounter::RecallReader<'_>,
+) -> anyhow::Result<TactResult> {
+    retrieve_inner(
+        user_msg,
+        wing_hint,
+        config,
+        extractor::Source::Prior(reader),
+        false,
+    )
+    .await
 }
 
 async fn retrieve_inner(
     user_msg: &str,
     wing_hint: Option<&str>,
     config: &TactConfig,
-    store: &dyn MemoryStore,
-    visibility: Visibility,
+    source: extractor::Source<'_>,
     build_context_block: bool,
 ) -> anyhow::Result<TactResult> {
-    if user_msg.split_whitespace().count() < config.min_words {
+    if user_msg.split_whitespace().take(config.min_words).count() < config.min_words {
         return Ok(TactResult {
             method: RetrievalMethod::Skipped,
             wing: None,
@@ -204,8 +243,7 @@ async fn retrieve_inner(
         .or_else(|| wing_hint.map(|w| w.to_string()));
     let hall = classifier::detect_hall(user_msg, &config.hall_rules);
 
-    let (memories, method) =
-        extractor::search(user_msg, &wing, &hall, config, store, visibility).await?;
+    let (memories, method) = extractor::search_from(user_msg, &wing, &hall, config, source).await?;
 
     if memories.is_empty() {
         return Ok(TactResult {
@@ -235,43 +273,64 @@ async fn retrieve_inner(
 /// Format the system-prompt injection block for a set of memories. The single
 /// source of truth for the block's shape, so a caller that filters `memories`
 /// (e.g. by visibility) can rebuild `context_block` and be sure the formatted
-/// text can never contain a dropped memory. Returns `""` for an empty set.
+/// text can never contain a dropped memory. Returns an empty string when
+/// there is no evidence or no entry fits the supplied byte budget.
 pub fn format_context_block(memories: &[MemoryHit], max_context_chars: usize) -> String {
-    if memories.is_empty() {
-        return String::new();
-    }
     let bundle = build_context_bundle(memories, max_context_chars);
+    if bundle.is_empty() {
+        return bundle;
+    }
     format!("\n--- MEMORY CONTEXT (via TACT) ---\n{bundle}\n--- END MEMORY CONTEXT ---\n")
 }
 
-fn build_context_bundle(memories: &[MemoryHit], max_chars: usize) -> String {
-    let mut parts = Vec::new();
-    let mut char_count = 0;
-
+fn build_context_bundle(memories: &[MemoryHit], budget: usize) -> String {
+    const MARK: &str = "...";
+    let mut bundle = String::new();
     for m in memories {
-        let wing = m.wing.as_deref().unwrap_or("unknown");
-        let hall = m.hall.as_deref().unwrap_or("unknown");
-        let entry = format!("[{}/{}] {}: {}", wing, hall, m.key, m.content);
-
-        if char_count + entry.len() > max_chars {
-            let remaining = max_chars.saturating_sub(char_count);
-            if remaining > 50 {
-                // Back off to a UTF-8 char boundary — a raw byte slice panics
-                // when `remaining` lands inside a multi-byte char (e.g. an em-dash).
-                let mut cut = remaining.min(entry.len());
-                while cut > 0 && !entry.is_char_boundary(cut) {
-                    cut -= 1;
-                }
-                parts.push(format!("{}...", &entry[..cut]));
-            }
+        let parts = [
+            "[",
+            m.wing.as_deref().unwrap_or("unknown"),
+            "/",
+            m.hall.as_deref().unwrap_or("unknown"),
+            "] ",
+            &m.key,
+            ": ",
+            &m.content,
+        ];
+        let remaining = budget
+            .saturating_sub(bundle.len())
+            .saturating_sub(usize::from(!bundle.is_empty()));
+        let clip = parts.iter().map(|part| part.len()).sum::<usize>() > remaining;
+        // Keep the minimum partial-entry size. Never append a separator
+        // without an entry or allocate a copy of a multi-megabyte source.
+        if clip && remaining <= 50 {
             break;
         }
-
-        char_count += entry.len() + 1;
-        parts.push(entry);
+        if !bundle.is_empty() {
+            bundle.push('\n');
+        }
+        let mut left = if clip {
+            remaining - MARK.len()
+        } else {
+            remaining
+        };
+        for part in parts {
+            if part.len() > left {
+                while !part.is_char_boundary(left) {
+                    left -= 1;
+                }
+                bundle.push_str(&part[..left]);
+                break;
+            }
+            bundle.push_str(part);
+            left -= part.len();
+        }
+        if clip {
+            bundle.push_str(MARK);
+            break;
+        }
     }
-
-    parts.join("\n")
+    bundle
 }
 
 #[cfg(test)]
@@ -446,8 +505,8 @@ mod context_block_contract {
             for budget in [60usize, 61, 62, 63, 64, 100, 137, 200] {
                 let bundle = build_context_bundle(&[hit("k1", &content)], budget);
                 assert!(
-                    bundle.len() <= budget + 3,
-                    "{filler:?} at budget {budget}: clipped entry is {} bytes,                      over budget even allowing for the \"...\" marker",
+                    bundle.len() <= budget,
+                    "{filler:?} at budget {budget}: {} bytes including the marker",
                     bundle.len()
                 );
             }
@@ -492,7 +551,7 @@ mod context_block_contract {
             "the third memory was emitted whole despite the budget being spent"
         );
         assert!(
-            bundle.len() <= 150 + 3,
+            bundle.len() <= 150,
             "cumulative output is {} bytes against a 150 budget",
             bundle.len()
         );
@@ -507,6 +566,24 @@ mod context_block_contract {
             bundle.ends_with("..."),
             "a clipped entry is not marked: {bundle}"
         );
+    }
+
+    #[test]
+    fn delimiters_are_omitted_when_the_body_does_not_fit() {
+        let rows = [hit("one", "unavailable")];
+        assert!(format_context_block(&rows, 0).is_empty());
+        assert_eq!(build_context_bundle(&rows, 0), "");
+        let mut long = rows[0].clone();
+        long.content = "☀晴れ🙂".repeat(200);
+        for limit in 0..200 {
+            let bundle = build_context_bundle(&[rows[0].clone(), long.clone()], limit);
+            assert!(
+                bundle.len() <= limit,
+                "{} bytes in a {} byte budget",
+                bundle.len(),
+                limit
+            );
+        }
     }
 
     /// Multiple entries are newline-separated, which is the shape a caller

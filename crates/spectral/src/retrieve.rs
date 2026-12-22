@@ -268,6 +268,19 @@ pub fn retrieve(brain: &Brain, query: &str, plan: &RetrievePlan<'_>) -> Result<R
                 .recall_cascade_scoped(query, &plan.context, &cfg, plan.visibility)?
                 .merged_hits
         }
+        RetrievalRoute::Harmony => {
+            brain
+                .harmony_search(
+                    None,
+                    query,
+                    plan.visibility,
+                    &plan.context,
+                    &crate::HarmonyConfig::full(),
+                    output_k * widen,
+                    200_000,
+                )?
+                .hits
+        }
     };
     let candidates_considered = hits.len();
 

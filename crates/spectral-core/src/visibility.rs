@@ -77,6 +77,18 @@ pub enum Visibility {
 }
 
 impl Visibility {
+    /// Interpret the label on a *piece of content*. Legacy and unknown
+    /// labels remain private. Never use this for caller clearance, where
+    /// Private would grant access to all records. Reject unknown scopes.
+    pub fn from_content_label(label: &str) -> Self {
+        match label {
+            "team" => Self::Team,
+            "org" => Self::Org,
+            "public" => Self::Public,
+            _ => Self::Private,
+        }
+    }
+
     /// Returns `true` if content at this visibility level can be shared
     /// into a context with the given clearance.
     ///

@@ -353,8 +353,8 @@ fn a_failed_change_blocks_search_until_an_update_succeeds() {
     assert!(index.insert(twice).is_err());
     assert!(index.search("ferry", 5, DocumentRanking::Bm25).is_err());
     assert!(!index.matches_rows([("a", "", "ferry plan")].into_iter(), Visibility::Public));
-    // The first "c" was half added: fragments, but no words. A retry that
-    // still holds it must not keep that half.
+    // Even if "c" was already posted before failure, the next update must
+    // recover first and rebuild it exactly once.
     let rows = [("a", "", "ferry plan"), ("c", "", "x")];
     index.update(rows).unwrap();
     let fresh = DocumentIndex::build(rows).unwrap();
@@ -364,4 +364,186 @@ fn a_failed_change_blocks_search_until_an_update_succeeds() {
         index.search("x", 5, DocumentRanking::Bm25).unwrap().len(),
         1
     );
+}
+
+// The native tokenizer is exclusively borrowed for each batch. A nested
+// query must take the independent SQL path, even within the same thread.
+fn through_sql<T>(run: impl FnOnce() -> T) -> T {
+    porter::batch(|_| {
+        assert!(porter::batch(|_| Some(())).is_none());
+        Some(run())
+    })
+    .expect("bundled SQLite FTS5 tokenizer")
+}
+
+#[test]
+fn porter_and_sql_agree_on_term_order_counts_boundaries_and_reentry() {
+    let terms = [
+        "",
+        " ",
+        "Alpha\0BETA",
+        "naïve NAÏVE cafes cafés",
+        "İI Øø ẞß",
+        "🤝 Ελληνικά \u{feff}試行",
+        "re-running RUNS... running",
+        "x_86_v2.3",
+        "e\u{301} ε\u{301} \u{1f600}",
+        "\u{2028}carriage\r\nreturn",
+    ];
+    let mut rows: Vec<_> = terms.iter().map(|s| s.to_string()).collect();
+    let mut rng = Rng(987_654_321);
+    for n in 0..128 {
+        let mut s = text(&mut rng, n);
+        for _ in 0..16 {
+            s.push(char::from_u32(rng.below(0x110000) as u32).unwrap_or('\0'));
+        }
+        rows.push(s);
+    }
+    rows.push("v".repeat(32_768));
+    let input = || rows.iter().map(String::as_str);
+    let direct = porter::batch(|batch| {
+        input()
+            .map(|line| Some(batch.tokens(line)?.map(str::to_owned).collect::<Vec<_>>()))
+            .collect::<Option<Vec<_>>>()
+    })
+    .unwrap();
+    let read = || {
+        (
+            ordered_doc_terms(input()).unwrap(),
+            stem_batch(input()).unwrap(),
+            input().map(|s| query_terms(s).unwrap()).collect::<Vec<_>>(),
+        )
+    };
+    let sql = through_sql(read);
+    assert_eq!(direct, sql.0);
+    assert_eq!(read(), sql);
+    let over = "X".repeat(32_769);
+    assert!(porter::batch(|b| b.tokens(&over).map(|_| ())).is_none());
+    let mixed = ["before", &over, "after"];
+    assert_eq!(
+        ordered_doc_terms(mixed).unwrap(),
+        through_sql(|| ordered_doc_terms(mixed)).unwrap()
+    );
+    assert_eq!(
+        query_terms(&over).unwrap(),
+        through_sql(|| query_terms(&over)).unwrap()
+    );
+}
+
+#[test]
+fn native_and_sql_search_agree_before_and_after_replacing_records() {
+    let mut rng = Rng(317_273);
+    let mut docs = (0..90)
+        .map(|i| row(&format!("id{i}"), &text(&mut rng, i)))
+        .collect::<Vec<_>>();
+    let mut direct = DocumentIndex::build([]).unwrap();
+    let mut sql = DocumentIndex::build([]).unwrap();
+    let mut messages = ConversationIndex::build_scoped(Vec::new(), Visibility::Public).unwrap();
+    let mut control = messages.clone();
+    for pass in 0..3 {
+        let rows = || {
+            docs.iter()
+                .map(|(k, t, b)| (k.as_str(), t.as_str(), b.as_str()))
+        };
+        let turns = || {
+            rows()
+                .enumerate()
+                .map(|(i, (key, _, text))| ConversationRow {
+                    key,
+                    conversation: Some("current"),
+                    text,
+                    at: chrono::DateTime::from_timestamp(i as i64, 0),
+                })
+                .collect::<Vec<_>>()
+        };
+        direct.update(rows()).unwrap();
+        messages.update(turns()).unwrap();
+        through_sql(|| {
+            sql.update(rows()).unwrap();
+            control.update(turns()).unwrap();
+        });
+        assert_eq!(canonical(&direct), canonical(&sql));
+        for q in queries(&mut rng, pass + 90) {
+            assert_eq!(hits(&direct, &q), through_sql(|| hits(&sql, &q)));
+            assert_eq!(
+                messages.search(&q, 12, 6000).unwrap(),
+                through_sql(|| control.search(&q, 12, 6000)).unwrap()
+            );
+        }
+        docs.drain(..9);
+        docs[14] = row(&docs[14].0, &text(&mut rng, 100 + pass));
+        docs[15] = row(
+            &format!("new-{pass}"),
+            "Running café\nΔοκιμή. 東京 skyline.",
+        );
+        docs.reverse();
+    }
+}
+
+#[test]
+fn bulk_edits_compact_holes_without_changing_evidence_or_recounting_terms() {
+    let mut rng = Rng(77813);
+    let mut docs: Vec<_> = (0..271)
+        .map(|i| {
+            row(
+                &format!("user/{i}"),
+                &format!(
+                    "title phrase {i}\nanchor anchor. Café! anchor. {}",
+                    text(&mut rng, i)
+                ),
+            )
+        })
+        .collect();
+    let mut index = DocumentIndex::build([]).unwrap();
+    for (pass, remove, edit, add) in [
+        (0, 0, 0, 0),
+        (1, 7, 0, 0),
+        (2, 56, 70, 34),
+        (3, 0, 242, 0),
+        (4, 163, 1, 2),
+        (5, 999, 0, 0),
+        (6, 0, 0, 96),
+    ] {
+        let count = remove.min(if pass == 0 { 0 } else { docs.len() });
+        docs.drain(..count);
+        let edits = edit.min(docs.len());
+        for (i, (_, title, body)) in docs.iter_mut().enumerate().take(edits) {
+            title.push_str(&format!("update{pass}"));
+            body.push_str(&format!("\nnewly filed step {i}. anchor anchor!"));
+        }
+        for i in 0..add {
+            docs.push(row(&format!("new{pass}/{i}"), &text(&mut rng, i)));
+        }
+        docs.reverse();
+        let rows = || {
+            docs.iter()
+                .map(|(k, t, b)| (k.as_str(), t.as_str(), b.as_str()))
+        };
+        let changes = index.update(rows()).unwrap();
+        let expected = if pass == 0 { docs.len() } else { edits + add };
+        assert_eq!(
+            changes,
+            DocumentChanges {
+                added: expected,
+                removed: count + edits,
+                kept: docs.len() - expected,
+            }
+        );
+        let fresh = DocumentIndex::build(rows()).unwrap();
+        check_invariants(&index);
+        assert_eq!(canonical(&index), canonical(&fresh));
+        for q in [
+            "café anchor",
+            "update3 anchor",
+            "newly filed step",
+            "garden title unseen",
+        ] {
+            assert_eq!(hits(&index, q), hits(&fresh, q));
+        }
+        assert_eq!(index.update(rows()).unwrap().kept, docs.len());
+        assert!(
+            index.norms.get().is_some(),
+            "an unchanged corpus keeps its norms"
+        );
+    }
 }

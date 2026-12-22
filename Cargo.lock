@@ -2639,6 +2639,7 @@ dependencies = [
  "rusqlite",
  "serde",
  "serde_json",
+ "spectral-archivist",
  "spectral-cascade",
  "spectral-core",
  "spectral-graph",
@@ -2662,6 +2663,7 @@ dependencies = [
  "rusqlite",
  "serde",
  "serde_json",
+ "spectral-core",
  "tempfile",
 ]
 
@@ -2729,6 +2731,7 @@ dependencies = [
 name = "spectral-core"
 version = "0.0.1"
 dependencies = [
+ "aho-corasick",
  "blake3",
  "ed25519-dalek",
  "getrandom 0.4.3",
@@ -2772,6 +2775,7 @@ dependencies = [
  "anyhow",
  "blake3",
  "chrono",
+ "hashbrown 0.15.5",
  "regex",
  "rusqlite",
  "serde",
@@ -2802,6 +2806,7 @@ dependencies = [
 name = "spectral-spectrogram"
 version = "0.0.1"
 dependencies = [
+ "aho-corasick",
  "chrono",
  "regex",
  "rusqlite",

@@ -15,11 +15,14 @@ pub enum IngestStrategy {
     /// Each user/assistant message becomes its own memory.
     #[default]
     PerTurn,
+    /// One memory per turn with a speaker prefix, timestamp and opaque session
+    /// ID. LongMemEval source IDs can identify gold sessions.
+    PerTurnLabeled,
     /// Each session is concatenated into a single memory.
     PerSession,
 }
 
-/// The memory key an ingested turn receives.
+/// The key in benchmark reports, using the dataset's original session ID.
 ///
 /// THE authority for the bench key format. The oracle's evidence scoring
 /// builds its expected-key set through this same function, so the two can
@@ -34,9 +37,74 @@ pub fn memory_key(
     role: &str,
 ) -> String {
     match strategy {
-        IngestStrategy::PerTurn => format!("{session_id}:turn:{turn_idx}:{role}"),
+        IngestStrategy::PerTurn | IngestStrategy::PerTurnLabeled => {
+            format!("{session_id}:turn:{turn_idx}:{role}")
+        }
         IngestStrategy::PerSession => format!("{session_id}:session"),
     }
+}
+
+/// Keep source identifiers (including `answer_*`) out of ranking and prompts.
+/// Only scoring may translate a retrieved key back to the source namespace.
+pub(crate) fn report_key(
+    question: &Question,
+    strategy: IngestStrategy,
+    key: &str,
+) -> Result<String> {
+    if strategy != IngestStrategy::PerTurnLabeled {
+        return Ok(key.to_owned());
+    }
+    let (alias, turn) = key
+        .split_once(":turn:")
+        .ok_or_else(|| anyhow::anyhow!("invalid labeled turn key"))?;
+    let idx = alias
+        .strip_prefix('s')
+        .and_then(|s| s.parse::<usize>().ok())
+        .filter(|i| alias == format!("s{i:05}"))
+        .ok_or_else(|| anyhow::anyhow!("expected a blind session ID, rebuild the bench brain"))?;
+    let original = question
+        .haystack_session_ids
+        .get(idx)
+        .ok_or_else(|| anyhow::anyhow!("session index out of range: {idx}"))?;
+    Ok(format!("{original}:turn:{turn}"))
+}
+
+/// Description files are indexed by the public dataset keys. Resolve them only
+/// for this question so identical aliases in different brains never collide.
+pub(crate) fn apply_descriptions(
+    brain: &Brain,
+    question: &Question,
+    strategy: IngestStrategy,
+    descriptions: &crate::describe::DescriptionMap,
+) -> Result<usize> {
+    if strategy != IngestStrategy::PerTurnLabeled {
+        return crate::describe::apply_descriptions(brain, descriptions);
+    }
+    let mut blind = crate::describe::DescriptionMap::new();
+    for (idx, session) in question.haystack_sessions.iter().enumerate() {
+        for (i, turn) in session.iter().enumerate() {
+            let key = memory_key(strategy, &question.haystack_session_ids[idx], i, &turn.role);
+            if let Some(desc) = descriptions.get(&key) {
+                blind.insert(
+                    memory_key(strategy, &format!("s{idx:05}"), i, &turn.role),
+                    desc.clone(),
+                );
+            }
+        }
+    }
+    crate::describe::apply_descriptions(brain, &blind)
+}
+
+pub(crate) fn check_fixture_mode(
+    strategy: IngestStrategy,
+    path: Option<crate::RetrievalPath>,
+) -> Result<()> {
+    if std::env::var("SPECTRAL_HARMONY_BATCH").as_deref() == Ok("1") {
+        anyhow::ensure!(path == Some(crate::RetrievalPath::Harmony)
+            && strategy == IngestStrategy::PerTurnLabeled,
+            "batched QA fixtures require --retrieval-path harmony --ingest-strategy per_turn_labeled");
+    }
+    Ok(())
 }
 
 /// Parse a LongMemEval date string like `"2023/02/15 (Wed) 23:50"` into `DateTime<Utc>`.
@@ -56,6 +124,31 @@ pub fn ingest_question(
     brain_dir: &Path,
     strategy: IngestStrategy,
 ) -> Result<Brain> {
+    let batch = std::env::var("SPECTRAL_HARMONY_BATCH").as_deref() == Ok("1");
+    ingest_with_mode(question, brain_dir, strategy, batch)
+}
+
+fn ingest_with_mode(
+    question: &Question,
+    brain_dir: &Path,
+    strategy: IngestStrategy,
+    batch: bool,
+) -> Result<Brain> {
+    use spectral_ingest::ingest::{ingest_batch_with, IngestConfig, IngestItem, IngestOpts};
+    if strategy == IngestStrategy::PerTurnLabeled {
+        anyhow::ensure!(
+            question.haystack_sessions.len() == question.haystack_session_ids.len(),
+            "labeled ingestion needs one ID per session"
+        );
+        anyhow::ensure!(
+            !brain_dir.join("memory.db").exists(),
+            "labeled ingestion requires a fresh brain to avoid mixing session IDs"
+        );
+    }
+    anyhow::ensure!(
+        !batch || strategy == IngestStrategy::PerTurnLabeled,
+        "SPECTRAL_HARMONY_BATCH requires per_turn_labeled"
+    );
     std::fs::create_dir_all(brain_dir)?;
 
     // Write minimal ontology
@@ -90,6 +183,40 @@ pub fn ingest_question(
         ..Default::default()
     };
     crate::env_levers::apply_env_levers(&mut brain_config);
+    if batch {
+        // Seed a disposable QA fixture in one transaction. Harmony builds its
+        // own conversation index and landmark pairs from the stored turns.
+        // This path does not measure per-write enrollment or signing.
+        let mut items = Vec::new();
+        for (idx, session) in question.haystack_sessions.iter().enumerate() {
+            let alias = format!("s{idx:05}");
+            let date = question
+                .haystack_dates
+                .get(idx)
+                .and_then(|d| parse_haystack_date(d));
+            for (turn_idx, turn) in session.iter().enumerate() {
+                let key = memory_key(strategy, &alias, turn_idx, &turn.role);
+                items.push(IngestItem {
+                    id: crate::describe::memory_id_from_key(&key),
+                    key,
+                    content: labeled_content(turn),
+                    category: "core".into(),
+                    visibility: "private".into(),
+                    opts: IngestOpts {
+                        episode_id: Some(alias.clone()),
+                        created_at: date.map(|t| t + chrono::Duration::seconds(turn_idx as i64)),
+                        ..Default::default()
+                    },
+                });
+            }
+        }
+        let store = spectral_ingest::sqlite_store::SqliteStore::open(&brain_dir.join("memory.db"))?;
+        tokio::runtime::Builder::new_current_thread()
+            .build()?
+            .block_on(ingest_batch_with(items, &IngestConfig::default(), &store))?;
+        drop(store);
+        return Ok(Brain::open(brain_config)?);
+    }
     let brain = Brain::open(brain_config)?;
 
     let sessions = &question.haystack_sessions;
@@ -131,6 +258,25 @@ pub fn ingest_question(
                     }
                 }
             }
+            IngestStrategy::PerTurnLabeled => {
+                let alias = format!("s{idx:05}");
+                for (turn_idx, turn) in session.iter().enumerate() {
+                    let key = memory_key(strategy, &alias, turn_idx, &turn.role);
+                    let labeled = labeled_content(turn);
+                    let turn_at =
+                        created_at.map(|t| t + chrono::Duration::seconds(turn_idx as i64));
+                    brain.remember_with(
+                        &key,
+                        &labeled,
+                        RememberOpts {
+                            created_at: turn_at,
+                            episode_id: Some(alias.clone()),
+                            visibility: Visibility::Private,
+                            ..Default::default()
+                        },
+                    )?;
+                }
+            }
             IngestStrategy::PerSession => {
                 let content: String = session
                     .iter()
@@ -153,6 +299,15 @@ pub fn ingest_question(
     }
 
     Ok(brain)
+}
+
+fn labeled_content(turn: &crate::dataset::Turn) -> String {
+    let role = match turn.role.to_ascii_lowercase().as_str() {
+        "user" => "User",
+        "assistant" => "Assistant",
+        _ => turn.role.as_str(),
+    };
+    format!("{role}: {}", turn.content)
 }
 
 #[cfg(test)]
@@ -184,6 +339,48 @@ mod tests {
             haystack_session_ids: vec!["s1".into()],
             haystack_dates: vec!["2023/02/15 (Wed) 23:50".into()],
         }
+    }
+
+    #[test]
+    fn harmony_keeps_labels_out_of_ranking_and_context_but_restores_evidence_keys() {
+        let mut q = test_question();
+        q.haystack_session_ids[0] = "answer_hidden".into();
+        q.haystack_sessions[0][0].has_answer = Some(true);
+        q.haystack_session_ids.push("sharegpt_decoy".into());
+        q.haystack_dates.push("2023/05/30 (Tue) 23:55".into());
+        q.haystack_sessions.push(vec![Turn {
+            role: "user".into(),
+            content: "The sky is bright orange at sunset.".into(),
+            ..Default::default()
+        }]);
+        let strategy = IngestStrategy::PerTurnLabeled;
+        let mut runs = Vec::new();
+        for batch in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let brain = ingest_with_mode(&q, dir.path(), strategy, batch).unwrap();
+            let (context, hits) = crate::retrieval::retrieve_harmony(
+                &brain,
+                &q.question,
+                &Default::default(),
+                q.question_date.as_deref(),
+            )
+            .unwrap();
+            let text = context.join("\n");
+            assert!(text.contains("--- Session s00000 "));
+            assert!(text.contains("--- Session s00001 "));
+            assert!(!text.contains("answer_hidden"));
+            assert!(!text.contains("sharegpt_decoy"));
+            let keys: Vec<_> = hits
+                .iter()
+                .map(|h| report_key(&q, strategy, &h.key).unwrap())
+                .collect();
+            assert!(keys.contains(&"answer_hidden:turn:0:user".to_string()));
+            assert!(keys.contains(&"sharegpt_decoy:turn:0:user".to_string()));
+            runs.push((text, keys));
+        }
+        assert_eq!(runs[0], runs[1]);
+        assert!(report_key(&q, strategy, "answer_hidden:turn:0:user").is_err());
+        assert!(report_key(&q, strategy, "s99999:turn:0:user").is_err());
     }
 
     #[test]

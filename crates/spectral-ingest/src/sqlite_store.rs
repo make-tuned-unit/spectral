@@ -44,6 +44,7 @@ use std::sync::{Arc, Mutex};
 use crate::TimeBucket;
 
 mod activity;
+mod delivery;
 pub mod encounter;
 
 /// Default number of read-only connections opened alongside the write
@@ -64,10 +65,9 @@ pub const DEFAULT_READ_POOL_SIZE: usize = 4;
 pub const DEFAULT_FTS_TOKENIZER: &str = "porter unicode61";
 
 /// FTS5 MATCH is superlinear in term count and runs under the connection lock,
-/// so an unbounded term list stalls the whole store. Every recall path funnels
-/// through `fts_search_scoped`, which caps there — so the cap holds even for
-/// callers (e.g. the TACT extractor) that don't pre-cap their own words.
-const MAX_FTS_TERMS: usize = 64;
+/// so an unbounded term list stalls the whole store. WordQuery enforces
+/// this limit even when a caller has not already bounded tokenization.
+pub const MAX_FTS_TERMS: usize = 64;
 
 /// One query word as a MATCH expression against the **stemmed** index
 /// (`memories_fts`). Phrase-quoted so FTS5 operators inside a user query are
@@ -208,6 +208,12 @@ pub struct SqliteStore {
     fusion: bool,
     // Read-only handles may predate per-version observation timestamps.
     has_observed_at: bool,
+    // Lazy, per-handle structural cue index. Always lock conn first.
+    pattern_postings: Mutex<Option<encounter::PatternPostings>>,
+    // Protected during installation by the primary connection lock.
+    evidence_tracking: std::sync::OnceLock<()>,
+    // Reusable word statistics for a restricted TACT or turn search.
+    recall_projection: Mutex<Option<encounter::recall::RecallProjection>>,
     /// Session pairs are worked out from `memory_sessions` when read. False
     /// only on a read-only handle to a file that still stores them as rows.
     session_pairs_derived: bool,
@@ -279,6 +285,57 @@ const RAW_FTS_UPDATE: &str = "CREATE TRIGGER IF NOT EXISTS memories_au_raw
         INSERT INTO memories_fts_raw(rowid, content) VALUES (new.rowid, new.content);
     END;";
 
+// Keep historical deliveries auditable, but sever their current-version join
+// on the first content change. A digest alone cannot distinguish A -> B -> A,
+// especially when callers import backdated observations. Late feedback,
+// citations, co-use, reviews, and the scoped ledger all use the same join.
+fn install_delivery_version_guard(conn: &Connection) -> anyhow::Result<()> {
+    let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)?;
+    if tx
+        .prepare("SELECT retired_hash FROM turn_members LIMIT 0")
+        .is_err()
+    {
+        tx.execute_batch("ALTER TABLE turn_members ADD COLUMN retired_hash TEXT")?;
+    }
+    // Existing rows may share the initial NULL instance. New rows get
+    // their own value even on an upgraded database, where SQLite cannot
+    // add a column with a non-constant default. Never rewrite old records.
+    if tx
+        .prepare("SELECT record_instance FROM memories LIMIT 0")
+        .is_err()
+    {
+        tx.execute_batch("ALTER TABLE memories ADD COLUMN record_instance BLOB")?;
+    }
+    if tx
+        .prepare("SELECT content_edit FROM memories LIMIT 0")
+        .is_err()
+    {
+        tx.execute_batch(
+            "ALTER TABLE memories ADD COLUMN content_edit INTEGER NOT NULL DEFAULT 0",
+        )?;
+    }
+    tx.execute_batch(
+        "CREATE TRIGGER IF NOT EXISTS assign_record_instance
+         AFTER INSERT ON memories WHEN NEW.record_instance IS NULL
+         BEGIN
+             UPDATE memories SET record_instance=randomblob(16) WHERE rowid=NEW.rowid;
+         END;
+         CREATE TRIGGER IF NOT EXISTS count_content_edits
+         AFTER UPDATE OF content ON memories WHEN OLD.content IS NOT NEW.content
+         BEGIN
+             UPDATE memories SET content_edit=OLD.content_edit+1 WHERE rowid=NEW.rowid;
+         END;
+         CREATE TRIGGER IF NOT EXISTS retire_turn_delivery
+         AFTER UPDATE OF content ON memories WHEN OLD.content IS NOT NEW.content
+         BEGIN
+             UPDATE turn_members SET retired_hash=delivered_hash, delivered_hash=NULL
+             WHERE memory_id=OLD.id AND delivered_hash IS NOT NULL;
+         END;",
+    )?;
+    tx.commit()?;
+    Ok(())
+}
+
 impl SqliteStore {
     /// Compute an adaptive mmap size based on database file size.
     fn compute_mmap_size(db_path: &Path) -> u64 {
@@ -321,6 +378,7 @@ impl SqliteStore {
                      PRAGMA query_only = ON;"
                 ))
                 .and_then(|_| c.busy_timeout(BUSY_TIMEOUT))
+                .and_then(|_| encounter::register_utc(&c))
                 .map(|_| c)
             });
             match opened {
@@ -368,6 +426,7 @@ impl SqliteStore {
             return Self::open_read_only(path, config);
         }
         let conn = Connection::open(path)?;
+        encounter::register_utc(&conn)?;
 
         let mmap_size = match config.mmap_size {
             Some(explicit) => explicit,
@@ -421,6 +480,9 @@ impl SqliteStore {
             .is_ok();
         Ok(Self {
             has_observed_at,
+            pattern_postings: Mutex::default(),
+            evidence_tracking: Default::default(),
+            recall_projection: Mutex::default(),
             has_use_clock: true,
             session_pairs_derived: true,
             conn: Arc::new(Mutex::new(conn)),
@@ -448,6 +510,7 @@ impl SqliteStore {
             OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )?;
         conn.busy_timeout(BUSY_TIMEOUT)?;
+        encounter::register_utc(&conn)?;
         let mmap_size = match config.mmap_size {
             Some(explicit) => explicit,
             None => Self::compute_mmap_size(path),
@@ -475,6 +538,9 @@ impl SqliteStore {
             .is_ok();
         Ok(Self {
             has_observed_at,
+            pattern_postings: Mutex::default(),
+            evidence_tracking: Default::default(),
+            recall_projection: Mutex::default(),
             has_use_clock,
             session_pairs_derived,
             conn: Arc::new(Mutex::new(conn)),
@@ -488,6 +554,7 @@ impl SqliteStore {
     pub fn open_in_memory() -> anyhow::Result<Self> {
         let conn = Connection::open_in_memory()?;
         conn.busy_timeout(BUSY_TIMEOUT)?;
+        encounter::register_utc(&conn)?;
         let fts_tokenizer = Self::resolve_fts_tokenizer(&SqliteStoreConfig::default());
         Self::init_schema(&conn, fts_tokenizer.as_deref())?;
         Self::migrate_provenance_columns(&conn, fts_tokenizer.as_deref())?;
@@ -500,6 +567,9 @@ impl SqliteStore {
             .is_ok();
         Ok(Self {
             has_observed_at,
+            pattern_postings: Mutex::default(),
+            evidence_tracking: Default::default(),
+            recall_projection: Mutex::default(),
             has_use_clock: true,
             session_pairs_derived: true,
             conn: Arc::new(Mutex::new(conn)),
@@ -580,9 +650,14 @@ impl SqliteStore {
         // so a crash between them can't leave `memories_fts_raw` present-but-empty
         // (which `fusion_index_present` would then treat as built, skipping the
         // repopulate forever).
-        conn.execute_batch(&format!(
-            "BEGIN IMMEDIATE;
-             CREATE VIRTUAL TABLE memories_fts_raw USING fts5(
+        let tx =
+            rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)?;
+        // A competing opener may have completed the build while we waited.
+        if Self::fusion_index_present(&tx) {
+            return Ok(());
+        }
+        tx.execute_batch(&format!(
+            "CREATE VIRTUAL TABLE memories_fts_raw USING fts5(
                  content,
                  content=memories, content_rowid=rowid, tokenize = 'unicode61'
              );
@@ -594,9 +669,9 @@ impl SqliteStore {
                  VALUES ('delete', old.rowid, old.content);
              END;
              {RAW_FTS_UPDATE}
-             INSERT INTO memories_fts_raw(rowid, content) SELECT rowid, content FROM memories;
-             COMMIT;",
+             INSERT INTO memories_fts_raw(rowid, content) SELECT rowid, content FROM memories;",
         ))?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -619,6 +694,28 @@ impl SqliteStore {
             |row| row.get(0),
         )?;
         let tx = conn.unchecked_transaction()?;
+        // Install after the FK migration, which copies the original column
+        // layout. NULL denotes an older profile with unknown provenance.
+        let has_input: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('memory_spectrogram')
+             WHERE name='uses_description')",
+            [],
+            |row| row.get(0),
+        )?;
+        if !has_input {
+            tx.execute_batch("ALTER TABLE memory_spectrogram ADD COLUMN uses_description INTEGER")?;
+        }
+        tx.execute_batch(
+            "CREATE TRIGGER IF NOT EXISTS retire_spectrogram
+             AFTER UPDATE OF content, description ON memories
+             WHEN old.content IS NOT new.content OR old.description IS NOT new.description
+             BEGIN
+                DELETE FROM memory_spectrogram
+                WHERE memory_id=old.id AND (old.content IS NOT new.content
+                   OR uses_description=1 OR (uses_description IS NULL AND old.description IS NOT NULL));
+             END;",
+        )?;
+        encounter::install_graph_sources(&tx)?;
         if old_peer_index {
             tx.execute_batch("DROP INDEX IF EXISTS idx_memories_wing_recency")?;
         }
@@ -697,16 +794,8 @@ impl SqliteStore {
     /// tokenizer-change migration. The memories table itself is untouched.
     fn fts_rebuild_batch(fts_tokenizer: Option<&str>) -> String {
         let fts_tok = Self::fts_tokenize_clause(fts_tokenizer);
-        // Wrapped in one transaction so the DROP and the repopulating INSERT commit
-        // together. `execute_batch` otherwise autocommits each statement, leaving a
-        // crash-between-them window where `memories_fts` exists but is empty — and a
-        // later matching-tokenizer open skips the rebuild, so FTS recall silently
-        // returns nothing for the whole corpus. SQLite DDL is transactional, so a
-        // crash mid-rebuild rolls back to the intact prior index. (BEGIN here is
-        // safe: every caller invokes this on a fresh connection in autocommit mode.)
         format!(
-            "BEGIN IMMEDIATE;
-             DROP TRIGGER IF EXISTS memories_ai;
+            "DROP TRIGGER IF EXISTS memories_ai;
              DROP TRIGGER IF EXISTS memories_ad;
              DROP TRIGGER IF EXISTS memories_au;
              DROP TABLE IF EXISTS memories_fts;
@@ -727,9 +816,19 @@ impl SqliteStore {
              {FTS_UPDATE}
 
              INSERT INTO memories_fts(rowid, key, content, description)
-             SELECT rowid, key, content, COALESCE(description, '') FROM memories;
-             COMMIT;"
+             SELECT rowid, key, content, COALESCE(description, '') FROM memories;"
         )
+    }
+
+    /// Keep the old FTS table and triggers until the replacement is populated.
+    /// SQLite statement errors do not necessarily abort the open transaction.
+    /// Drop rolls back DDL and data before control returns to the caller.
+    fn apply_fts_rebuild(conn: &Connection, batch: &str) -> anyhow::Result<()> {
+        let tx =
+            rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)?;
+        tx.execute_batch(batch)?;
+        tx.commit()?;
+        Ok(())
     }
 
     /// Extract the tokenizer spec from an FTS5 CREATE statement as recorded
@@ -771,8 +870,7 @@ impl SqliteStore {
             to = desired.as_deref().unwrap_or("<default>"),
             "rebuilding memories_fts for tokenizer change"
         );
-        conn.execute_batch(&Self::fts_rebuild_batch(fts_tokenizer))?;
-        Ok(())
+        Self::apply_fts_rebuild(conn, &Self::fts_rebuild_batch(fts_tokenizer))
     }
 
     fn init_schema(conn: &Connection, fts_tokenizer: Option<&str>) -> anyhow::Result<()> {
@@ -791,7 +889,9 @@ impl SqliteStore {
                 updated_at    TEXT NOT NULL DEFAULT (datetime('now')),
                 source        TEXT DEFAULT NULL,
                 device_id     BLOB DEFAULT NULL,
-                confidence    REAL NOT NULL DEFAULT 1.0
+                confidence    REAL NOT NULL DEFAULT 1.0,
+                record_instance BLOB DEFAULT (randomblob(16)),
+                content_edit INTEGER NOT NULL DEFAULT 0
             );
             -- NOTE: no index on `key` — the column is `TEXT NOT NULL UNIQUE`,
             -- so SQLite already maintains an implicit unique index for it. An
@@ -849,6 +949,26 @@ impl SqliteStore {
                 FOREIGN KEY (memory_id) REFERENCES memories(id) ON DELETE CASCADE
             );
             CREATE INDEX IF NOT EXISTS idx_spectrogram_action ON memory_spectrogram(action_type);
+
+            -- Persistent, versioned, per-memory local vector cache for callers
+            -- supplying a local Embedder via conversation_index_cached. Keyed
+            -- by (memory_id, model_id) and bound to content_hash; FK cascade
+            -- plus content-update trigger keep deletion and edit semantics exact.
+            CREATE TABLE IF NOT EXISTS memory_vectors (
+                memory_id    TEXT NOT NULL,
+                model_id     TEXT NOT NULL,
+                content_hash TEXT NOT NULL,
+                dims         INTEGER NOT NULL,
+                vector       BLOB NOT NULL,
+                PRIMARY KEY (memory_id, model_id),
+                FOREIGN KEY (memory_id) REFERENCES memories(id) ON DELETE CASCADE
+            );
+            CREATE TRIGGER IF NOT EXISTS memory_vectors_content_change
+            AFTER UPDATE OF content ON memories
+            WHEN old.content IS NOT new.content
+            BEGIN
+                DELETE FROM memory_vectors WHERE memory_id = new.id;
+            END;
 
             CREATE TABLE IF NOT EXISTS episodes (
                 id             TEXT PRIMARY KEY,
@@ -1058,6 +1178,12 @@ impl SqliteStore {
         {
             conn.execute_batch("ALTER TABLE turn_members ADD COLUMN situation_hash BLOB")?;
         }
+        if conn
+            .prepare("SELECT template_hash FROM turn_members LIMIT 0")
+            .is_err()
+        {
+            conn.execute_batch("ALTER TABLE turn_members ADD COLUMN template_hash BLOB")?;
+        }
         // voided_at column (turn-void verb, dispatch 2026-08-06n): marks a
         // turn abandoned before adjudication. Additive; NULL for every turn
         // that predates the verb.
@@ -1075,6 +1201,7 @@ impl SqliteStore {
         }
 
         encounter::install_use_clock(conn)?;
+        install_delivery_version_guard(conn)?;
 
         // A content hash alone cannot distinguish an old version from
         // a later, backdated restoration of the same bytes. Break existing
@@ -1094,6 +1221,22 @@ impl SqliteStore {
              BEGIN
                  UPDATE turn_members SET situation_hash=NULL
                  WHERE occurrence_id=NEW.occurrence_id AND situation_hash IS NOT NULL
+                   AND (NEW.voided_at IS NOT NULL OR +outcome='unreported');
+             END;
+             CREATE INDEX IF NOT EXISTS idx_turn_situation_template ON turn_members(template_hash)
+             WHERE template_hash IS NOT NULL;
+             CREATE TRIGGER IF NOT EXISTS situation_template_content_change
+             AFTER UPDATE OF content ON memories WHEN OLD.content IS NOT NEW.content
+             BEGIN
+                 UPDATE turn_members SET template_hash=NULL
+                 WHERE memory_id=OLD.id AND template_hash IS NOT NULL;
+             END;
+             CREATE TRIGGER IF NOT EXISTS situation_template_close
+             AFTER UPDATE OF committed_at, voided_at ON turn_events
+             WHEN NEW.committed_at IS NOT NULL OR NEW.voided_at IS NOT NULL
+             BEGIN
+                 UPDATE turn_members SET template_hash=NULL
+                 WHERE occurrence_id=NEW.occurrence_id AND template_hash IS NOT NULL
                    AND (NEW.voided_at IS NOT NULL OR +outcome='unreported');
              END;",
         )?;
@@ -1292,7 +1435,8 @@ impl SqliteStore {
         // the key logs it once. A delete empties the log, so no deleted key
         // stays in memory, and the next refresh reads every row.
         conn.execute_batch(&format!(
-            "CREATE TEMP TABLE IF NOT EXISTS recognition_changes(n INTEGER NOT NULL, last_id TEXT);
+            "CREATE TEMP TABLE IF NOT EXISTS recognition_changes(
+                n INTEGER NOT NULL, last_id TEXT, layout INTEGER NOT NULL DEFAULT 0);
              INSERT INTO recognition_changes(n) SELECT 0 WHERE NOT EXISTS (SELECT 1 FROM recognition_changes);
              CREATE TEMP TABLE IF NOT EXISTS memory_changes(n INTEGER PRIMARY KEY, key TEXT NOT NULL, old_key TEXT);
              CREATE TEMP TRIGGER IF NOT EXISTS scope_insert AFTER INSERT ON main.memories
@@ -1350,7 +1494,7 @@ impl SqliteStore {
                 .is_some_and(|sql| sql.contains("description"))
         };
         if !fts_has_description {
-            conn.execute_batch(&Self::fts_rebuild_batch(fts_tokenizer))?;
+            Self::apply_fts_rebuild(conn, &Self::fts_rebuild_batch(fts_tokenizer))?;
         }
 
         // consolidation_edges table (for existing databases that don't have it)
@@ -1630,6 +1774,71 @@ impl SqliteStore {
         Ok(index)
     }
 
+    /// Store a derived profile only while its source still has the same
+    /// key, bytes, wing, visibility, and (if used) description. Check and
+    /// write in the same SQLite statement, even across brain handles.
+    pub fn write_analyzed_spectrogram(
+        &self,
+        memory: &Memory,
+        profile: &SpectrogramRow,
+        uses_description: bool,
+    ) -> anyhow::Result<()> {
+        anyhow::ensure!(memory.id == profile.memory_id, "profile source mismatch");
+        self.save_profile(profile, Some(memory), uses_description)
+    }
+
+    fn save_profile(
+        &self,
+        row: &SpectrogramRow,
+        source: Option<&Memory>,
+        uses_description: bool,
+    ) -> anyhow::Result<()> {
+        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("lock: {e}"))?;
+        let saved = conn
+            .prepare_cached(
+                "INSERT INTO memory_spectrogram
+                 (memory_id, entity_density, action_type, decision_polarity,
+                  causal_depth, emotional_valence, temporal_specificity, novelty,
+                  peak_dimensions, created_at, uses_description)
+             SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, datetime('now'), ?10
+             WHERE ?11 IS NULL OR EXISTS (
+                 SELECT 1 FROM memories m WHERE m.id=?1 AND m.key=?11 AND m.content=?12
+                     AND m.wing IS ?13 AND m.visibility=?14
+                     AND (?10=0 OR m.description IS ?15)
+             )
+             ON CONFLICT(memory_id) DO UPDATE SET
+                entity_density = excluded.entity_density,
+                action_type = excluded.action_type,
+                decision_polarity = excluded.decision_polarity,
+                causal_depth = excluded.causal_depth,
+                emotional_valence = excluded.emotional_valence,
+                temporal_specificity = excluded.temporal_specificity,
+                novelty = excluded.novelty,
+                peak_dimensions = excluded.peak_dimensions,
+                created_at = excluded.created_at,
+                uses_description = excluded.uses_description",
+            )?
+            .execute(params![
+                row.memory_id,
+                row.entity_density,
+                row.action_type,
+                row.decision_polarity,
+                row.causal_depth,
+                row.emotional_valence,
+                row.temporal_specificity,
+                row.novelty,
+                row.peak_dimensions,
+                uses_description,
+                source.map(|m| m.key.as_str()),
+                source.map(|m| m.content.as_str()),
+                source.and_then(|m| m.wing.as_deref()),
+                source.map(|m| m.visibility.as_str()),
+                source.and_then(|m| m.description.as_deref()),
+            ])?;
+        anyhow::ensure!(saved == 1, "spectrogram source changed during analysis");
+        Ok(())
+    }
+
     /// Resolve through the unique key index. Imported rows can carry an
     /// object id instead of the native key-derived id.
     pub fn memory_by_key(&self, key: &str) -> anyhow::Result<Option<Memory>> {
@@ -1736,6 +1945,7 @@ impl SqliteStore {
         // The conversation change log, kept in memory, may name notes that
         // another connection deleted. The next refresh reads every row.
         conn.execute_batch("DELETE FROM temp.memory_changes")?;
+        self.clear_pattern_postings();
         rebuild(&conn)?;
         Ok(())
     }
@@ -1876,16 +2086,22 @@ struct WordQuery {
 
 impl WordQuery {
     /// See [`MAX_FTS_TERMS`]: this is the single chokepoint that caps them.
-    fn new(words: &[String]) -> Self {
-        let words = &words[..words.len().min(MAX_FTS_TERMS)];
-        let join = |term: fn(&str) -> String| {
-            let terms = words.iter().filter(|w| !w.is_empty()).map(|w| term(w));
-            terms.collect::<Vec<_>>().join(" OR ")
-        };
-        Self {
-            stemmed: join(stemmed_match_term),
-            raw: join(raw_match_term),
+    fn new(words: &[String], fusion: bool) -> Self {
+        let mut stemmed = String::new();
+        let mut raw = String::new();
+        for word in words.iter().take(MAX_FTS_TERMS).filter(|w| !w.is_empty()) {
+            if !stemmed.is_empty() {
+                stemmed.push_str(" OR ");
+            }
+            stemmed.push_str(&stemmed_match_term(word));
+            if fusion {
+                if !raw.is_empty() {
+                    raw.push_str(" OR ");
+                }
+                raw.push_str(&raw_match_term(word));
+            }
         }
+        Self { stemmed, raw }
     }
 }
 
@@ -1898,21 +2114,21 @@ fn word_search(
     max_results: usize,
     visibility: spectral_core::visibility::Visibility,
     wing: Option<&str>,
+    restricted: Option<&Connection>,
 ) -> anyhow::Result<Vec<MemoryHit>> {
     if words.stemmed.is_empty() {
         return Ok(Vec::new());
     }
     // The unary + keeps the full-text index driving the query. The wing's own
     // index would probe it once for every note in the wing.
-    let scope = format!(
-        "{}{}",
-        visible_clause(visibility),
-        if wing.is_some() {
-            " AND +m.wing = ?3"
-        } else {
-            ""
-        }
-    );
+    let mut scope = String::new();
+    if restricted.is_none() {
+        scope.push_str(" AND m.key NOT IN (SELECT source_key FROM consolidation_edges)");
+        scope.push_str(&visible_clause(visibility));
+    }
+    if wing.is_some() {
+        scope.push_str(" AND +m.wing=?3");
+    }
     let search = |table: &str, weights: &str, columns: &str| {
         // `, m.id` is a total order on top of bm25: without it the row
         // that survives `LIMIT` among equally-scored documents is
@@ -1925,7 +2141,6 @@ fn word_search(
              FROM {table} f
              JOIN memories m ON m.rowid = f.rowid
              WHERE {table} MATCH ?1
-               AND m.key NOT IN (SELECT source_key FROM consolidation_edges)
                {scope}
              ORDER BY bm25({table}{weights}), m.id LIMIT ?2"
         )
@@ -1933,8 +2148,8 @@ fn word_search(
     let columns = format!("m.{}", MEMORY_COLUMNS.replace(", ", ", m."));
     const WEIGHTS: &str = ", 1.0, 1.0, 0.5";
 
-    if !fusion {
-        let mut stmt = conn.prepare(&search("memories_fts", WEIGHTS, &columns))?;
+    if !fusion && restricted.is_none() {
+        let mut stmt = conn.prepare_cached(&search("memories_fts", WEIGHTS, &columns))?;
         let limit = max_results as i64;
         let mut bound: Vec<&dyn rusqlite::ToSql> = vec![&words.stemmed, &limit];
         bound.extend(wing.iter().map(|w| w as &dyn rusqlite::ToSql));
@@ -1946,19 +2161,29 @@ fn word_search(
     // Pull a deeper list from each channel so fusion can promote a
     // channel-specific winner that sits just past `max_results` in the
     // other channel, then fuse by rank and take the top `max_results`.
-    let depth = (max_results.saturating_mul(2)).max(50) as i64;
+    let depth = if fusion {
+        (max_results.saturating_mul(2)).max(50)
+    } else {
+        max_results
+    };
+    let depth = i64::try_from(depth).unwrap_or(i64::MAX);
     // Each channel's RESULT POSITION is the RRF input, so an
     // untiebroken channel ORDER BY perturbs the fused score for every
     // tied document — the `.then(a.0.cmp(&b.0))` below only breaks
     // ties in the fused score, one layer too late. Same `m.id` key.
     let ranked_ids = |table: &str, weights: &str, query: &str| -> anyhow::Result<Vec<String>> {
-        let mut stmt = conn.prepare(&search(table, weights, "m.id"))?;
+        let mut stmt = restricted
+            .unwrap_or(conn)
+            .prepare_cached(&search(table, weights, "m.id"))?;
         let mut bound: Vec<&dyn rusqlite::ToSql> = vec![&query, &depth];
         bound.extend(wing.iter().map(|w| w as &dyn rusqlite::ToSql));
         let rows = stmt.query_map(bound.as_slice(), |r| r.get::<_, String>(0))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     };
     let porter = ranked_ids("memories_fts", WEIGHTS, &words.stemmed)?;
+    if !fusion {
+        return encounter::recall::fetch_ids(conn, &porter);
+    }
     let raw = ranked_ids("memories_fts_raw", "", &words.raw)?;
 
     // RRF (Cormack 2009), k=60. Rank-based → no normalization across the
@@ -1981,21 +2206,8 @@ fn word_search(
         return Ok(Vec::new());
     }
 
-    // Fetch the fused ids and re-emit in fused order.
-    let placeholders = fused.iter().map(|_| "?").collect::<Vec<_>>().join(",");
-    let sql = format!("SELECT {columns} FROM memories m WHERE m.id IN ({placeholders})");
-    let mut stmt = conn.prepare(&sql)?;
-    let ids = rusqlite::params_from_iter(fused.iter().map(|(id, _)| id));
-    let rows = stmt.query_map(ids, |row| memory_hit_from_row(row, 0))?;
-    let mut by_id = std::collections::HashMap::new();
-    for row in rows {
-        let hit = row?;
-        by_id.insert(hit.id.clone(), hit);
-    }
-    Ok(fused
-        .into_iter()
-        .filter_map(|(id, _)| by_id.remove(&id))
-        .collect())
+    let ids: Vec<_> = fused.into_iter().map(|(id, _)| id).collect();
+    encounter::recall::fetch_ids(conn, &ids)
 }
 
 /// Memories retrieved with `?1`, one row per stored pair and one per shared
@@ -2083,7 +2295,8 @@ impl SqliteStore {
     /// `sign` returns the brain ID and signature for the stored version. As
     /// before, it runs on every save of a row stored under `memory.id`. A row
     /// imported under another ID keeps its author's signature, though it
-    /// takes this save's density and session.
+    /// takes this save's density and session. A write that would expose
+    /// content or metadata beyond the supplied visibility is rejected.
     pub fn write_remembered(
         &self,
         memory: &Memory,
@@ -2142,7 +2355,7 @@ fn write_memory_in_tx(
     // An imported row's ID may differ from the ID derived from its key.
     let existing = tx
         .prepare_cached(
-            "SELECT id, content_hash, CASE WHEN content_hash IS NULL THEN content END
+            "SELECT id, content_hash, CASE WHEN content_hash IS NULL THEN content END, visibility
              FROM memories WHERE key = ?1",
         )?
         .query_row(params![memory.key], |row| {
@@ -2154,7 +2367,10 @@ fn write_memory_in_tx(
                     .to_hex()
                     .to_string(),
             };
-            Ok((row.get::<_, String>(0)?, revision, backfill))
+            let audience = spectral_core::visibility::Visibility::from_content_label(
+                row.get_ref(3)?.as_str()?,
+            );
+            Ok((row.get::<_, String>(0)?, revision, backfill, audience))
         })
         .optional()?;
 
@@ -2166,13 +2382,13 @@ fn write_memory_in_tx(
             let sql = if memory.created_at.is_some() {
                 "INSERT INTO memories (id, key, content, wing, hall, signal_score, visibility,
                     source, device_id, confidence, content_hash, source_brain_id, signature,
-                    episode_id, created_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)"
+                    episode_id, record_instance, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, randomblob(16), ?15)"
             } else {
                 "INSERT INTO memories (id, key, content, wing, hall, signal_score, visibility,
                     source, device_id, confidence, content_hash, source_brain_id, signature,
-                    episode_id, content_observed_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)"
+                    episode_id, record_instance, content_observed_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, randomblob(16), ?15)"
             };
             let observed_at = memory
                 .created_at
@@ -2212,7 +2428,16 @@ fn write_memory_in_tx(
 
             WriteOutcome::Inserted
         }
-        Some((mem_id, revision, backfill)) => {
+        Some((mem_id, revision, backfill, audience)) => {
+            // Existing keys keep their audience. Check inside the write
+            // transaction before either a revision or a byte-identical
+            // retry, which can still attach session and episode metadata.
+            let incoming =
+                spectral_core::visibility::Visibility::from_content_label(&memory.visibility);
+            anyhow::ensure!(
+                incoming.allows(audience),
+                "memory key has wider visibility than this write permits"
+            );
             if revision == incoming_hash {
                 if backfill {
                     tx.execute(
@@ -2226,10 +2451,11 @@ fn write_memory_in_tx(
                 // chronology instead follows this revision's time and episode.
                 tx.execute(
                     "UPDATE memories SET content = ?1, content_hash = ?2, updated_at = datetime('now'),
-                         content_observed_at = ?4, episode_id = ?5 WHERE key = ?3",
+                         content_observed_at = ?4, episode_id = ?5, declarative_density = ?6,
+                         description = NULL, description_generated_at = NULL WHERE key = ?3",
                     params![memory.content, incoming_hash, memory.key,
                         memory.created_at.clone().unwrap_or_else(|| chrono::Utc::now().to_rfc3339()),
-                        memory.episode_id],
+                        memory.episode_id, memory.declarative_density],
                 )?;
 
                 tx.prepare_cached(
@@ -2277,19 +2503,60 @@ impl SqliteStore {
     }
 }
 
+/// Owned delivery write suitable for the synchronous or deferred ledger.
+pub type DeliveryWrite = Pin<Box<dyn Future<Output = anyhow::Result<()>> + Send + 'static>>;
+
 impl SqliteStore {
     /// Persist the optional observation fingerprint in the very same transaction
-    /// as delivery. Plain turns carry no fingerprint.
+    /// as delivery. Plain turns carry no fingerprint. The current source
+    /// versions are captured when this method is called, even if the
+    /// returned future is polled later.
     pub fn record_linked_delivery(
         &self,
         delivery: &crate::TurnDelivery,
         situation: Option<encounter::SituationKey>,
-    ) -> Pin<Box<dyn Future<Output = anyhow::Result<()>> + Send + '_>> {
+    ) -> DeliveryWrite {
+        let captured = delivery::Versions::capture(self, delivery);
+        self.write_delivery(delivery, situation, delivery::Guard::Captured(captured))
+    }
+
+    /// Guard all the evidence used to select this delivery. Synchronous
+    /// writes compare the revision inside BEGIN IMMEDIATE. For deferred
+    /// writes, capture individual sources before checking the revision so
+    /// no intervening edit can fall between the two checks.
+    pub fn record_checked_delivery(
+        &self,
+        delivery: &crate::TurnDelivery,
+        situation: Option<encounter::SituationKey>,
+        revision: encounter::EvidenceRevision,
+        deferred: bool,
+    ) -> anyhow::Result<DeliveryWrite> {
+        anyhow::ensure!(
+            revision.belongs_to(self),
+            "evidence belongs to a different brain"
+        );
+        let guard = if deferred {
+            let versions = delivery::Versions::capture(self, delivery)?;
+            revision.verify(self)?;
+            delivery::Guard::Captured(Ok(versions))
+        } else {
+            delivery::Guard::Immediate(revision)
+        };
+        Ok(self.write_delivery(delivery, situation, guard))
+    }
+
+    fn write_delivery(
+        &self,
+        delivery: &crate::TurnDelivery,
+        situation: Option<encounter::SituationKey>,
+        guard: delivery::Guard,
+    ) -> DeliveryWrite {
         let d = delivery.clone();
         let conn = self.conn.clone();
         Box::pin(async move {
             let mut conn = conn.lock().map_err(|e| anyhow::anyhow!("lock: {e}"))?;
             let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            guard.verify(&tx)?;
             // INSERT OR IGNORE: re-recording the same occurrence is a no-op
             // rather than an error, so a retrying caller cannot duplicate a
             // delivery or reset already-committed outcomes.
@@ -2312,28 +2579,7 @@ impl SqliteStore {
             if created == 0 {
                 return Ok(());
             }
-            {
-                // Prepare ONCE and reuse. A `tx.execute` per member re-parses
-                // and re-plans the statement for every row; at k=40 members per
-                // turn that dominated the delivery write and doubled recall p95
-                // (measured — see docs/internal/turn-latency-gate-2026-07-31.md).
-                let mut stmt = tx.prepare_cached(
-                    "INSERT OR IGNORE INTO turn_members \
-                        (occurrence_id, rank, memory_id, memory_key, outcome, delivered_hash, scope_rank, situation_hash) \
-                     VALUES (?1, ?2, ?3, ?4, 'unreported', ?5, ?6, ?7)",
-                )?;
-                for (rank, memory_id, memory_key, hash) in &d.members {
-                    stmt.execute(params![
-                        d.occurrence_id,
-                        *rank as i64,
-                        memory_id,
-                        memory_key,
-                        hash,
-                        visibility_rank(d.visibility),
-                        situation.as_ref().map(|s| s.0.as_slice())
-                    ])?;
-                }
-            }
+            guard.insert(&tx, &d, situation.as_ref())?;
             tx.commit()?;
             Ok(())
         })
@@ -2590,100 +2836,12 @@ impl MemoryStore for SqliteStore {
         max_results: usize,
         visibility: spectral_core::visibility::Visibility,
     ) -> Pin<Box<dyn Future<Output = anyhow::Result<Vec<MemoryHit>>> + Send + '_>> {
-        let wing = wing.to_string();
-        let hall = hall.to_string();
+        let wing = wing.to_owned();
+        let hall = hall.to_owned();
         let hashes = hashes.to_vec();
-        let conn = self.read_conn();
-        let mut visible = visible_clause(visibility);
-        if !visible.is_empty() {
-            visible =
-                format!(" AND memory_id IN (SELECT m.id FROM memories m WHERE TRUE{visible})");
-        }
-
         Box::pin(async move {
-            let conn = conn.lock().map_err(|e| anyhow::anyhow!("lock: {e}"))?;
-
-            if hashes.is_empty() {
-                return Ok(Vec::new());
-            }
-
-            // Unified CTE: hash match + hall match in one query, scored server-side.
-            let hash_placeholders: String = hashes
-                .iter()
-                .enumerate()
-                .map(|(i, _)| format!("?{}", i + 3))
-                .collect::<Vec<_>>()
-                .join(",");
-
-            let sql = format!(
-                "WITH matched_pairs AS (
-                    SELECT anchor_memory_id, target_memory_id
-                    FROM constellation_fingerprints
-                    WHERE wing = ?1 AND fingerprint_hash IN ({hash_placeholders})
-                    UNION
-                    SELECT anchor_memory_id, target_memory_id
-                    FROM constellation_fingerprints
-                    WHERE wing = ?1 AND target_hall = ?2
-                    UNION
-                    SELECT anchor_memory_id, target_memory_id
-                    FROM constellation_fingerprints
-                    WHERE wing = ?1 AND anchor_hall = ?2 AND anchor_hall IS NOT target_hall
-                ),
-                memory_scores AS (
-                    SELECT memory_id, COUNT(*) AS hits FROM (
-                        SELECT anchor_memory_id AS memory_id FROM matched_pairs
-                        UNION ALL
-                        SELECT target_memory_id AS memory_id FROM matched_pairs
-                    )
-                    -- Exclude consolidated sources and anything this audience may
-                    -- not see BEFORE the LIMIT. Filtering after it shrank the
-                    -- result below max_results, hiding lower-ranked but valid
-                    -- matches. Mirrors fts_search_scoped.
-                    WHERE memory_id NOT IN (
-                        SELECT id FROM memories
-                        WHERE key IN (SELECT source_key FROM consolidation_edges)
-                    ){visible}
-                    GROUP BY memory_id
-                    ORDER BY hits DESC, memory_id
-                    LIMIT ?{limit_param}
-                )
-                SELECT m.{cols}, ms.hits
-                FROM memory_scores ms
-                JOIN memories m ON m.id = ms.memory_id
-                ORDER BY ms.hits DESC, m.id",
-                hash_placeholders = hash_placeholders,
-                cols = MEMORY_COLUMNS.replace(", ", ", m."),
-                limit_param = hashes.len() + 3,
-            );
-
-            let mut stmt = conn.prepare_cached(&sql)?;
-
-            // Bind parameters: ?1 = wing, ?2 = hall, ?3..N = hashes, ?N+1 = limit
-            let mut param_values: Vec<Box<dyn rusqlite::types::ToSql>> = Vec::new();
-            param_values.push(Box::new(wing));
-            param_values.push(Box::new(hall));
-            for h in &hashes {
-                param_values.push(Box::new(h.clone()));
-            }
-            param_values.push(Box::new(max_results as i64));
-
-            let param_refs: Vec<&dyn rusqlite::types::ToSql> =
-                param_values.iter().map(|p| p.as_ref()).collect();
-
-            // Full MEMORY_COLUMNS projection (20 cols) + ms.hits at index 20, so the
-            // shared row parser fills episode_id/description/source_brain_id/
-            // signature (previously nulled by a 14-column projection).
-            let rows = stmt.query_map(param_refs.as_slice(), |row| {
-                let hits: i64 = row.get(20)?;
-                memory_hit_from_row(row, hits as usize)
-            })?;
-
-            let mut results = Vec::new();
-            for row in rows {
-                results.push(row?);
-            }
-
-            Ok(results)
+            self.visible_reader(visibility)
+                .fingerprints(&wing, &hall, &hashes, max_results)
         })
     }
 
@@ -2694,39 +2852,11 @@ impl MemoryStore for SqliteStore {
         max_results: usize,
         visibility: spectral_core::visibility::Visibility,
     ) -> Pin<Box<dyn Future<Output = anyhow::Result<Vec<MemoryHit>>> + Send + '_>> {
-        let wing = wing.to_string();
-        let words = WordQuery::new(query_words);
-        let conn = self.read_conn();
-        let fusion = self.fusion;
+        let wing = wing.to_owned();
+        let query = WordQuery::new(query_words, self.fusion);
         Box::pin(async move {
-            let conn = conn.lock().map_err(|e| anyhow::anyhow!("lock: {e}"))?;
-            let mut hits =
-                word_search(&conn, fusion, &words, max_results, visibility, Some(&wing))?;
-            if hits.len() < max_results {
-                let sql = format!(
-                    "SELECT {MEMORY_COLUMNS} FROM memories m
-                     WHERE wing = ?1{}
-                       AND key NOT IN (SELECT source_key FROM consolidation_edges)
-                     ORDER BY signal_score DESC, id LIMIT ?2",
-                    visible_clause(visibility),
-                );
-                let mut stmt = conn.prepare_cached(&sql)?;
-                let rows = stmt.query_map(params![wing, max_results as i64], |row| {
-                    memory_hit_from_row(row, 0)
-                })?;
-                let found: std::collections::HashSet<String> =
-                    hits.iter().map(|hit| hit.id.clone()).collect();
-                for row in rows {
-                    let hit = row?;
-                    if hits.len() == max_results {
-                        break;
-                    }
-                    if !found.contains(&hit.id) {
-                        hits.push(hit);
-                    }
-                }
-            }
-            Ok(hits)
+            self.visible_reader(visibility)
+                .search_query(&query, max_results, Some(&wing))
         })
     }
 
@@ -2736,12 +2866,10 @@ impl MemoryStore for SqliteStore {
         max_results: usize,
         visibility: spectral_core::visibility::Visibility,
     ) -> Pin<Box<dyn Future<Output = anyhow::Result<Vec<MemoryHit>>> + Send + '_>> {
-        let words = WordQuery::new(query_words);
-        let conn = self.read_conn();
-        let fusion = self.fusion;
+        let query = WordQuery::new(query_words, self.fusion);
         Box::pin(async move {
-            let conn = conn.lock().map_err(|e| anyhow::anyhow!("lock: {e}"))?;
-            word_search(&conn, fusion, &words, max_results, visibility, None)
+            self.visible_reader(visibility)
+                .search_query(&query, max_results, None)
         })
     }
 
@@ -2759,39 +2887,10 @@ impl MemoryStore for SqliteStore {
     /// Both channels are consulted exactly as [`Self::fts_search_scoped`]
     /// issues them, so fusion-only matches survive the filter.
     fn vocabulary_filter<'a>(&'a self, terms: &'a [String]) -> VocabularyFilterFuture<'a> {
-        let terms = terms.to_vec();
-        let conn = self.read_conn();
-        let fusion = self.fusion;
         Box::pin(async move {
-            if terms.is_empty() {
-                return Ok(Some(Vec::new()));
-            }
-            let conn = conn.lock().map_err(|e| anyhow::anyhow!("lock: {e}"))?;
-            let mut stemmed =
-                conn.prepare("SELECT 1 FROM memories_fts WHERE memories_fts MATCH ?1 LIMIT 1")?;
-            let mut raw = if fusion {
-                Some(conn.prepare(
-                    "SELECT 1 FROM memories_fts_raw WHERE memories_fts_raw MATCH ?1 LIMIT 1",
-                )?)
-            } else {
-                None
-            };
-            let mut kept = Vec::with_capacity(terms.len());
-            for term in terms {
-                if term.is_empty() {
-                    continue;
-                }
-                let mut present = stemmed.exists(params![stemmed_match_term(&term)])?;
-                if !present {
-                    if let Some(raw) = raw.as_mut() {
-                        present = raw.exists(params![raw_match_term(&term)])?;
-                    }
-                }
-                if present {
-                    kept.push(term);
-                }
-            }
-            Ok(Some(kept))
+            self.visible_reader(spectral_core::visibility::Visibility::Private)
+                .vocabulary_filter(terms)
+                .map(Some)
         })
     }
 
@@ -2963,42 +3062,19 @@ impl MemoryStore for SqliteStore {
         novelty: f64,
         peak_dimensions: &str,
     ) -> Pin<Box<dyn Future<Output = anyhow::Result<()>> + Send + '_>> {
-        let memory_id = memory_id.to_string();
-        let action_type = action_type.to_string();
-        let peak_dimensions = peak_dimensions.to_string();
-        let conn = self.conn.clone();
-
-        Box::pin(async move {
-            let conn = conn.lock().map_err(|e| anyhow::anyhow!("lock: {e}"))?;
-            conn.execute(
-                "INSERT INTO memory_spectrogram
-                     (memory_id, entity_density, action_type, decision_polarity,
-                      causal_depth, emotional_valence, temporal_specificity, novelty,
-                      peak_dimensions, created_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, datetime('now'))
-                 ON CONFLICT(memory_id) DO UPDATE SET
-                    entity_density = excluded.entity_density,
-                    action_type = excluded.action_type,
-                    decision_polarity = excluded.decision_polarity,
-                    causal_depth = excluded.causal_depth,
-                    emotional_valence = excluded.emotional_valence,
-                    temporal_specificity = excluded.temporal_specificity,
-                    novelty = excluded.novelty,
-                    peak_dimensions = excluded.peak_dimensions",
-                params![
-                    memory_id,
-                    entity_density,
-                    action_type,
-                    decision_polarity,
-                    causal_depth,
-                    emotional_valence,
-                    temporal_specificity,
-                    novelty,
-                    peak_dimensions,
-                ],
-            )?;
-            Ok(())
-        })
+        let row = SpectrogramRow {
+            memory_id: memory_id.into(),
+            wing: None,
+            entity_density,
+            action_type: action_type.into(),
+            decision_polarity,
+            causal_depth,
+            emotional_valence,
+            temporal_specificity,
+            novelty,
+            peak_dimensions: peak_dimensions.into(),
+        };
+        Box::pin(async move { self.save_profile(&row, None, false) })
     }
 
     fn load_spectrogram(
@@ -3216,6 +3292,10 @@ impl MemoryStore for SqliteStore {
                 "DELETE FROM memory_spectrogram WHERE memory_id = ?1",
                 params![id],
             )?;
+            let _ = tx.execute(
+                "DELETE FROM memory_vectors WHERE memory_id = ?1",
+                params![id],
+            )?;
             receipt.annotations = tx.execute(
                 "DELETE FROM memory_annotations WHERE memory_id = ?1",
                 params![id],
@@ -3266,6 +3346,7 @@ impl MemoryStore for SqliteStore {
             // the FTS AFTER DELETE trigger.
             receipt.memory_rows =
                 tx.execute("DELETE FROM memories WHERE key = ?1", params![key])?;
+            self.clear_pattern_postings();
 
             // Keep the deleted memory's episode row honest: drop it when this
             // was its last memory, otherwise recount. (After the row delete so
@@ -5151,13 +5232,30 @@ mod tests {
             1
         );
 
-        // Run the real rebuild batch but with a syntax error appended so it fails
-        // AFTER the DROP/CREATE — the transaction must roll the whole thing back.
-        let batch = SqliteStore::fts_rebuild_batch(None);
-        // Splice a guaranteed failure before the COMMIT.
-        let poisoned = batch.replace("COMMIT;", "INSERT INTO no_such_table VALUES (1); COMMIT;");
-        let err = store.conn().execute_batch(&poisoned);
-        assert!(err.is_err(), "poisoned rebuild must fail");
+        // Fail after the new index has been populated. Seeing the same
+        // document through a still-open transaction would prove nothing.
+        {
+            let conn = store.conn();
+            let schema = || {
+                conn.query_row(
+                    "SELECT sql FROM sqlite_master WHERE name='memories_fts'",
+                    [],
+                    |row| row.get::<_, String>(0),
+                )
+                .unwrap()
+            };
+            let initial = schema();
+            let batch = SqliteStore::fts_rebuild_batch(Some("ascii"));
+            let poisoned = format!("{batch} INSERT INTO no_such_table VALUES (1);");
+            let err = SqliteStore::apply_fts_rebuild(&conn, &poisoned).unwrap_err();
+            assert!(err.to_string().contains("no_such_table"), "{err}");
+            assert!(conn.is_autocommit());
+            assert_eq!(schema(), initial);
+            // Also exercise the exact migration entry point on a DDL error.
+            assert!(SqliteStore::migrate_fts_tokenizer(&conn, Some("no_such_tokenizer")).is_err());
+            assert!(conn.is_autocommit());
+            assert_eq!(schema(), initial);
+        }
 
         // The original index must still answer — the failed rebuild rolled back.
         let hits = store.fts_search(&["budget".into()], 10).await.unwrap();
@@ -8915,6 +9013,27 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn write_batch_rejects_a_narrower_label_and_rolls_back_earlier_rows() {
+        let store = SqliteStore::open_in_memory().unwrap();
+        let mut original = r7_mem(1, "shared project update");
+        original.visibility = "team".into();
+        store.write(&original, &[]).await.unwrap();
+        for label in ["private", "unknown", "Public"] {
+            let first = r7_mem(2, "earlier event");
+            let mut edit = original.clone();
+            edit.visibility = label.into();
+            edit.content = "restricted replacement".into();
+            let items = [(first.clone(), Vec::new()), (edit, Vec::new())];
+            let err = store.write_batch(&items).await.unwrap_err();
+            assert!(err.to_string().contains("wider visibility"));
+            assert!(store.get_memory(&first.id).await.unwrap().is_none());
+            let row = store.get_memory(&original.id).await.unwrap().unwrap();
+            assert_eq!(row.content, original.content);
+            assert_eq!(row.visibility, original.visibility);
+        }
+    }
+
     /// End-to-end parity: `ingest_batch_with` produces the same rows and
     /// outcomes as a loop of `ingest_with` over the same inputs.
     #[tokio::test]
@@ -9467,9 +9586,19 @@ mod visibility_pushdown {
                 let by_word = store.wing_search_scoped("w", &words, limit, scope);
                 let by_signal = store.wing_search_scoped("w", &[], limit, scope);
                 let by_link = store.fingerprint_search_scoped("w", "fact", &hashes, limit, scope);
-                for hits in [by_word.await, by_signal.await, by_link.await] {
+                let linked = by_link.await.unwrap();
+                // In this complete graph each eligible endpoint has exactly
+                // one vote per *other* visible record. The lone public row
+                // must not borrow an edge or a vote from a hidden neighbour.
+                let linked_count = if want < 2 { 0 } else { want };
+                assert!(linked.iter().all(|hit| hit.hits == want - 1));
+                for (hits, expected) in [
+                    (by_word.await, want),
+                    (by_signal.await, want),
+                    (Ok(linked), linked_count),
+                ] {
                     let hits = hits.unwrap();
-                    assert_eq!(hits.len(), want, "{scope:?}");
+                    assert_eq!(hits.len(), expected, "{scope:?}");
                     let rank = visibility_rank(scope);
                     let labels = &["private", "team", "org", "public"][rank as usize..];
                     assert!(hits.iter().all(|h| labels.contains(&&*h.visibility)));

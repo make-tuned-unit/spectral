@@ -81,21 +81,13 @@ shows up as a false claim on a public page rather than as a red test.
   accuracy uses an optional Haiku query-expansion call (≈$0.25/1k). Disclose it.
 - Retrieval numbers are **in-sample**; held-out expected lower.
 - Recognition is strong at near-duplicate/verbatim, **not** a paraphrase matcher.
-- Recognition's verbatim claim is **whitespace-dependent**. Feature extraction
-  tokenizes on spaces, so a short passage in an unspaced script (Japanese,
-  Chinese) returns `Familiar` rather than `Recognized` even for byte-identical
-  input — measured: English recognizes at 34 characters, Japanese does not at
-  41, and the same Japanese text with spaces inserted does. Longer CJK
-  passages do recognize. Space-separated scripts are unaffected (Russian,
-  Arabic, Korean and Thai all verify). **This is not only a consumer
-  concern:** the library's own ambient-recurrence loop requires an
-  identity-bearing `Recognized` verdict before it will reinforce a prior and
-  populate `RememberResult.recurrence` (`brain.rs`, `remember_with`), so that
-  loop is silently inert for short CJK — re-encounters never reinforce and
-  `recurrence` stays `None`, with no error. The independent byte check in
-  `encounter` can locate those exact copies. Deletion verification checks
-  the feature tables directly, even for a stimulus with no winning verdict.
-  See `crates/spectral-recognition/tests/script_coverage.rs` and
+- Recognition supports both space-separated scripts (English, Russian, Arabic,
+  Korean, Thai) and unspaced CJK/Kana scripts (Japanese, Chinese) via
+  overlapping character-bigram tokenization for CJK runs, leaving
+  space-separated fingerprints bit-identical. Existing brains that enrolled
+  CJK memories on earlier builds should run `repair_derivations` to re-index
+  those entries under the updated tokenizer. See
+  `crates/spectral-recognition/tests/script_coverage.rs` and
   `crates/spectral/tests/encounter.rs`.
 - Sybil resistance in an *untrusted* federation is a deployment-trust property,
   not a code guarantee.
@@ -128,10 +120,18 @@ shows up as a false claim on a public page rather than as a red test.
   live permagent.ai page as "frequency-domain recall" (alongside a false
   "sub-millisecond") before correction on 2026-08-17, which is why it is here.
   The three things sharing the spectral/fingerprint vocabulary:
-  - **TACT fingerprint** (the live *recall* path) — a deterministic hash of four
-    categorical fields,
-    `make_fingerprint_hash(hall, target_hall, wing, time_bucket)`, used as a
-    routing key. Not a vector, not a spectrum.
+  - **TACT / Temporal-Landmark Constellation Fingerprinting** — v1 stored
+    categorical routing keys (`make_fingerprint_hash(hall, target_hall, wing, time_bucket)`).
+    Constellation v4 (`ConversationIndex::constellation_probe`,
+    `Brain::persist_landmark_constellations`, and
+    `spectral_tact::make_landmark_constellation_hash`) pairs distinct rare
+    content landmarks split across different turns within an episode
+    (`gap 1..=12`, excluding cached speaker names and already-co-occurring
+    pairs) with irregular-morphology fallback, unified speaker alignment,
+    sublinear length-normalized scoring, and durable
+    `constellation_fingerprints` persistence (inheriting `ON DELETE CASCADE`
+    under D1–D5) in the **Spectral Harmony** recall engine
+    (`TurnPolicyVersion::HarmonyV1`).
   - **Recognition** — three local channels: (1) IDF-scored **landmarks** plus
     **Shazam-style pair fingerprints** (combinatorial hashes of co-occurring
     landmarks with coarse gap buckets, after Panako), (2) **winnowed k-grams**
@@ -140,9 +140,22 @@ shows up as a false claim on a public page rather than as a red test.
     feature coverage and shingle containment. This is the "peak-pair engine" in the benchmark
     table — and note that row compares *Spectral including its MinHash channel*
     against standalone MinHash-128.
-  - **`SpectralFingerprint`** — seven hand-engineered cognitive dimensions,
-    **retired as a recall path** (write-time spectrograms changed 0/500
-    retrieval contexts), now behind `spectrogram-legacy`.
+  - **`SpectralFingerprint` & Spectrography v5** — v1 compared query and memory
+    profiles symmetrically (changing 0/500 contexts). Spectrography v5
+    (`spectral_core::cognitive::CognitiveProfile` + `QuerySpectralTarget`,
+    re-exported via `spectral_spectrogram`) is compiled into default Spectral,
+    precomputed directly on `ConversationIndex::Slot`, and maps epistemic,
+    preference/instruction, and quantitative query cues (temporal, causal,
+    decision, plan/task, change, emotional, advice, discovery,
+    preference/standing instructions, quantitative counts/durations) plus
+    clock-scoped relative temporal-window grounding asymmetrically to
+    declarative answer shapes — alongside role-safe Cognitive Q→A Resonance
+    Transfer, top-anchor episode synergy, and zero-model submodular multi-facet
+    coverage — inside **Spectral Harmony**, while keeping symmetric
+    cross-domain structural analogy for live observations via
+    `Brain::structural_analogies` / `TurnPlan::with_structural_analogies`.
+    Legacy write-time persistence remains compatible via
+    `BrainBuilder::spectrogram` (enabled by default under `spectrogram-legacy`).
 
   The Shazam/Panako lineage is **real and worth telling** — it is the genuinely
   interesting part of the design. State it as what it is: combinatorial hashing

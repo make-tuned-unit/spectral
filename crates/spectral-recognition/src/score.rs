@@ -12,7 +12,7 @@
 
 use crate::store::FeatureMatch;
 use crate::{Evidence, RecognitionResult, StimulusPrints, TraceMatch, Verdict};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 /// A MinHash lexical match: a candidate memory and the shingle-set
 /// **containment** of the stimulus in it (fraction of the probe's shingles the
@@ -124,6 +124,25 @@ fn rarity(enrolled: usize, df: usize) -> f64 {
     (((enrolled + 1) as f64) / (df.max(1) as f64)).ln().max(0.1)
 }
 
+/// A view into one posting. The ordinary path borrows a memory ID,
+/// while the prepared path carries its slot in the sorted scope.
+pub(crate) struct FeatureHit<'a, Id> {
+    pub id: Id,
+    pub hash: u64,
+    pub gram: bool,
+    pub label: &'a str,
+    pub weight: f64,
+}
+
+pub(crate) fn weight(enrolled: usize, df: usize, gram: bool, config: &ScoreConfig) -> f64 {
+    let base = rarity(enrolled, df);
+    if gram {
+        base * config.gram_weight
+    } else {
+        base
+    }
+}
+
 /// Rarity-weighted evidence each of two candidates matched that the other did
 /// NOT (R42). Keyed by `(hash, is_gram)` so the same hash appearing as both a
 /// pair and a gram feature stays distinct; a feature matched more than once by
@@ -132,42 +151,35 @@ fn rarity(enrolled: usize, df: usize) -> f64 {
 /// The MinHash channel is deliberately excluded: containment is a
 /// whole-document similarity, not a feature, so "exclusive" is undefined for
 /// it — and it is precisely the channel that near-duplicates share.
-fn exclusive_evidence(
-    pair_matches: &[FeatureMatch],
-    gram_matches: &[FeatureMatch],
-    enrolled: usize,
-    config: &ScoreConfig,
-    best_id: &str,
-    runner_id: &str,
+fn exclusive_evidence<'a, Id: Eq>(
+    features: impl Iterator<Item = FeatureHit<'a, Id>>,
+    best: Id,
+    runner: Id,
 ) -> (f64, f64) {
-    let mut best_f: HashMap<(u64, bool), f64> = HashMap::new();
-    let mut runner_f: HashMap<(u64, bool), f64> = HashMap::new();
-    for (matches, is_gram) in [(pair_matches, false), (gram_matches, true)] {
-        for m in matches {
-            let target = if m.memory_id == best_id {
-                &mut best_f
-            } else if m.memory_id == runner_id {
-                &mut runner_f
-            } else {
-                continue;
-            };
-            let base = rarity(enrolled, m.doc_frequency);
-            let w = if is_gram {
-                base * config.gram_weight
-            } else {
-                base
-            };
-            let e = target.entry((m.hash, is_gram)).or_insert(0.0);
-            *e = e.max(w);
+    // Fix the summation order even for the last bit of a threshold tie.
+    // Presence and weight are separate, since a gram can have zero weight.
+    let mut by_feature = BTreeMap::new();
+    for m in features {
+        let i = if m.id == best {
+            0
+        } else if m.id == runner {
+            1
+        } else {
+            continue;
+        };
+        let weights = by_feature.entry((m.hash, m.gram)).or_insert([None; 2]);
+        let w = weights[i].get_or_insert(0.0_f64);
+        *w = w.max(m.weight);
+    }
+    let mut scores = (0.0, 0.0);
+    for weights in by_feature.values() {
+        match weights {
+            [Some(w), None] => scores.0 += w,
+            [None, Some(w)] => scores.1 += w,
+            _ => {}
         }
     }
-    let excl = |a: &HashMap<(u64, bool), f64>, b: &HashMap<(u64, bool), f64>| -> f64 {
-        a.iter()
-            .filter(|(k, _)| !b.contains_key(*k))
-            .map(|(_, w)| *w)
-            .sum()
-    };
-    (excl(&best_f, &runner_f), excl(&runner_f, &best_f))
+    scores
 }
 
 // Keep the runner-up for the margin even when the caller requests fewer
@@ -225,53 +237,90 @@ pub fn score_candidates(
     minhash_weight: f64,
     min_similarity: f64,
 ) -> RecognitionResult {
-    let stimulus_features = prints.pair_hashes.len() + prints.gram_hashes.len();
-    // Borrow ids and feature labels until we know which evidence survives
-    // the cap. A frequent pair can otherwise clone strings thousands of times.
-    let mut acc: HashMap<&str, Accum> = HashMap::new();
-    let mut ranked = Vec::with_capacity(pair_matches.len() + gram_matches.len());
+    let features = [(pair_matches, false), (gram_matches, true)]
+        .into_iter()
+        .flat_map(|(rows, gram)| {
+            rows.iter().map(move |m| FeatureHit {
+                id: m.memory_id.as_str(),
+                hash: m.hash,
+                gram,
+                label: &m.label,
+                weight: weight(enrolled, m.doc_frequency, gram, config),
+            })
+        });
+    score_hits(
+        prints,
+        features,
+        minhash_matches
+            .iter()
+            .map(|m| (m.memory_id.as_str(), m.similarity)),
+        |id| id,
+        enrolled,
+        config,
+        minhash_weight,
+        min_similarity,
+    )
+}
 
-    for (matches, is_gram) in [(pair_matches, false), (gram_matches, true)] {
-        for m in matches {
-            let base = rarity(enrolled, m.doc_frequency);
-            let w = if is_gram {
-                base * config.gram_weight
-            } else {
-                base
-            };
-            let a = acc.entry(m.memory_id.as_str()).or_default();
-            a.score += w;
-            if is_gram {
-                a.gram_hits += 1;
-            } else {
-                a.pair_hits += 1;
+/// One scorer for both ID types. Their order must equal the byte ordering
+/// of the original IDs, for the margin, trace ties and evidence ties.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn score_hits<'a, Id: Copy + Ord + std::hash::Hash>(
+    prints: &StimulusPrints,
+    features: impl Clone + Iterator<Item = FeatureHit<'a, Id>>,
+    similarities: impl Iterator<Item = (Id, f64)>,
+    resolve: impl Fn(Id) -> &'a str,
+    enrolled: usize,
+    config: &ScoreConfig,
+    minhash_weight: f64,
+    min_similarity: f64,
+) -> RecognitionResult {
+    let stimulus_features = prints.pair_hashes.len() + prints.gram_hashes.len();
+    let mut acc: HashMap<Id, Accum> = HashMap::new();
+    let mut ranked = Vec::new();
+    let order = |a: &(f64, Feature<'_>, Id), b: &(f64, Feature<'_>, Id)| {
+        b.0.total_cmp(&a.0)
+            .then_with(|| a.1.cmp_label(b.1))
+            .then_with(|| a.2.cmp(&b.2))
+    };
+    // Limiting the audit trail must never prune the score or its runner-up.
+    // Discard only entries already beaten by k others in the total order.
+    let k = config.max_evidence;
+    let mut record = |weight, label: Feature<'a>, id| {
+        if k != 0 {
+            ranked.push((weight, label, id));
+            if ranked.len() >= k.saturating_mul(4).max(128) {
+                ranked.select_nth_unstable_by(k, order);
+                ranked.truncate(k);
             }
-            ranked.push((w, Feature::Stored(&m.label), m.memory_id.as_str()));
         }
+    };
+    for m in features.clone() {
+        let a = acc.entry(m.id).or_default();
+        a.score += m.weight;
+        if m.gram {
+            a.gram_hits += 1;
+        } else {
+            a.pair_hits += 1;
+        }
+        record(m.weight, Feature::Stored(m.label), m.id);
     }
 
-    // MinHash channel: a strong, normalized lexical-overlap signal. A match's
-    // contribution scales with its estimated Jaccard and the maximum rarity
-    // unit, so a near-identical re-encounter contributes as much as several
-    // rare pair hits, while a topical near-miss (low Jaccard) contributes
-    // little. `best_similarity` also lifts the familiarity scalar below.
+    // Shingle containment is evidence for this candidate only. The
+    // maximum can establish familiarity, but cannot identify a rival.
     let rarity_unit = rarity(enrolled, 1);
     let mut best_similarity = 0.0f64;
     if minhash_weight > 0.0 {
-        for mm in minhash_matches {
-            if mm.similarity < min_similarity {
+        for (id, similarity) in similarities {
+            if similarity < min_similarity {
                 continue;
             }
-            best_similarity = best_similarity.max(mm.similarity);
-            let w = mm.similarity * minhash_weight * rarity_unit;
-            let a = acc.entry(mm.memory_id.as_str()).or_default();
-            a.containment = a.containment.max(mm.similarity);
+            best_similarity = best_similarity.max(similarity);
+            let w = similarity * minhash_weight * rarity_unit;
+            let a = acc.entry(id).or_default();
+            a.containment = a.containment.max(similarity);
             a.score += w;
-            ranked.push((
-                w,
-                Feature::Containment(mm.similarity),
-                mm.memory_id.as_str(),
-            ));
+            record(w, Feature::Containment(similarity), id);
         }
     }
 
@@ -287,10 +336,15 @@ pub fn score_candidates(
                 .then_with(|| a_id.cmp(b_id))
         },
     );
+    let winner_containment = strongest.first().map_or(0.0, |(_, a)| a.containment);
+    let leaders = strongest
+        .first()
+        .zip(strongest.get(1))
+        .map(|(a, b)| (a.0, b.0));
     let mut traces: Vec<TraceMatch> = strongest
         .into_iter()
         .map(|(id, a)| TraceMatch {
-            memory_id: id.to_owned(),
+            memory_id: resolve(id).to_owned(),
             score: a.score,
             pair_hits: a.pair_hits,
             gram_hits: a.gram_hits,
@@ -341,9 +395,7 @@ pub fn score_candidates(
     // discriminator (RECOGNITION_BASELINE: AUC ~0.998 vs peak-pair ~0.941).
     // A strong fragment of B can signal familiarity but cannot identify A.
     // Even the scalar reported for a named winner must be its own evidence.
-    let winner_familiarity = traces.first().map_or(0.0, |t| {
-        coverage_familiarity.max(acc[t.memory_id.as_str()].containment)
-    });
+    let winner_familiarity = coverage_familiarity.max(winner_containment);
 
     let (verdict, odds_of_old) = match traces.first() {
         None => (Verdict::Novel, 0.0),
@@ -351,18 +403,12 @@ pub fn score_candidates(
             let runner_up = traces.get(1).map(|t| t.score).unwrap_or(0.0);
             let clear_lead = best.score >= runner_up * config.recognize_margin
                 || (config.discriminative_margin
-                    && match traces.get(1) {
+                    && match leaders {
                         // No rival: the plain rule already decided.
                         None => false,
-                        Some(rival) => {
-                            let (excl_best, excl_rival) = exclusive_evidence(
-                                pair_matches,
-                                gram_matches,
-                                enrolled,
-                                config,
-                                &best.memory_id,
-                                &rival.memory_id,
-                            );
+                        Some((leader, rival)) => {
+                            let (excl_best, excl_rival) =
+                                exclusive_evidence(features, leader, rival);
                             excl_best >= config.recognize_min_score
                                 && excl_best >= excl_rival * config.recognize_margin
                         }
@@ -411,17 +457,13 @@ pub fn score_candidates(
     };
 
     // Keep the original total ordering, including ties across memories.
-    keep_strongest(&mut ranked, config.max_evidence, |a, b| {
-        b.0.total_cmp(&a.0)
-            .then_with(|| a.1.cmp_label(b.1))
-            .then_with(|| a.2.cmp(b.2))
-    });
+    keep_strongest(&mut ranked, k, order);
     let evidence = ranked
         .into_iter()
         .map(|(weight, feature, id)| Evidence {
             weight,
             feature: feature.label().into_owned(),
-            memory_id: id.to_owned(),
+            memory_id: resolve(id).to_owned(),
         })
         .collect();
     traces.truncate(config.max_traces);

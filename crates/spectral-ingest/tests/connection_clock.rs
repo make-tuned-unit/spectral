@@ -10,10 +10,10 @@ fn both_connection_queries_apply_the_exact_clock_before_limiting_turns() -> anyh
     let store = SqliteStore::open(&path)?;
     let mut db = Connection::open(&path)?;
     db.execute_batch(
-        "INSERT INTO memories (id, key, content, content_hash, visibility) VALUES
-        ('a', 'a', 'first', 'h1', 'public'),
-        ('b', 'b', 'second', 'h2', 'public'),
-        ('c', 'c', 'third', 'h3', 'public')",
+        "INSERT INTO memories (id, key, content, content_hash, visibility, created_at) VALUES
+        ('a', 'a', 'first', 'h1', 'public', '2024-01-01T00:00:00Z'),
+        ('b', 'b', 'second', 'h2', 'public', '2024-01-01T00:00:00Z'),
+        ('c', 'c', 'third', 'h3', 'public', '2024-01-01T00:00:00Z')",
     )?;
     let tx = db.transaction()?;
     for i in 1..=130 {
@@ -81,6 +81,33 @@ fn both_connection_queries_apply_the_exact_clock_before_limiting_turns() -> anyh
     assert_eq!(links[1].memory.id, "c");
     assert_eq!(links[1].turns, 2);
     assert_eq!(store.used_together("a", Public, cutoff, 1)?[0].turns, 2);
+    // At the endpoint itself neither the connection nor the second route
+    // through the same source can still be credited.
+    db.execute(
+        "UPDATE memories SET valid_to='2026-01-01T01:00:00.001000001+01:00' WHERE id='c'",
+        [],
+    )?;
+    assert_eq!(store.used_together("a", Public, both, 3)?.len(), 1);
+    assert!(store
+        .shared_connections(&anchors, Public, both, None, 2)?
+        .is_empty());
+    db.execute("UPDATE memories SET episode_id='active' WHERE id='b'", [])?;
+    assert!(store
+        .used_together_in_context("a", Public, cutoff, Some("active"), 2)?
+        .is_empty());
+    db.execute("UPDATE memories SET episode_id=NULL WHERE id='b'", [])?;
+    db.execute(
+        "INSERT INTO memory_sessions(memory_id,session_id) VALUES ('b','active')",
+        [],
+    )?;
+    assert!(store
+        .used_together_in_context("a", Public, cutoff, Some("active"), 2)?
+        .is_empty());
+    db.execute(
+        "UPDATE memories SET valid_from='2026-01-01T00:00:00.000000003Z' WHERE id='a'",
+        [],
+    )?;
+    assert!(store.used_together("a", Public, cutoff, 3)?.is_empty());
     Ok(())
 }
 
@@ -101,8 +128,10 @@ fn a_legacy_connection_history_survives_upgrade_and_late_edits() -> anyhow::Resu
          ALTER TABLE turn_members DROP COLUMN used_at_utc;
          CREATE INDEX idx_turn_members_memory ON turn_members(memory_id);
          CREATE INDEX idx_turn_members_outcome ON turn_members(outcome);
-         INSERT INTO memories (id,key,content,content_hash,visibility) VALUES
-          ('a','a','alpha','ha','public'),('b','b','beta','hb','public'),('c','c','gamma','hc','public');
+         INSERT INTO memories (id,key,content,content_hash,visibility,created_at) VALUES
+          ('a','a','alpha','ha','public','2024-01-01T00:00:00Z'),
+          ('b','b','beta','hb','public','2024-01-01T00:00:00Z'),
+          ('c','c','gamma','hc','public','2024-01-01T00:00:00Z');
          INSERT INTO turn_events (occurrence_id,delivery_digest,policy,delivered_at,committed_at,session_id) VALUES
           ('one','d','p','2025-01-01','2025-12-31T20:00:00.1-04:00','past'),
           ('two','d','p','2025-01-01','2026-01-01 00:00:00.100000001','past'),

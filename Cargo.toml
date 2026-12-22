@@ -25,6 +25,9 @@ homepage = "https://github.com/make-tuned-unit/spectral"
 readme = "README.md"
 
 [workspace.dependencies]
+# Reuse the table already brought in by SQLite for borrowed episode lookups.
+hashbrown = { version = "0.15", default-features = false }
+
 # Crypto + identity
 blake3 = "1.5"
 # No `rand_core` feature: the only caller of `SigningKey::generate` now takes
@@ -44,6 +47,7 @@ serde_json = "1"
 toml = "1.1"
 
 # String matching
+aho-corasick = "1"
 strsim = "0.11"
 
 # TACT / memory ingestion

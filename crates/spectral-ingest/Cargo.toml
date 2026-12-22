@@ -18,11 +18,12 @@ regex = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
 anyhow = { workspace = true }
-rusqlite = { workspace = true, optional = true }
+rusqlite = { workspace = true, optional = true, features = ["functions"] }
+hashbrown = { workspace = true, optional = true, features = ["default-hasher"] }
 
 [features]
 default = ["sqlite"]
-sqlite = ["dep:rusqlite"]
+sqlite = ["dep:rusqlite", "dep:hashbrown"]
 
 [dev-dependencies]
 tokio = { workspace = true }

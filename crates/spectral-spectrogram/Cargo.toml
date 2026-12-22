@@ -8,6 +8,7 @@ repository.workspace = true
 description = "Spectrogram: frequency-domain temporal analysis for Spectral."
 
 [dependencies]
+aho-corasick = { workspace = true }
 spectral-core = { path = "../spectral-core" }
 spectral-ingest = { path = "../spectral-ingest" }
 chrono = { workspace = true }

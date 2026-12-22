@@ -3,23 +3,22 @@
 
 use crate::types::ActionType;
 
-/// Count capitalized multi-word phrases and abbreviations, normalized by sqrt(content_length).
+/// Capitalized words and abbreviations per square root of UTF-8 byte length.
 pub fn entity_density(content: &str) -> f64 {
-    let mut count = 0usize;
-    let words: Vec<&str> = content.split_whitespace().collect();
-    for w in &words {
-        let is_abbrev = w.len() >= 2
-            && w.chars()
-                .all(|c| c.is_ascii_uppercase() || matches!(c, '-'));
-        let is_capitalized =
-            w.chars().next().is_some_and(|c| c.is_uppercase()) && w.len() > 1 && !w.ends_with('.');
-        if is_abbrev || is_capitalized {
-            count += 1;
-        }
-    }
-    let len = content.len().max(1) as f64;
-    let raw = count as f64 / len.sqrt();
-    raw.min(1.0)
+    density(entities(content).count(), content.len())
+}
+
+fn density(count: usize, bytes: usize) -> f64 {
+    (count as f64 / (bytes.max(1) as f64).sqrt()).min(1.0)
+}
+
+pub(crate) fn entities(content: &str) -> impl Iterator<Item = &str> {
+    content.split_whitespace().filter(|w| {
+        let abbrev = w.len() >= 2 && w.bytes().all(|b| b.is_ascii_uppercase() || b == b'-');
+        let capitalized =
+            w.len() > 1 && !w.ends_with('.') && w.chars().next().is_some_and(char::is_uppercase);
+        abbrev || capitalized
+    })
 }
 
 // A keyword must occupy a whole word, including at phrase boundaries.
@@ -32,317 +31,321 @@ fn has_phrase(text: &str, phrase: &str) -> bool {
     })
 }
 
-/// Classify the action type by keyword matching.
-pub fn action_type(content: &str) -> ActionType {
-    let lower = content.to_lowercase();
+// Priority is part of the persisted representation. Return the actual
+// matched vocabulary so audits never infer the reason by substring.
+const ACTIONS: &[(ActionType, &[&str])] = &[
+    (
+        ActionType::Decision,
+        &["decided", "chose", "going with", "locked in", "picked"],
+    ),
+    (
+        ActionType::Discovery,
+        &[
+            "found that",
+            "noticed",
+            "realized",
+            "discovered",
+            "learned that",
+        ],
+    ),
+    (
+        ActionType::Advice,
+        &["should", "recommend", "suggest", "advise"],
+    ),
+    (
+        ActionType::Reflection,
+        &["thinking about", "considering", "reflecting", "wondering"],
+    ),
+    (
+        ActionType::Task,
+        &["build", "implement", "fix", "deploy", "ship"],
+    ),
+];
 
-    // Order matters: more specific patterns first.
-    if has_phrase(&lower, "decided")
-        || has_phrase(&lower, "chose")
-        || has_phrase(&lower, "going with")
-        || has_phrase(&lower, "locked in")
-        || has_phrase(&lower, "picked")
-    {
-        return ActionType::Decision;
-    }
-    if has_phrase(&lower, "found that")
-        || has_phrase(&lower, "noticed")
-        || has_phrase(&lower, "realized")
-        || has_phrase(&lower, "discovered")
-        || has_phrase(&lower, "learned that")
-    {
-        return ActionType::Discovery;
-    }
-    if has_phrase(&lower, "should")
-        || has_phrase(&lower, "recommend")
-        || has_phrase(&lower, "suggest")
-        || has_phrase(&lower, "advise")
-    {
-        return ActionType::Advice;
-    }
-    if has_phrase(&lower, "thinking about")
-        || has_phrase(&lower, "considering")
-        || has_phrase(&lower, "reflecting")
-        || has_phrase(&lower, "wondering")
-    {
-        return ActionType::Reflection;
-    }
-    if has_phrase(&lower, "build")
-        || has_phrase(&lower, "implement")
-        || has_phrase(&lower, "fix")
-        || has_phrase(&lower, "deploy")
-        || has_phrase(&lower, "ship")
-    {
-        return ActionType::Task;
-    }
-    ActionType::Observation
+fn classify(lower: &str) -> (ActionType, &'static [&'static str]) {
+    ACTIONS
+        .iter()
+        .copied()
+        .find(|(_, words)| words.iter().any(|w| has_phrase(lower, w)))
+        .unwrap_or((ActionType::Observation, &[]))
 }
 
-/// For decision-type memories, detect polarity. -1.0 = against, 0.0 = neutral, 1.0 = for.
+/// Classify the first matching action group using whole phrases.
+pub fn action_type(content: &str) -> ActionType {
+    classify(&content.to_lowercase()).0
+}
+
+#[derive(Default)]
+pub(crate) struct Polarity {
+    pub veto: Option<&'static str>,
+    pub positive: usize,
+    pub negative: usize,
+}
+
+impl Polarity {
+    fn detect(lower: &str, at: ActionType) -> Self {
+        if at != ActionType::Decision {
+            return Self::default();
+        }
+        // Explicit negation takes precedence over the affirmative verb.
+        let veto = [
+            "not to proceed",
+            "not approved",
+            "not going with",
+            "not to approve",
+        ]
+        .into_iter()
+        .find(|word| has_phrase(lower, word));
+        let count = |words: &[&str]| words.iter().filter(|w| has_phrase(lower, w)).count();
+        let positive = count(&[
+            "yes",
+            "proceed",
+            "approved",
+            "going with",
+            "chose",
+            "picked",
+        ]);
+        let negative = count(&[
+            "no",
+            "not",
+            "cancel",
+            "rejected",
+            "against",
+            "not going",
+            "decided against",
+        ]);
+        Self {
+            veto,
+            positive,
+            negative,
+        }
+    }
+
+    pub fn value(&self) -> f64 {
+        if self.veto.is_some() {
+            -1.0
+        } else {
+            balance(self.positive, self.negative)
+        }
+    }
+}
+
+fn balance(positive: usize, negative: usize) -> f64 {
+    (positive as f64 - negative as f64) / (positive + negative).max(1) as f64
+}
+
+/// For decisions, score the balance of affirmative and negative phrases.
 pub fn decision_polarity(content: &str, at: ActionType) -> f64 {
     if at != ActionType::Decision {
         return 0.0;
     }
-    let lower = content.to_lowercase();
-    // An explicitly negated action must not contribute a positive vote
-    // just because its verb also appears in the affirmative vocabulary.
-    if [
-        "not to proceed",
-        "not approved",
-        "not going with",
-        "not to approve",
-    ]
-    .iter()
-    .any(|phrase| has_phrase(&lower, phrase))
-    {
-        return -1.0;
-    }
-    let positive = [
-        "yes",
-        "proceed",
-        "approved",
-        "going with",
-        "chose",
-        "picked",
-    ]
-    .iter()
-    .filter(|p| has_phrase(&lower, p))
-    .count();
-    let negative = [
-        "no",
-        "not",
-        "cancel",
-        "rejected",
-        "against",
-        "not going",
-        "decided against",
-    ]
-    .iter()
-    .filter(|p| has_phrase(&lower, p))
-    .count();
-
-    if positive == 0 && negative == 0 {
-        return 0.0;
-    }
-    let raw = (positive as f64 - negative as f64) / (positive + negative) as f64;
-    raw.clamp(-1.0, 1.0)
+    Polarity::detect(&content.to_lowercase(), at).value()
 }
 
-/// Count causal connectives, conditional structures, and multi-step reasoning
-/// markers per sentence. Capped at 1.0.
-pub fn causal_depth(content: &str) -> f64 {
-    let lower = content.to_lowercase();
+// Stored profiles historically count distinct causal and temporal
+// markers, but all non-overlapping occurrences of each sentiment word.
+// Scan these vocabularies together without changing those conventions.
+#[derive(Default)]
+struct Markers {
+    cause: usize,
+    time: usize,
+    positive: usize,
+    negative: usize,
+}
 
-    // Causal connectives
-    let causal_markers = [
-        "because",
-        "therefore",
-        "so that",
-        "as a result",
-        "leads to",
-        "caused by",
-        "due to",
-        "since",
-        "consequently",
-        "this means",
-        "in order to",
-        "which means",
-        "resulting in",
-        "hence",
-        "thus",
-        "that's why",
-        "for this reason",
-    ];
+impl Markers {
+    fn scan(lower: &str) -> Self {
+        const CAUSE: &[&str] = &[
+            "because",
+            "therefore",
+            "so that",
+            "as a result",
+            "leads to",
+            "caused by",
+            "due to",
+            "since",
+            "consequently",
+            "this means",
+            "in order to",
+            "which means",
+            "resulting in",
+            "hence",
+            "thus",
+            "that's why",
+            "for this reason",
+            "if ",
+            "when ",
+            "given ",
+            "assuming ",
+            "unless ",
+            "provided that",
+            "in case",
+            "otherwise",
+            "first,",
+            "then ",
+            "next,",
+            "finally,",
+            "step ",
+            "after that",
+            "following",
+            "subsequently",
+        ];
+        const TIME: &[&str] = &[
+            "yesterday",
+            "today",
+            "tomorrow",
+            "last week",
+            "this week",
+            "next week",
+            "last month",
+            "this month",
+            "next month",
+            "last year",
+            "this year",
+            "next year",
+            "recently",
+            "soon",
+            "later",
+            "earlier",
+            "ago",
+            "in 2 ",
+            "in 3 ",
+            "in a few",
+            "morning",
+            "afternoon",
+            "evening",
+            "tonight",
+            "midnight",
+            "deadline",
+            "by the end of",
+            "before the",
+            "after the",
+            "at noon",
+            "scheduled",
+            "meeting",
+            "monday",
+            "tuesday",
+            "wednesday",
+            "thursday",
+            "friday",
+            "saturday",
+            "sunday",
+            "january",
+            "february",
+            "march",
+            "april",
+            "may ",
+            "june",
+            "july",
+            "august",
+            "september",
+            "october",
+            "november",
+            "december",
+            "for hours",
+            "for days",
+            "for weeks",
+            "for months",
+            "since last",
+            "since the",
+            "over the past",
+            "during the",
+            "throughout",
+            "in the past",
+        ];
+        const POSITIVE: &[&str] = &[
+            "great",
+            "excited",
+            "working",
+            "success",
+            "happy",
+            "love",
+            "perfect",
+            "wonderful",
+            "progress",
+            "solved",
+            "achieved",
+        ];
+        const NEGATIVE: &[&str] = &[
+            "broken",
+            "fail",
+            "blocked",
+            "frustrated",
+            "hate",
+            "terrible",
+            "awful",
+            "stuck",
+            "problem",
+            "error",
+            "crash",
+        ];
+        const TIME_START: usize = CAUSE.len();
+        const POS_START: usize = TIME_START + TIME.len();
+        const NEG_START: usize = POS_START + POSITIVE.len();
+        static MATCHER: std::sync::OnceLock<aho_corasick::AhoCorasick> = std::sync::OnceLock::new();
+        let matcher = MATCHER.get_or_init(|| {
+            aho_corasick::AhoCorasick::new([CAUSE, TIME, POSITIVE, NEGATIVE].into_iter().flatten())
+                .expect("static dimension markers")
+        });
+        let mut ends = [0usize; NEG_START + NEGATIVE.len()];
+        let mut counts = Self::default();
+        for m in matcher.find_overlapping_iter(lower) {
+            let i = m.pattern().as_usize();
+            if m.start() < ends[i] {
+                continue;
+            }
+            ends[i] = if i < POS_START { usize::MAX } else { m.end() };
+            if i < TIME_START {
+                counts.cause += 1;
+            } else if i < POS_START {
+                counts.time += 1;
+            } else if i < NEG_START {
+                counts.positive += 1;
+            } else {
+                counts.negative += 1;
+            }
+        }
+        counts
+    }
+}
 
-    // Conditional structures
-    let conditional_markers = [
-        "if ",
-        "when ",
-        "given ",
-        "assuming ",
-        "unless ",
-        "provided that",
-        "in case",
-        "otherwise",
-    ];
-
-    // Multi-step reasoning
-    let sequence_markers = [
-        "first,",
-        "then ",
-        "next,",
-        "finally,",
-        "step ",
-        "after that",
-        "following",
-        "subsequently",
-    ];
-
-    let causal_count = causal_markers
-        .iter()
-        .filter(|m| lower.contains(**m))
-        .count();
-    let conditional_count = conditional_markers
-        .iter()
-        .filter(|m| lower.contains(**m))
-        .count();
-    let sequence_count = sequence_markers
-        .iter()
-        .filter(|m| lower.contains(**m))
-        .count();
-
-    let total = causal_count + conditional_count + sequence_count;
-    let sentences = content
+fn sentences(content: &str) -> usize {
+    content
         .split(['.', '!', '?'])
         .filter(|s| !s.trim().is_empty())
         .count()
-        .max(1);
-
-    // Use sigmoid-like scaling: 1 marker per sentence → ~0.5, 2+ → higher
-    let density = total as f64 / sentences as f64;
-    (density / (density + 0.5)).min(1.0)
+        .max(1)
 }
 
-/// Positive minus negative sentiment words, normalized.
+fn per_sentence(total: usize, sentences: usize) -> f64 {
+    let frequency = total as f64 / sentences as f64;
+    frequency / (frequency + 0.5)
+}
+
+/// Distinct causal, conditional and sequential markers normalized by sentence count.
+pub fn causal_depth(content: &str) -> f64 {
+    per_sentence(
+        Markers::scan(&content.to_lowercase()).cause,
+        sentences(content),
+    )
+}
+
+/// Positive minus negative sentiment markers, normalized.
 pub fn emotional_valence(content: &str) -> f64 {
-    let lower = content.to_lowercase();
-    let positive_words = [
-        "great",
-        "excited",
-        "working",
-        "success",
-        "happy",
-        "love",
-        "perfect",
-        "wonderful",
-        "progress",
-        "solved",
-        "achieved",
-    ];
-    let negative_words = [
-        "broken",
-        "fail",
-        "blocked",
-        "frustrated",
-        "hate",
-        "terrible",
-        "awful",
-        "stuck",
-        "problem",
-        "error",
-        "crash",
-    ];
-    let pos: usize = positive_words
-        .iter()
-        .map(|w| lower.matches(w).count())
-        .sum();
-    let neg: usize = negative_words
-        .iter()
-        .map(|w| lower.matches(w).count())
-        .sum();
-
-    if pos == 0 && neg == 0 {
-        return 0.0;
-    }
-    let raw = (pos as f64 - neg as f64) / (pos + neg) as f64;
-    raw.clamp(-1.0, 1.0)
+    let m = Markers::scan(&content.to_lowercase());
+    balance(m.positive, m.negative)
 }
 
-/// Detect explicit time anchors (dates, relative time, durations, time-of-day).
+/// Detect explicit time anchors including dates and times of day.
 pub fn temporal_specificity(content: &str) -> f64 {
-    let lower = content.to_lowercase();
+    let time = Markers::scan(&content.to_lowercase()).time;
+    per_sentence(time + numeric_dates(content), sentences(content))
+}
 
-    // Relative time references
-    let relative_markers = [
-        "yesterday",
-        "today",
-        "tomorrow",
-        "last week",
-        "this week",
-        "next week",
-        "last month",
-        "this month",
-        "next month",
-        "last year",
-        "this year",
-        "next year",
-        "recently",
-        "soon",
-        "later",
-        "earlier",
-        "ago",
-        "in 2 ",
-        "in 3 ",
-        "in a few",
-    ];
-
-    // Time-of-day and scheduling
-    let time_markers = [
-        "morning",
-        "afternoon",
-        "evening",
-        "tonight",
-        "midnight",
-        "deadline",
-        "by the end of",
-        "before the",
-        "after the",
-        "at noon",
-        "scheduled",
-        "meeting",
-    ];
-
-    // Day and month names
-    let calendar_markers = [
-        "monday",
-        "tuesday",
-        "wednesday",
-        "thursday",
-        "friday",
-        "saturday",
-        "sunday",
-        "january",
-        "february",
-        "march",
-        "april",
-        "may ",
-        "june",
-        "july",
-        "august",
-        "september",
-        "october",
-        "november",
-        "december",
-    ];
-
-    // Duration markers
-    let duration_markers = [
-        "for hours",
-        "for days",
-        "for weeks",
-        "for months",
-        "since last",
-        "since the",
-        "over the past",
-        "during the",
-        "throughout",
-        "in the past",
-    ];
-
-    let relative_count = relative_markers
-        .iter()
-        .filter(|m| lower.contains(**m))
-        .count();
-    let time_count = time_markers.iter().filter(|m| lower.contains(**m)).count();
-    let calendar_count = calendar_markers
-        .iter()
-        .filter(|m| lower.contains(**m))
-        .count();
-    let duration_count = duration_markers
-        .iter()
-        .filter(|m| lower.contains(**m))
-        .count();
-
+fn numeric_dates(content: &str) -> usize {
+    if content.is_ascii() && !content.bytes().any(|b| b.is_ascii_digit()) {
+        return 0;
+    }
     // Date-like patterns: "2026-04-28", "04/28", "April 13", "May 5 2026"
     // Static patterns: compiled once, not once per memory. This runs on every
     // memory at ingest when spectrograms are enabled.
@@ -364,36 +367,100 @@ pub fn temporal_specificity(content: &str) -> f64 {
         .find_iter(content)
         .count();
 
-    let total = relative_count
-        + time_count
-        + calendar_count
-        + duration_count
-        + date_regex_count
-        + clock_count;
-    let sentences = content
-        .split(['.', '!', '?'])
-        .filter(|s| !s.trim().is_empty())
-        .count()
-        .max(1);
-
-    // Sigmoid-like scaling: 1 marker per sentence → ~0.5, 2+ → higher
-    let density = total as f64 / sentences as f64;
-    (density / (density + 0.5)).min(1.0)
+    date_regex_count + clock_count
 }
 
-/// Novelty relative to existing terms in the wing. Simple approach: count of
-/// terms in the content that don't appear in the existing corpus text.
-pub fn novelty(content: &str, existing_corpus: &str) -> f64 {
-    let existing_lower = existing_corpus.to_lowercase();
-    let words: Vec<&str> = content.split_whitespace().filter(|w| w.len() > 3).collect();
-    if words.is_empty() {
-        return 0.5;
+#[derive(Default)]
+pub(crate) struct Novelty {
+    pub new: usize,
+    pub eligible: usize,
+}
+
+impl Novelty {
+    fn count(content: &str, corpus: &str) -> Self {
+        let mut tally = Self::default();
+        let mut existing = None;
+        for word in content.split_whitespace().filter(|w| w.len() > 3) {
+            tally.eligible += 1;
+            if corpus.is_empty()
+                || !existing
+                    .get_or_insert_with(|| corpus.to_lowercase())
+                    .contains(&word.to_lowercase())
+            {
+                tally.new += 1;
+            }
+        }
+        tally
     }
-    let novel_count = words
-        .iter()
-        .filter(|w| !existing_lower.contains(&w.to_lowercase()))
-        .count();
-    (novel_count as f64 / words.len() as f64).min(1.0)
+
+    pub fn value(&self) -> f64 {
+        if self.eligible == 0 {
+            0.5
+        } else {
+            self.new as f64 / self.eligible as f64
+        }
+    }
+}
+
+/// Share of whitespace terms longer than three bytes absent as lowercase
+/// substrings from this wing's corpus. No eligible terms gives 0.5.
+pub fn novelty(content: &str, existing_corpus: &str) -> f64 {
+    Novelty::count(content, existing_corpus).value()
+}
+
+pub(crate) struct Measurements {
+    pub action: ActionType,
+    pub keywords: Vec<&'static str>,
+    pub entity_count: usize,
+    pub entity_density: f64,
+    pub polarity: Polarity,
+    pub sentences: usize,
+    pub causal: usize,
+    pub positive: usize,
+    pub negative: usize,
+    pub temporal: usize,
+    pub novelty: Novelty,
+}
+
+impl Measurements {
+    pub fn measure(content: &str, corpus: &str, explain: bool) -> Self {
+        let lower = content.to_lowercase();
+        let (action, group) = classify(&lower);
+        let keywords = if explain {
+            group
+                .iter()
+                .copied()
+                .filter(|w| has_phrase(&lower, w))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let m = Markers::scan(&lower);
+        let entity_count = entities(content).count();
+        Self {
+            action,
+            keywords,
+            entity_count,
+            entity_density: density(entity_count, content.len()),
+            polarity: Polarity::detect(&lower, action),
+            sentences: sentences(content),
+            causal: m.cause,
+            positive: m.positive,
+            negative: m.negative,
+            temporal: m.time + numeric_dates(content),
+            novelty: Novelty::count(content, corpus),
+        }
+    }
+
+    pub fn causal_depth(&self) -> f64 {
+        per_sentence(self.causal, self.sentences)
+    }
+    pub fn emotional_valence(&self) -> f64 {
+        balance(self.positive, self.negative)
+    }
+    pub fn temporal_specificity(&self) -> f64 {
+        per_sentence(self.temporal, self.sentences)
+    }
 }
 
 #[cfg(test)]

@@ -252,3 +252,85 @@ fn active_session_twins_do_not_change_any_score_or_displace_an_older_winner() ->
     );
     Ok(())
 }
+
+#[test]
+fn scoped_recognition_obeys_both_validity_edges_even_when_replaying_backwards() -> anyhow::Result<()>
+{
+    let dir = tempfile::tempdir()?;
+    let b = Brain::open(dir.path())?;
+    let id = save(&b, "tram", CUE, "2025-05-01T00:00:00Z", None);
+    let known = Verdict::Recognized { memory_id: id };
+    assert_eq!(verdict(&b, "live", AFTER)?, known);
+    let db = rusqlite::Connection::open(dir.path().join("memory.db"))?;
+    db.execute(
+        "UPDATE memories SET valid_from='2025-06-01T13:00:00+01:00', valid_to=?1 WHERE key='tram'",
+        [AFTER],
+    )?;
+    for time in [BEFORE, NOW, AFTER, NOW, BEFORE, AFTER] {
+        let expected = if time == NOW {
+            known.clone()
+        } else {
+            Verdict::Novel
+        };
+        assert_eq!(verdict(&b, "live", time)?, expected, "{time}");
+    }
+    db.execute(
+        "UPDATE memories SET valid_to='invalid' WHERE key='tram'",
+        [],
+    )?;
+    assert_eq!(verdict(&b, "live", NOW)?, Verdict::Novel);
+    Ok(())
+}
+
+#[test]
+fn an_invalid_middle_step_cannot_bridge_a_prior_episode_or_enroll_a_routine() -> anyhow::Result<()>
+{
+    let dir = tempfile::tempdir()?;
+    let b = Brain::open(dir.path())?;
+    let steps = [
+        "mounted archive",
+        "exported ledger",
+        "received warning",
+        "cleared lock",
+    ];
+    for (i, text) in steps.iter().enumerate() {
+        b.remember_with(
+            &format!("step-{i}"),
+            text,
+            RememberOpts {
+                episode_id: Some("run".to_owned()),
+                visibility: Public,
+                created_at: Some(format!("2025-05-01T10:00:0{i}Z").parse()?),
+                ..Default::default()
+            },
+        )?;
+    }
+    let db = rusqlite::Connection::open(dir.path().join("memory.db"))?;
+    db.execute("UPDATE memories SET valid_to=?1 WHERE key='step-1'", [NOW])?;
+    for time in [BEFORE, NOW, AFTER, BEFORE] {
+        let ctx = clock("live", time);
+        let eligible = time == BEFORE;
+        let prior = b.inspect_episodes(&steps[..3], Public, &ctx)?;
+        assert_eq!(prior.exact().is_some(), eligible, "{time} exact");
+        assert_eq!(prior.patterns().is_some(), eligible, "{time} pattern");
+        assert_eq!(
+            b.episode_index(Public, &ctx)?
+                .compare(&steps[..3])
+                .is_some(),
+            eligible
+        );
+        assert_eq!(
+            b.recognize_sequence(&steps[..3], Public, &ctx, 1)?
+                .is_some(),
+            eligible
+        );
+        assert_eq!(
+            b.routine_tracker(Public, &ctx)?.enrolled_episodes(),
+            usize::from(eligible)
+        );
+        assert!(b
+            .recognize_sequence(&[steps[0], steps[2], steps[3]], Public, &ctx, 1)?
+            .is_none());
+    }
+    Ok(())
+}

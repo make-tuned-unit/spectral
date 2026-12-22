@@ -170,6 +170,45 @@ impl SqliteStore {
         before: DateTime<Utc>,
         revision: (u64, i64),
     ) -> anyhow::Result<Vec<MemoryHit>> {
+        self.scoped_projection(keys, visibility, before, revision, MEMORY_COLUMNS, |r| {
+            memory_hit_from_row(r, 0)
+        })
+    }
+
+    /// Read just the candidate wings, in input order. Even a large contextual
+    /// pool need not load message bodies, descriptions, or signatures.
+    pub fn candidate_wings(
+        &self,
+        keys: &[&str],
+        visibility: Visibility,
+        before: DateTime<Utc>,
+        revision: (u64, i64),
+    ) -> anyhow::Result<Vec<Option<String>>> {
+        self.scoped_projection(keys, visibility, before, revision, "m.wing", |r| r.get(0))
+    }
+
+    /// Read only the selected bridge seed texts. No source is silently skipped.
+    pub fn candidate_texts(
+        &self,
+        keys: &[&str],
+        visibility: Visibility,
+        before: DateTime<Utc>,
+        revision: (u64, i64),
+    ) -> anyhow::Result<Vec<String>> {
+        self.scoped_projection(keys, visibility, before, revision, "m.content", |r| {
+            r.get(0)
+        })
+    }
+
+    fn scoped_projection<T>(
+        &self,
+        keys: &[&str],
+        visibility: Visibility,
+        before: DateTime<Utc>,
+        revision: (u64, i64),
+        columns: &'static str,
+        mut project: impl FnMut(&rusqlite::Row<'_>) -> rusqlite::Result<T>,
+    ) -> anyhow::Result<Vec<T>> {
         anyhow::ensure!(
             self.recognition_revision()? == revision,
             "review snapshot changed"
@@ -185,13 +224,13 @@ impl SqliteStore {
             let mut conn = read.lock().map_err(|e| anyhow::anyhow!("lock: {e}"))?;
             let tx = conn.transaction()?;
             let mut get = tx.prepare_cached(&format!(
-                "SELECT {MEMORY_COLUMNS} FROM memories m
+                "SELECT {columns} FROM memories m
                  WHERE m.key=?3 AND {VIS_RANK_SQL} >= ?1 AND {observed} <= ?2
                    AND {start} <= ?2 AND ?2 < {end}"
             ))?;
             for key in keys {
                 let hit = get
-                    .query_row(params![rank, cutoff, key], |r| memory_hit_from_row(r, 0))
+                    .query_row(params![rank, cutoff, key], &mut project)
                     .optional()?
                     .ok_or_else(|| anyhow::anyhow!("unavailable review source"))?;
                 hits.push(hit);
@@ -483,6 +522,16 @@ mod tests {
             ["right", "left"]
         );
         assert_eq!(hits[1].source.as_deref(), Some("test"));
+        let texts = |keys: &[&str]| store.candidate_texts(keys, Visibility::Public, at, rev);
+        let wings = |keys: &[&str]| store.candidate_wings(keys, Visibility::Public, at, rev);
+        assert_eq!(
+            texts(&["right", "left", "right"])?,
+            ["right", "left", "right"]
+        );
+        assert_eq!(
+            wings(&["right", "left"])?,
+            [hits[0].wing.clone(), hits[1].wing.clone()]
+        );
         for hidden in [
             "private",
             "unknown",
@@ -493,6 +542,8 @@ mod tests {
             "missing",
         ] {
             assert!(read(&["left", hidden, "right"]).is_err(), "{hidden}");
+            assert!(texts(&["left", hidden, "right"]).is_err(), "{hidden}");
+            assert!(wings(&["left", hidden, "right"]).is_err(), "{hidden}");
         }
         assert_eq!(
             store
@@ -505,6 +556,8 @@ mod tests {
             [],
         )?;
         assert!(read(&["left", "right"]).is_err());
+        assert!(texts(&["left", "right"]).is_err());
+        assert!(wings(&["left", "right"]).is_err());
         Ok(())
     }
 

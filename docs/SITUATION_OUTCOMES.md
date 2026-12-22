@@ -125,6 +125,27 @@ can still be wrong.
   members. Source records, feedback and prior reinforcement remain intact.
   Future opted-in turns can create fresh links.
 
+## When a parameter changes
+
+Use `brain.situation_outcomes_by_template(&steps, scope, &context, true)?`
+to inspect similar reports separately. For example, if the export stopped
+on `prod-7`, this can find an earlier stop on `prod-4`. Passing `false`
+includes exact reports too. A manual containing the literal text
+`prod-<num>` belongs to a separate group. In the displayed template, a
+doubled opening bracket marks a literal opening bracket.
+
+Older releases used the same fingerprint for some literal tags and
+substituted values. For those groups, Spectral can still retrieve earlier
+reports by their exact observations. It omits ambiguous older reports
+from cross-run comparisons when the observed text differs. Current
+deliveries use separate fingerprints. Groups without an opening angle
+bracket in their normalized template retain their original fingerprints.
+
+`brain.unlink_situation_template(&steps)?` removes the structural link
+across scopes and sessions, including the corresponding broader legacy
+group. It keeps exact links and reported outcomes. See the
+[restart and compatibility tests](../crates/spectral/tests/situation_outcomes.rs).
+
 ## Check the lookup under load
 
 ```sh

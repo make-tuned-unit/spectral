@@ -214,7 +214,7 @@ pub fn dedup_context_chains(mut candidates: Vec<MemoryHit>) -> Vec<MemoryHit> {
 /// Compute co-retrieval boost map for candidates using top-N anchors.
 ///
 /// Takes the first `anchor_count` candidates (by FTS rank) as anchors,
-/// queries `Brain::related_memories` for each, and sums `co_count` per
+/// reads their current owner-visible neighbors, and sums `co_count` per
 /// candidate across all anchors. Returns normalized [0.0, 1.0] affinity
 /// scores keyed by memory ID. Empty map when co_retrieval_pairs index
 /// is empty or anchors have no data.
@@ -223,20 +223,31 @@ pub fn compute_co_retrieval_boosts(
     candidates: &[MemoryHit],
     anchor_count: usize,
 ) -> std::collections::HashMap<String, f64> {
-    use std::collections::HashMap;
+    let reader = brain
+        .sqlite_store()
+        .visible_reader(spectral_core::visibility::Visibility::Private);
+    scoped_co_retrieval_boosts(reader, candidates, anchor_count).unwrap_or_default()
+}
 
-    let mut affinity: HashMap<String, f64> = HashMap::new();
-
-    if candidates.is_empty() {
-        return affinity;
-    }
-
-    let anchors = &candidates[..anchor_count.min(candidates.len())];
-    for anchor in anchors {
-        if let Ok(related) = brain.related_memories(&anchor.id, 50) {
-            for rel in related {
-                *affinity.entry(rel.memory_id).or_default() += rel.co_count as f64;
-            }
+/// Filter before each seed's limit and before choosing the normalizer.
+/// One SQLite snapshot supplies all the requested neighborhoods.
+pub(crate) fn scoped_co_retrieval_boosts(
+    reader: spectral_ingest::sqlite_store::encounter::RecallReader<'_>,
+    candidates: &[MemoryHit],
+    anchor_count: usize,
+) -> Result<std::collections::HashMap<String, f64>, crate::Error> {
+    let mut affinity = std::collections::HashMap::<String, f64>::new();
+    let anchors: Vec<_> = candidates
+        .iter()
+        .take(anchor_count)
+        .map(|a| a.id.as_str())
+        .collect();
+    for group in reader
+        .related(&anchors, 50)
+        .map_err(|e| crate::Error::Schema(e.to_string()))?
+    {
+        for rel in group {
+            *affinity.entry(rel.memory_id).or_default() += rel.co_count as f64;
         }
     }
 
@@ -248,7 +259,7 @@ pub fn compute_co_retrieval_boosts(
         }
     }
 
-    affinity
+    Ok(affinity)
 }
 
 // ── Unified re-ranking pipeline ──────────────────────────────────────

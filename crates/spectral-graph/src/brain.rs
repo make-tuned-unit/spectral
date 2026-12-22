@@ -4,13 +4,24 @@
 //! graph, remembering free-text observations via TACT ingestion, and
 //! recalling relevant context from both stores.
 
+#[cfg(test)]
+mod deferred_tests;
+mod deliveries;
 mod encounter;
+mod harmony;
+mod routine;
 pub use encounter::{
     Connection, ConnectionSupport, ConversationCues, DialogueTurn, Encounter, EncounterHistory,
     EncounterMemory, MatchBasis, SequenceCompletion, SequenceMatch, Situation, UsedTogether,
 };
+pub use harmony::{
+    ConsolidatedFact, EpisodeConsolidation, FusionTraceEntry, HarmonyConfig, HarmonyHits,
+    HarmonyLayer, HarmonyMatch, HarmonyStageTrace, HarmonyTelemetry, HarmonyTurnOptions,
+    HarmonyTurnResult, ReplyWitness, SituationBasis, SituationSupport, StructuralAnalogy,
+};
+pub use routine::{RoutineEvent, RoutineEvidence, RoutinePosition, RoutineTracker};
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
@@ -20,7 +31,10 @@ use spectral_core::device_id::DeviceId;
 use spectral_core::entity_id::EntityId;
 use spectral_core::identity::{BrainId, BrainIdentity};
 use spectral_core::visibility::Visibility;
-use spectral_ingest::sqlite_store::SqliteStore;
+use spectral_ingest::sqlite_store::{
+    encounter::{GraphSource, RecallReader},
+    SqliteStore,
+};
 use spectral_ingest::{MemoryHit, MemoryStore};
 use spectral_tact::{LlmClient, TactConfig, TactResult};
 
@@ -29,7 +43,7 @@ use spectral_spectrogram::{AnalysisContext, SpectrogramAnalyzer};
 
 use crate::canonicalize::{Canonicalizer, MatchedMention};
 use crate::extract::{ExtractedTriple, ExtractionPrompt};
-use crate::graph_store::{Entity, GraphStore, Neighborhood, Triple};
+use crate::graph_store::{GraphStore, GraphView, Neighborhood, Triple};
 use crate::ontology::Ontology;
 use crate::Error;
 
@@ -77,11 +91,9 @@ pub struct BrainConfig {
     pub device_id: Option<DeviceId>,
     /// Enable cognitive spectrogram computation on ingest. Default false.
     ///
-    /// **Retired as a recall path**: spectrogram resonance changed 0/500
-    /// contexts in the Tier-0 retrieval oracle (docs/internal/ORACLE_TIER0.md).
-    /// Setting this to `true` now requires the off-by-default
-    /// `spectrogram-legacy` cargo feature; without it, [`Brain::open`] returns
-    /// an error rather than silently ignoring the flag.
+    /// Persist a profile on writes with the default `spectrogram-legacy`
+    /// feature. Without that feature [`Brain::open`] rejects this setting.
+    /// Query-time profiles in Harmony work in both configurations.
     pub enable_spectrogram: bool,
     /// Controls how assert() handles unknown entities. Default Strict.
     pub entity_policy: EntityPolicy,
@@ -480,6 +492,9 @@ pub struct AssertResult {
 pub struct RecallResult {
     pub seed_entities: Vec<EntityId>,
     pub triples: Vec<Triple>,
+    /// Verified source key per triple in the same order. Independent
+    /// assertions have no source. A matching content hash alone is insufficient.
+    pub triple_sources: Vec<Option<String>>,
     pub neighborhood: Neighborhood,
 }
 
@@ -891,8 +906,8 @@ pub struct RecallTopKConfig {
     /// Callers scoring historical data (bench, import replay, time-travel
     /// queries) **must** set this to the question/query date.
     pub now: Option<chrono::DateTime<chrono::Utc>>,
-    /// When `now` is `None`, anchor recency to the corpus's own latest
-    /// `created_at` ([`Brain::latest_interaction_time`]) instead of the wall
+    /// When `now` is `None`, anchor recency to the latest `created_at`
+    /// among the records this audience can retrieve instead of the wall
     /// clock. Default **false** (wall clock — the historical behaviour).
     ///
     /// The additive recency term makes default top-k ranking a function of
@@ -1090,8 +1105,8 @@ pub struct Brain {
     /// turn's exposure row (never an adjudicated outcome).
     /// Prereg: `docs/internal/deferred-delivery-prereg-2026-08-04.md`.
     async_turn_delivery: bool,
-    /// In-flight deferred delivery writes, keyed by occurrence id.
-    pending_turn_deliveries: Mutex<HashMap<String, tokio::task::JoinHandle<anyhow::Result<()>>>>,
+    /// In-flight writes and unobserved failures, keyed by occurrence id.
+    pending_turn_deliveries: deliveries::Deliveries,
     /// Occurrence ids enqueued by [`Brain::void_turn_deferred`], awaiting a
     /// drain. Deliberately a plain queue rather than spawned tasks: a void
     /// must await its own delivery write first, and doing that inside a
@@ -1179,6 +1194,15 @@ impl Brain {
     /// backtrace produced by the diagnostic workflow (pending the
     /// Ubuntu run / Permagent-collaborator hand-off).
     pub fn open(config: BrainConfig) -> Result<Self, Error> {
+        // Reject unavailable persistence before creating an identity or store.
+        // Query-time Harmony profiles are independent of this setting.
+        #[cfg(not(feature = "spectrogram-legacy"))]
+        if config.enable_spectrogram {
+            return Err(Error::Schema(
+                "enable_spectrogram requires the `spectrogram-legacy` cargo feature".into(),
+            ));
+        }
+
         if config.read_only {
             if !config.data_dir.is_dir() {
                 return Err(Error::Schema(format!(
@@ -1324,17 +1348,6 @@ impl Brain {
             spectral_recognition::RecognitionConfig::default(),
         ));
 
-        // Spectrogram-as-recall is retired (0/500 contexts changed in the
-        // Tier-0 oracle). Fail loudly rather than silently ignoring the flag.
-        #[cfg(not(feature = "spectrogram-legacy"))]
-        if config.enable_spectrogram {
-            return Err(Error::Schema(
-                "enable_spectrogram requires the off-by-default `spectrogram-legacy` cargo \
-                 feature: spectrogram-as-recall is retired (0/500 contexts changed, ORACLE_TIER0)"
-                    .into(),
-            ));
-        }
-
         Ok(Self {
             identity,
             device_id,
@@ -1367,7 +1380,7 @@ impl Brain {
             async_writeback: false,
             // Off by default; opt in per-brain via `set_async_turn_delivery`.
             async_turn_delivery: false,
-            pending_turn_deliveries: Mutex::new(HashMap::new()),
+            pending_turn_deliveries: deliveries::Deliveries::default(),
             pending_voids: Mutex::new(Vec::new()),
             recurrence_feedback: config.recurrence_feedback,
             fts_stopwords: config.fts_stopwords,
@@ -1628,6 +1641,18 @@ impl Brain {
         confidence: f64,
         visibility: Visibility,
     ) -> Result<AssertResult, Error> {
+        self.assert_with_source(subject, predicate, object, confidence, visibility, None)
+    }
+
+    fn assert_with_source(
+        &self,
+        subject: &str,
+        predicate: &str,
+        object: &str,
+        confidence: f64,
+        visibility: Visibility,
+        source: Option<GraphSource>,
+    ) -> Result<AssertResult, Error> {
         self.ensure_writable("assert")?;
         let pred_def = self
             .ontology
@@ -1659,12 +1684,13 @@ impl Brain {
             });
         }
 
-        self.write_triple(
+        self.write_triple_with_doc(
             &subject_match,
             predicate,
             &object_match,
             confidence,
             visibility,
+            source,
         )
     }
 
@@ -1684,11 +1710,8 @@ impl Brain {
     }
 
     /// [`assert_typed`](Self::assert_typed) for a relation extracted FROM a
-    /// stored memory (R43): the edge's provenance records
-    /// `blake3(memory.content)` as its source document, so
-    /// [`triples_from_memory`](Self::triples_from_memory) can recover which
-    /// memory a triple came from and a bad extraction can be audited or
-    /// retracted by source. Errors if the memory id is unknown.
+    /// stored memory. Bind the exact source revision and its content digest.
+    /// A wider audience, missing source or inactive source is rejected.
     pub fn assert_typed_from(
         &self,
         memory_id: &str,
@@ -1698,7 +1721,11 @@ impl Brain {
         confidence: f64,
         visibility: Visibility,
     ) -> Result<AssertResult, Error> {
-        let doc = self.memory_doc_id(memory_id)?;
+        self.ensure_writable("assert_typed_from")?;
+        let doc = self
+            .sqlite
+            .bind_graph_source(memory_id, visibility, Utc::now())
+            .map_err(|e| Error::Schema(e.to_string()))?;
         self.assert_typed_with_doc(
             subject,
             predicate,
@@ -1713,18 +1740,18 @@ impl Brain {
     /// document — the inverse of [`assert_typed_from`](Self::assert_typed_from).
     /// Empty (not an error) for a memory that sourced nothing.
     pub fn triples_from_memory(&self, memory_id: &str) -> Result<Vec<Triple>, Error> {
-        let doc = self.memory_doc_id(memory_id)?;
-        self.store.find_triples_by_doc(&doc)
-    }
-
-    /// The document id a memory contributes to graph provenance:
-    /// `blake3(content)`, identical to what `link_new_memory` records for
-    /// entity mentions and to the memory's `content_hash`.
-    fn memory_doc_id(&self, memory_id: &str) -> Result<[u8; 32], Error> {
-        let memory = self
-            .get_memory(memory_id)?
-            .ok_or_else(|| Error::Schema(format!("unknown memory id: {memory_id}")))?;
-        Ok(*blake3::hash(memory.content.as_bytes()).as_bytes())
+        let now = Utc::now();
+        let Some(source) = self
+            .sqlite
+            .current_graph_source(memory_id, now)
+            .map_err(|e| Error::Schema(e.to_string()))?
+        else {
+            return Ok(Vec::new());
+        };
+        self.store.find_triples_by_version(
+            source,
+            GraphView::new(Visibility::Private, now, None, Some(&self.sqlite)),
+        )
     }
 
     fn assert_typed_with_doc(
@@ -1734,7 +1761,7 @@ impl Brain {
         object: (&str, &str),
         confidence: f64,
         visibility: Visibility,
-        source_doc_id: Option<[u8; 32]>,
+        source: Option<GraphSource>,
     ) -> Result<AssertResult, Error> {
         self.ensure_writable("assert_typed")?;
         let (subject_type, subject_mention) = subject;
@@ -1773,7 +1800,7 @@ impl Brain {
             &object_match,
             confidence,
             visibility,
-            source_doc_id,
+            source,
         )
     }
 
@@ -2029,29 +2056,8 @@ impl Brain {
         Ok(())
     }
 
-    /// Write a triple to the graph store (shared by assert and assert_typed).
-    fn write_triple(
-        &self,
-        subject_match: &MatchedMention,
-        predicate: &str,
-        object_match: &MatchedMention,
-        confidence: f64,
-        visibility: Visibility,
-    ) -> Result<AssertResult, Error> {
-        self.write_triple_with_doc(
-            subject_match,
-            predicate,
-            object_match,
-            confidence,
-            visibility,
-            None,
-        )
-    }
-
-    /// [`write_triple`](Self::write_triple) with an optional source document
-    /// id recorded on the edge's provenance (R43: a triple extracted from a
-    /// memory carries `blake3(memory.content)`, the same document id
-    /// `link_new_memory` uses for mentions, so the evidence is recoverable).
+    /// Write the optional memory revision and document digest with the
+    /// graph edge and the two endpoint observations.
     fn write_triple_with_doc(
         &self,
         subject_match: &MatchedMention,
@@ -2059,38 +2065,16 @@ impl Brain {
         object_match: &MatchedMention,
         confidence: f64,
         visibility: Visibility,
-        source_doc_id: Option<[u8; 32]>,
+        source: Option<GraphSource>,
     ) -> Result<AssertResult, Error> {
         let now = Utc::now();
-
-        self.store.upsert_entity(&Entity {
-            id: subject_match.entity_id,
-            entity_type: subject_match.entity_type.clone(),
-            canonical: subject_match.canonical.clone(),
-            visibility,
-            created_at: now,
-            updated_at: now,
-            weight: 1.0,
-            description: None,
-        })?;
-
-        self.store.upsert_entity(&Entity {
-            id: object_match.entity_id,
-            entity_type: object_match.entity_type.clone(),
-            canonical: object_match.canonical.clone(),
-            visibility,
-            created_at: now,
-            updated_at: now,
-            weight: 1.0,
-            description: None,
-        })?;
 
         let edge = Triple {
             from: subject_match.entity_id,
             to: object_match.entity_id,
             predicate: predicate.to_string(),
             confidence,
-            source_doc_id,
+            source_doc_id: source.map(|s| s.document),
             source_brain_id: *self.identity.brain_id(),
             asserted_at: now,
             visibility,
@@ -2102,12 +2086,13 @@ impl Brain {
         // instead of accumulating a second live fact. Everything else keeps the
         // append-only behaviour. Deterministic: the ontology declares it, no
         // similarity or LLM decides it.
-        let superseded = if self.predicate_is_single_valued(predicate, &subject_match.entity_type) {
-            self.store.insert_triple_superseding(&edge)?
-        } else {
-            self.store.insert_triple(&edge)?;
-            0
-        };
+        let superseded = self.store.observe_triple(
+            subject_match,
+            object_match,
+            &edge,
+            self.predicate_is_single_valued(predicate, &subject_match.entity_type),
+            source.as_ref().map(|s| &s.version),
+        )?;
 
         Ok(AssertResult {
             triple_written: true,
@@ -2139,6 +2124,8 @@ impl Brain {
     }
 
     /// Ingest free text with full metadata control.
+    /// An existing key keeps its visibility. A more restricted write
+    /// fails atomically, including retries that supply only new metadata.
     pub fn remember_with(
         &self,
         key: &str,
@@ -2245,21 +2232,7 @@ impl Brain {
         // recall is retired; only reachable behind the `spectrogram-legacy` feature)
         #[cfg(feature = "spectrogram-legacy")]
         if self.enable_spectrogram {
-            let context =
-                self.spectrogram_context(result.memory.wing.as_deref(), &result.memory.id);
-            let fp = self.spectrogram_analyzer.analyze(&result.memory, &context);
-            let peak_json = serde_json::to_string(&fp.peak_dimensions).unwrap_or_default();
-            if let Err(error) = self.rt.block_on(self.memory_store.write_spectrogram(
-                &result.memory.id,
-                fp.entity_density,
-                fp.action_type.as_str(),
-                fp.decision_polarity,
-                fp.causal_depth,
-                fp.emotional_valence,
-                fp.temporal_specificity,
-                fp.novelty,
-                &peak_json,
-            )) {
+            if let Err(error) = self.profile_after_write(&result.memory, write_outcome) {
                 derivation_warnings.push(format!("spectrogram: {error}"));
             }
         }
@@ -2441,32 +2414,67 @@ impl Brain {
         wing_hint: Option<&str>,
         visibility: Visibility,
     ) -> Result<Vec<spectral_ingest::MemoryHit>, Error> {
-        // Every tier is scoped in SQL. This second check is for a label that
-        // the SQL does not know about (see `run_topk_fts`).
-        let mut hits = self.tact_retrieve_with_k_scoped(query, k, wing_hint, visibility)?;
-        hits.retain(|h| str_to_vis(&h.visibility).allows(visibility));
-        if hits.len() < k {
-            let words = self.fts_query_words(query);
-            if !words.is_empty() {
-                // Scoped in SQL, so the backfill draws from admissible rows
-                // rather than being filtered down to nothing afterwards.
-                let fts_hits = self
-                    .rt
-                    .block_on(self.memory_store.fts_search_scoped(&words, k, visibility))
+        let mut context = spectral_cascade::RecognitionContext::empty();
+        context.focus_wing = wing_hint.map(str::to_owned);
+        self.cascade_retrieve_in_context(query, k, &context, visibility)
+    }
+
+    pub(crate) fn cascade_retrieve_in_context(
+        &self,
+        query: &str,
+        k: usize,
+        context: &spectral_cascade::RecognitionContext,
+        visibility: Visibility,
+    ) -> Result<Vec<MemoryHit>, Error> {
+        if k == 0 {
+            return Ok(Vec::new());
+        }
+        let reader =
+            self.sqlite
+                .recall_reader(visibility, context.now, context.session_id.as_deref());
+        let mut config = self.tact_config.clone();
+        config.max_results = k;
+        let result = self
+            .rt
+            .block_on(spectral_tact::retrieve_memories_in(
+                query,
+                context.focus_wing.as_deref(),
+                &config,
+                reader,
+            ))
+            .map_err(|e| Error::Schema(e.to_string()))?;
+        self.finish_cascade(query, k, visibility, result, reader)
+    }
+
+    fn finish_cascade(
+        &self,
+        query: &str,
+        k: usize,
+        visibility: Visibility,
+        mut result: spectral_tact::TactResult,
+        reader: RecallReader<'_>,
+    ) -> Result<Vec<MemoryHit>, Error> {
+        result
+            .memories
+            .retain(|h| str_to_vis(&h.visibility).allows(visibility));
+        if result.memories.len() < k {
+            let words = self.fts_query_words(query, reader);
+            if spectral_tact::extractor::needs_backfill(&result, query, &words, k) {
+                let mut extra = reader
+                    .search(&words, k, None)
                     .map_err(|e| Error::Schema(e.to_string()))?;
-                let existing: std::collections::HashSet<String> =
-                    hits.iter().map(|h| h.key.clone()).collect();
-                for fts_hit in fts_hits {
-                    if hits.len() >= k {
-                        break;
-                    }
-                    if !existing.contains(&fts_hit.key) {
-                        hits.push(fts_hit);
-                    }
-                }
+                let existing: std::collections::HashSet<_> =
+                    result.memories.iter().map(|h| h.key.as_str()).collect();
+                extra.retain(|hit| {
+                    !existing.contains(hit.key.as_str())
+                        && str_to_vis(&hit.visibility).allows(visibility)
+                });
+                result
+                    .memories
+                    .extend(extra.into_iter().take(k - result.memories.len()));
             }
         }
-        Ok(hits)
+        Ok(result.memories)
     }
 
     pub fn tact_retrieve_with_k(
@@ -2497,32 +2505,26 @@ impl Brain {
         query: &str,
         k: usize,
     ) -> Result<Vec<spectral_ingest::MemoryHit>, Error> {
-        // Step 1: TACT retrieval
-        let mut hits = self.tact_retrieve_with_k(query, k)?;
-
-        // Step 2: If TACT returned fewer than K, supplement with FTS
-        if hits.len() < k {
-            let words = self.fts_query_words(query);
-
-            if !words.is_empty() {
-                let fts_hits = self.fts_search_direct(&words, k)?;
-
-                // Dedup: only add FTS hits not already in TACT results
-                let existing_keys: std::collections::HashSet<String> =
-                    hits.iter().map(|h| h.key.clone()).collect();
-
-                for fts_hit in fts_hits {
-                    if hits.len() >= k {
-                        break;
-                    }
-                    if !existing_keys.contains(&fts_hit.key) {
-                        hits.push(fts_hit);
-                    }
-                }
-            }
+        if k == 0 {
+            return Ok(Vec::new());
         }
-
-        Ok(hits)
+        let mut config = self.tact_config.clone();
+        config.max_results = k;
+        let result = self
+            .rt
+            .block_on(spectral_tact::retrieve_memories(
+                query,
+                &config,
+                self.memory_store.as_ref(),
+            ))
+            .map_err(|e| Error::Schema(e.to_string()))?;
+        self.finish_cascade(
+            query,
+            k,
+            Visibility::Private,
+            result,
+            self.sqlite.visible_reader(Visibility::Private),
+        )
     }
 
     /// Direct FTS search bypassing TACT pipeline. Used by topk_fts
@@ -2551,7 +2553,7 @@ impl Brain {
         config: &RecallTopKConfig,
         visibility: Visibility,
     ) -> Result<Vec<spectral_ingest::MemoryHit>, Error> {
-        self.run_topk_fts(query, config, visibility, true)
+        self.run_topk_fts(query, config, visibility, true, None)
     }
 
     /// Read-only candidate selection for turns with deferred feedback.
@@ -2561,7 +2563,19 @@ impl Brain {
         config: &RecallTopKConfig,
         visibility: Visibility,
     ) -> Result<Vec<spectral_ingest::MemoryHit>, Error> {
-        self.run_topk_fts(query, config, visibility, false)
+        self.run_topk_fts(query, config, visibility, false, None)
+    }
+
+    /// A query in a turn must honor active-session and time exclusions
+    /// before both BM25 candidate selection and the final budget.
+    pub fn topk_candidates_in_context(
+        &self,
+        query: &str,
+        config: &RecallTopKConfig,
+        visibility: Visibility,
+        context: &spectral_cascade::RecognitionContext,
+    ) -> Result<Vec<MemoryHit>, Error> {
+        self.run_topk_fts(query, config, visibility, false, Some(context))
     }
 
     fn run_topk_fts(
@@ -2570,9 +2584,15 @@ impl Brain {
         config: &RecallTopKConfig,
         visibility: Visibility,
         log_event: bool,
+        context: Option<&spectral_cascade::RecognitionContext>,
     ) -> Result<Vec<spectral_ingest::MemoryHit>, Error> {
         // Sanitize: strip possessives / FTS5 special characters / short words.
-        let words = self.fts_query_words(query);
+        let scoped = context.map(|ctx| {
+            self.sqlite
+                .recall_reader(visibility, ctx.now, ctx.session_id.as_deref())
+        });
+        let reader = scoped.unwrap_or_else(|| self.sqlite.visible_reader(visibility));
+        let words = self.fts_query_words(query, reader);
 
         if words.is_empty() {
             return Ok(Vec::new());
@@ -2583,12 +2603,8 @@ impl Brain {
         // inadmissible rows consume the candidate budget, so a brain whose
         // best-matching rows are Private returned NOTHING for a Team query
         // even when it held matching Team content.
-        let mut candidates = self
-            .rt
-            .block_on(
-                self.memory_store
-                    .fts_search_scoped(&words, fetch_k, visibility),
-            )
+        let mut candidates = reader
+            .search(&words, fetch_k, None)
             .map_err(|e| Error::Schema(e.to_string()))?;
 
         // Defence in depth: the SQL predicate is authoritative, this catches
@@ -2632,11 +2648,14 @@ impl Brain {
             max_per_episode: 5,
             apply_context_dedup: config.apply_context_dedup,
         };
-        let ctx = match config.now {
+        let ctx = match context.map(|c| c.now).or(config.now) {
             Some(dt) => spectral_cascade::RecognitionContext::empty().with_now(dt),
             // R20 seam: an empty corpus falls through to the wall clock —
             // there is nothing to anchor to and no ranking to destabilize.
-            None if config.anchor_to_corpus => match self.latest_interaction_time()? {
+            None if config.anchor_to_corpus => match reader
+                .latest_created_at()
+                .map_err(|e| Error::Schema(e.to_string()))?
+            {
                 Some(dt) => spectral_cascade::RecognitionContext::empty().with_now(dt),
                 None => spectral_cascade::RecognitionContext::empty(),
             },
@@ -2645,7 +2664,7 @@ impl Brain {
         // Skip the co-retrieval DB queries (one per anchor) unless the boost is
         // actually weighted; at weight 0.0 the result is discarded downstream.
         let co_boosts = if reranking_config.co_retrieval_weight > 0.0 {
-            crate::ranking::compute_co_retrieval_boosts(self, &candidates, 3)
+            crate::ranking::scoped_co_retrieval_boosts(reader, &candidates, 3)?
         } else {
             std::collections::HashMap::new()
         };
@@ -2688,7 +2707,7 @@ impl Brain {
         // memories aren't logged as retrieved, avoiding a feedback runaway).
         // Visibility-filtered like everything else.
         if !results.is_empty() && self.anticipatory_recall {
-            self.append_anticipated(&mut results, visibility);
+            self.append_anticipated(&mut results, visibility, reader)?;
         }
 
         Ok(results)
@@ -2700,8 +2719,11 @@ impl Brain {
     /// ([`BrainConfig::number_normalize`]), and the consumer-curated alias
     /// table ([`BrainConfig::query_aliases_path`]). See
     /// [`fts_query_words_opts`] for the base tokenization.
-    pub(crate) fn fts_query_words(&self, query: &str) -> Vec<String> {
-        self.expand_query_audited(query).terms
+    fn fts_query_words(&self, query: &str, reader: RecallReader<'_>) -> Vec<String> {
+        let mut terms = self.expand_query_in(query, reader).terms;
+        // Keep proximity and the actual MATCH on the same set of words.
+        terms.truncate(spectral_ingest::sqlite_store::MAX_FTS_TERMS);
+        terms
     }
 
     /// Expand a query into FTS terms **and** report what expansion did.
@@ -2719,6 +2741,10 @@ impl Brain {
     /// expansion: [`ExpansionOutcome::NoVocabulary`], where the brain holds no
     /// vocabulary for anything the expansion proposed.
     pub fn expand_query_audited(&self, query: &str) -> QueryExpansion {
+        self.expand_query_in(query, self.sqlite.visible_reader(Visibility::Private))
+    }
+
+    fn expand_query_in(&self, query: &str, reader: RecallReader<'_>) -> QueryExpansion {
         let base_terms = fts_query_words_opts(query, self.fts_stopwords);
 
         // Candidate order is the legacy append order — number bridges first,
@@ -2756,9 +2782,9 @@ impl Brain {
         // A store that cannot answer leaves expansion unconstrained rather
         // than dropping every candidate: "I don't know" must not be read as
         // "nothing is in the vocabulary".
-        let admitted = self
-            .rt
-            .block_on(self.memory_store.vocabulary_filter(&expansion.candidates))
+        let admitted = reader
+            .vocabulary_filter(&expansion.candidates)
+            .map(Some)
             .unwrap_or_else(|e| {
                 tracing::warn!("vocabulary probe failed, leaving expansion unconstrained: {e}");
                 None
@@ -2830,30 +2856,27 @@ impl Brain {
         &self,
         results: &mut Vec<spectral_ingest::MemoryHit>,
         visibility: Visibility,
-    ) {
+        reader: RecallReader<'_>,
+    ) -> Result<(), Error> {
         const MAX_ANTICIPATED: usize = 3;
         const MIN_LIFT: f64 = 1.0; // above-baseline association only
         const SEED_HITS: usize = 3;
 
         let mut present: std::collections::HashSet<String> =
             results.iter().map(|h| h.id.clone()).collect();
-        let seeds: Vec<String> = results
+        let seeds: Vec<_> = results
             .iter()
             .take(SEED_HITS)
-            .map(|h| h.id.clone())
+            .map(|h| h.id.as_str())
             .collect();
+        let groups = reader
+            .recommendations(&seeds, MAX_ANTICIPATED, 2)
+            .map_err(|e| Error::Schema(e.to_string()))?;
         let mut added = 0usize;
-        for seed in seeds {
+        for recs in groups {
             if added >= MAX_ANTICIPATED {
                 break;
             }
-            let recs = self
-                .rt
-                .block_on(
-                    self.memory_store
-                        .recommend_by_lift(&seed, MAX_ANTICIPATED, 2),
-                )
-                .unwrap_or_default();
             for r in recs {
                 if added >= MAX_ANTICIPATED {
                     break;
@@ -2861,16 +2884,20 @@ impl Brain {
                 if r.lift < MIN_LIFT || present.contains(&r.memory_id) {
                     continue;
                 }
-                if let Ok(Some(m)) = self.get_memory(&r.memory_id) {
-                    if !str_to_vis(&m.visibility).allows(visibility) {
+                let hit = reader
+                    .candidate(&r.memory_id)
+                    .map_err(|e| Error::Schema(e.to_string()))?;
+                if let Some(hit) = hit {
+                    if !str_to_vis(&hit.visibility).allows(visibility) {
                         continue;
                     }
                     present.insert(r.memory_id.clone());
-                    results.push(memory_to_hit(m));
+                    results.push(hit);
                     added += 1;
                 }
             }
         }
+        Ok(())
     }
 
     /// Run the integrated retrieval pipeline with ambient boost.
@@ -3007,12 +3034,34 @@ impl Brain {
         context_visibility: Visibility,
         at: DateTime<Utc>,
     ) -> Result<RecallResult, Error> {
+        self.recall_graph_in_context(
+            query,
+            context_visibility,
+            &spectral_cascade::RecognitionContext::empty().with_now(at),
+        )
+    }
+
+    /// Scoped graph recall with the same active session, clock and audience
+    /// used by memory retrieval and recognition.
+    pub fn recall_graph_in_context(
+        &self,
+        query: &str,
+        context_visibility: Visibility,
+        context: &spectral_cascade::RecognitionContext,
+    ) -> Result<RecallResult, Error> {
+        let view = GraphView::new(
+            context_visibility,
+            context.now,
+            context.session_id.as_deref(),
+            Some(&self.sqlite),
+        );
         let canonicalizer = Canonicalizer::prepared(&self.ontology, &self.aliases);
         let result = canonicalizer.canonicalize(query);
         let mut seed_entities = Vec::new();
         let mut all_entity_ids = HashSet::new();
         let mut all_entities = Vec::new();
         let mut all_triples = Vec::new();
+        let mut triple_sources = Vec::new();
         let mut seen_edges: HashSet<(EntityId, EntityId, String)> = HashSet::new();
         let mut seen_docs: HashSet<[u8; 32]> = HashSet::new();
         let mut all_documents = Vec::new();
@@ -3020,38 +3069,41 @@ impl Brain {
         // partial, so the flag is sticky across seeds.
         let mut neighborhood_truncated = false;
 
-        for seed in result.matched.iter().map(|m| m.entity_id) {
-            let hood = self
-                .store
-                .neighborhood_scoped(&seed, 2, context_visibility, at)?;
-            if hood.entities.is_empty() {
-                continue;
-            }
-            seed_entities.push(seed);
-            neighborhood_truncated |= hood.truncated;
-            for entity in hood.entities {
-                if all_entity_ids.insert(entity.id) {
-                    all_entities.push(entity);
+        let mut seen_seeds = HashSet::new();
+        let seeds = result
+            .matched
+            .iter()
+            .map(|m| m.entity_id)
+            .filter(|seed| seen_seeds.insert(*seed));
+        self.store
+            .visit_neighborhoods(seeds, 2, view, |seed, hood, sources| {
+                seed_entities.push(seed);
+                neighborhood_truncated |= hood.truncated;
+                for entity in hood.entities {
+                    if all_entity_ids.insert(entity.id) {
+                        all_entities.push(entity);
+                    }
                 }
-            }
-            for triple in hood.triples {
-                let key = (triple.from, triple.to, triple.predicate.clone());
-                if seen_edges.insert(key) {
-                    all_triples.push(triple);
+                for (triple, source) in hood.triples.into_iter().zip(sources) {
+                    let key = (triple.from, triple.to, triple.predicate.clone());
+                    if seen_edges.insert(key) {
+                        triple_sources.push(source);
+                        all_triples.push(triple);
+                    }
                 }
-            }
-            for doc in hood.documents {
-                if seen_docs.insert(doc.id) {
-                    all_documents.push(doc);
+                for doc in hood.documents {
+                    if seen_docs.insert(doc.id) {
+                        all_documents.push(doc);
+                    }
                 }
-            }
-        }
+            })?;
 
         let triples_clone = all_triples.clone();
 
         Ok(RecallResult {
             seed_entities,
             triples: triples_clone,
+            triple_sources,
             neighborhood: Neighborhood {
                 entities: all_entities,
                 triples: all_triples,
@@ -3071,32 +3123,10 @@ impl Brain {
         self.ensure_writable("ingest_document")?;
         let document_id = *blake3::hash(content.as_bytes()).as_bytes();
 
-        self.store
-            .upsert_document(&document_id, source, visibility)?;
-
         let canonicalizer = Canonicalizer::prepared(&self.ontology, &self.aliases);
         let canon_result = canonicalizer.canonicalize(content);
-
-        let now = Utc::now();
-        for mention in &canon_result.matched {
-            self.store.upsert_entity(&Entity {
-                id: mention.entity_id,
-                entity_type: mention.entity_type.clone(),
-                canonical: mention.canonical.clone(),
-                visibility,
-                created_at: now,
-                updated_at: now,
-                weight: 1.0,
-                description: None,
-            })?;
-
-            self.store.insert_mention(
-                &document_id,
-                &mention.entity_id,
-                mention.span.0 as i64,
-                mention.span.1 as i64,
-            )?;
-        }
+        self.store
+            .observe_document(&document_id, source, visibility, &canon_result.matched)?;
 
         let unresolved_count = canon_result.unresolved.len();
 
@@ -4165,7 +4195,7 @@ impl Brain {
                     source_brain_id: None,
                     signature: None,
                 };
-                let context = self.spectrogram_context(mem.wing.as_deref(), &mem.id);
+                let context = self.spectrogram_context(&mem);
                 self.spectrogram_analyzer.analyze(&mem, &context)
             }
         };
@@ -4256,21 +4286,7 @@ impl Brain {
                 .map_err(|e| Error::Schema(e.to_string()))?;
 
             for mem in &memories {
-                let context = self.spectrogram_context(mem.wing.as_deref(), &mem.id);
-                let fp = self.spectrogram_analyzer.analyze(mem, &context);
-                let peak_json = serde_json::to_string(&fp.peak_dimensions).unwrap_or_default();
-                self.rt
-                    .block_on(self.memory_store.write_spectrogram(
-                        &mem.id,
-                        fp.entity_density,
-                        fp.action_type.as_str(),
-                        fp.decision_polarity,
-                        fp.causal_depth,
-                        fp.emotional_valence,
-                        fp.temporal_specificity,
-                        fp.novelty,
-                        &peak_json,
-                    ))
+                self.persist_profile(mem, None)
                     .map_err(|e| Error::Schema(e.to_string()))?;
                 total += 1;
             }
@@ -4486,22 +4502,44 @@ impl Brain {
         situation: Option<spectral_ingest::sqlite_store::encounter::SituationKey>,
     ) -> Result<(), Error> {
         self.ensure_writable("record_turn_delivery")?;
+        let write = self.sqlite.record_linked_delivery(delivery, situation);
+        self.submit_delivery(&delivery.occurrence_id, write)
+    }
+
+    /// Capture the eligible sources before any of a turn's reads.
+    pub fn evidence_revision(
+        &self,
+    ) -> Result<spectral_ingest::sqlite_store::encounter::EvidenceRevision, Error> {
+        self.sqlite
+            .evidence_revision()
+            .map_err(|e| Error::Schema(e.to_string()))
+    }
+
+    /// Tie the receipt to the same eligible evidence used to rank the hits.
+    pub fn record_checked_delivery(
+        &self,
+        delivery: &spectral_ingest::TurnDelivery,
+        situation: Option<spectral_ingest::sqlite_store::encounter::SituationKey>,
+        revision: spectral_ingest::sqlite_store::encounter::EvidenceRevision,
+    ) -> Result<(), Error> {
+        self.ensure_writable("record_turn_delivery")?;
+        let write = self
+            .sqlite
+            .record_checked_delivery(delivery, situation, revision, self.async_turn_delivery)
+            .map_err(|e| Error::Schema(e.to_string()))?;
+        self.submit_delivery(&delivery.occurrence_id, write)
+    }
+
+    fn submit_delivery(
+        &self,
+        id: &str,
+        write: spectral_ingest::sqlite_store::DeliveryWrite,
+    ) -> Result<(), Error> {
         if self.async_turn_delivery {
-            let store = Arc::clone(&self.sqlite);
-            let d = delivery.clone();
-            let handle = self
-                .rt
-                .spawn(async move { store.record_linked_delivery(&d, situation).await });
-            let mut pending = self
-                .pending_turn_deliveries
-                .lock()
-                .map_err(|e| Error::Schema(format!("pending-deliveries lock: {e}")))?;
-            pending.retain(|_, h| !h.is_finished());
-            pending.insert(delivery.occurrence_id.clone(), handle);
-            return Ok(());
+            return self.pending_turn_deliveries.submit(&self.rt, id, write);
         }
         self.rt
-            .block_on(self.sqlite.record_linked_delivery(delivery, situation))
+            .block_on(write)
             .map_err(|e| Error::Schema(e.to_string()))
     }
 
@@ -4519,50 +4557,14 @@ impl Brain {
         // Voids first: each awaits its own delivery write, and draining them
         // here means shutdown ordering stays one problem with one answer.
         let (_, void_errs) = self.drain_pending_voids();
-        let handles: Vec<_> = {
-            let mut pending = self
-                .pending_turn_deliveries
-                .lock()
-                .map_err(|e| Error::Schema(format!("pending-deliveries lock: {e}")))?;
-            pending.drain().collect()
-        };
-        let mut first_err = void_errs.into_iter().next();
-        for (occurrence_id, handle) in handles {
-            let joined = self
-                .rt
-                .block_on(handle)
-                .map_err(|e| Error::Schema(format!("delivery write task {occurrence_id}: {e}")))
-                .and_then(|r| {
-                    r.map_err(|e| Error::Schema(format!("delivery write {occurrence_id}: {e}")))
-                });
-            if let (Err(e), None) = (joined, &first_err) {
-                first_err = Some(e);
-            }
-        }
-        first_err.map_or(Ok(()), Err)
+        let writes = self.pending_turn_deliveries.flush(&self.rt);
+        void_errs.into_iter().next().map_or(writes, Err)
     }
 
-    /// Commit turn outcomes and reinforce `Used` members atomically.
-    /// Returns the number of members whose outcome changed (0 on replay).
-    /// Ordering guarantee for deferred delivery: a commit or void racing
-    /// ahead of its own delivery write hits zero rows (silent loss for
-    /// commits, unknown-turn error for voids), so await THIS occurrence's
-    /// pending write first. A failed delivery write surfaces here.
+    /// A concurrent flush, commit or void must wait for this same write.
+    /// A failed delivery surfaces here or at the next explicit flush.
     fn await_pending_delivery(&self, occurrence_id: &str) -> Result<(), Error> {
-        let pending = {
-            let mut map = self
-                .pending_turn_deliveries
-                .lock()
-                .map_err(|e| Error::Schema(format!("pending-deliveries lock: {e}")))?;
-            map.remove(occurrence_id)
-        };
-        if let Some(handle) = pending {
-            self.rt
-                .block_on(handle)
-                .map_err(|e| Error::Schema(format!("delivery write task: {e}")))?
-                .map_err(|e| Error::Schema(format!("delivery write: {e}")))?;
-        }
-        Ok(())
+        self.pending_turn_deliveries.wait(&self.rt, occurrence_id)
     }
 
     /// Enqueue a void without touching the database. **Never blocks, never
@@ -4685,6 +4687,24 @@ impl Brain {
         let mut triples_asserted = 0;
         let mut triples_rejected = Vec::new();
 
+        // Store the source before publishing derived claims. Failed
+        // primary writes must never leave a freestanding assertion.
+        let memory_key = opts
+            .memory_key
+            .unwrap_or_else(|| format!("ingest:{}", key_to_id(text)));
+
+        let memory = self.remember_with(
+            &memory_key,
+            text,
+            RememberOpts {
+                source: opts.source,
+                device_id: opts.device_id,
+                visibility: opts.visibility,
+                ..Default::default()
+            },
+        )?;
+
+        let mut source = None;
         for triple in extracted {
             // Check confidence threshold
             if triple.confidence < opts.min_confidence {
@@ -4695,13 +4715,25 @@ impl Brain {
                 continue;
             }
 
-            // Try to assert — uses existing canonicalization + ontology validation
-            match self.assert(
+            // Reuse the verified source across all extracted triples.
+            // A racing replacement must not take credit for this text.
+            if source.is_none() {
+                let bound = self
+                    .sqlite
+                    .bind_graph_source(&memory.memory_id, opts.visibility, Utc::now())
+                    .map_err(|e| Error::Schema(e.to_string()))?;
+                if &bound.document != blake3::hash(text.as_bytes()).as_bytes() {
+                    return Err(Error::Schema("source changed during extraction".into()));
+                }
+                source = Some(bound);
+            }
+            match self.assert_with_source(
                 &triple.subject,
                 &triple.predicate,
                 &triple.object,
                 triple.confidence,
                 opts.visibility,
+                source,
             ) {
                 Ok(_) => {
                     triples_asserted += 1;
@@ -4732,22 +4764,6 @@ impl Brain {
                 Err(e) => return Err(e),
             }
         }
-
-        // Store original text as memory
-        let memory_key = opts
-            .memory_key
-            .unwrap_or_else(|| format!("ingest:{}", key_to_id(text)));
-
-        let memory = self.remember_with(
-            &memory_key,
-            text,
-            RememberOpts {
-                source: opts.source,
-                device_id: opts.device_id,
-                visibility: opts.visibility,
-                ..Default::default()
-            },
-        )?;
 
         Ok(IngestTextResult {
             memory,
@@ -5211,6 +5227,68 @@ impl Brain {
             .map_err(|e| Error::Schema(e.to_string()))
     }
 
+    #[cfg(feature = "spectrogram-legacy")]
+    fn profile_after_write(
+        &self,
+        incoming: &spectral_ingest::Memory,
+        outcome: spectral_ingest::WriteOutcome,
+    ) -> anyhow::Result<()> {
+        use spectral_ingest::WriteOutcome;
+        if outcome == WriteOutcome::Inserted {
+            return self.persist_profile(incoming, None);
+        }
+        // An existing key keeps its stored wing, clearance and primary id,
+        // which may differ from the supplied values. A retry can fill a
+        // missing derivation but must not replace an enriched fingerprint.
+        let stored = self
+            .sqlite
+            .memory_by_key(&incoming.key)?
+            .ok_or_else(|| anyhow::anyhow!("spectrogram source was removed"))?;
+        anyhow::ensure!(
+            stored.content == incoming.content,
+            "spectrogram source was revised"
+        );
+        if outcome == WriteOutcome::NoOp
+            && self
+                .rt
+                .block_on(self.memory_store.load_spectrogram(&stored.id))?
+                .is_some()
+        {
+            return Ok(());
+        }
+        self.persist_profile(&stored, None)
+    }
+
+    #[cfg(feature = "spectrogram-legacy")]
+    fn persist_profile(
+        &self,
+        memory: &spectral_ingest::Memory,
+        description: Option<&str>,
+    ) -> anyhow::Result<()> {
+        let context = self.spectrogram_context(memory);
+        let fp = if let Some(desc) = description {
+            let mut enriched = memory.clone();
+            enriched.content = format!("{}\n{}", memory.content, desc);
+            self.spectrogram_analyzer.analyze(&enriched, &context)
+        } else {
+            self.spectrogram_analyzer.analyze(memory, &context)
+        };
+        let row = spectral_ingest::SpectrogramRow {
+            memory_id: fp.memory_id,
+            wing: memory.wing.clone(),
+            entity_density: fp.entity_density,
+            action_type: fp.action_type.as_str().to_owned(),
+            decision_polarity: fp.decision_polarity,
+            causal_depth: fp.causal_depth,
+            emotional_valence: fp.emotional_valence,
+            temporal_specificity: fp.temporal_specificity,
+            novelty: fp.novelty,
+            peak_dimensions: serde_json::to_string(&fp.peak_dimensions)?,
+        };
+        self.sqlite
+            .write_analyzed_spectrogram(memory, &row, description.is_some())
+    }
+
     /// Build the novelty-analysis context for a memory: the concatenated
     /// content of *other* memories in the same wing. Without this corpus the
     /// novelty dimension degenerates to 1.0 for every memory — the measured
@@ -5219,24 +5297,26 @@ impl Brain {
     /// `list_wing_memories` returns high-signal-first, so the cap keeps the
     /// most representative content.
     #[cfg(feature = "spectrogram-legacy")]
-    fn spectrogram_context(&self, wing: Option<&str>, exclude_id: &str) -> AnalysisContext {
+    fn spectrogram_context(&self, memory: &spectral_ingest::Memory) -> AnalysisContext {
         const MAX_CORPUS_CHARS: usize = 65_536;
         const MAX_CORPUS_MEMORIES: usize = 256;
-        let Some(wing) = wing else {
+        let Some(wing) = memory.wing.as_deref() else {
             return AnalysisContext::default();
         };
-        // wing_search reads only the top-signal N, unlike list_wing_memories,
-        // which would materialize the whole wing per remember().
+        // Limit after visibility. A hidden twin must neither change novelty
+        // nor displace an eligible source at the corpus boundary.
         let mems = self
             .rt
-            .block_on(
-                self.memory_store
-                    .wing_search(wing, &[], MAX_CORPUS_MEMORIES),
-            )
+            .block_on(self.memory_store.wing_search_scoped(
+                wing,
+                &[],
+                MAX_CORPUS_MEMORIES,
+                str_to_vis(&memory.visibility),
+            ))
             .unwrap_or_default();
         let mut corpus = String::new();
         for m in &mems {
-            if m.id == exclude_id {
+            if m.id == memory.id {
                 continue;
             }
             if corpus.len() + m.content.len() + 1 > MAX_CORPUS_CHARS {
@@ -5267,7 +5347,7 @@ impl Brain {
             .find(|m| m.id == memory_id)
             .ok_or_else(|| Error::Schema(format!("memory not found: {memory_id}")))?;
 
-        let context = self.spectrogram_context(mem.wing.as_deref(), &mem.id);
+        let context = self.spectrogram_context(mem);
         let (fingerprint, introspection) = self
             .spectrogram_analyzer
             .analyze_with_introspection(mem, &context);
@@ -5553,8 +5633,7 @@ pub(crate) fn fts_query_words_opts(query: &str, drop_stopwords: bool) -> Vec<Str
     // connection lock, so an unbounded query would stall the whole brain (a
     // ~100k-word query hangs it for a minute+). Real recall queries are short;
     // cap the term count defensively before building the MATCH.
-    const MAX_QUERY_WORDS: usize = 64;
-    let mut words: Vec<String> = query
+    let words: Vec<String> = query
         .split(|c: char| {
             !(c.is_alphanumeric() || c == '_' || c == '-' || c == '\'' || c == '\u{2019}')
         })
@@ -5569,8 +5648,8 @@ pub(crate) fn fts_query_words_opts(query: &str, drop_stopwords: bool) -> Vec<Str
                 .to_string()
         })
         .filter(|w| w.len() > 1)
+        .take(spectral_ingest::sqlite_store::MAX_FTS_TERMS)
         .collect();
-    words.truncate(MAX_QUERY_WORDS);
 
     if !drop_stopwords {
         return words;
@@ -5601,17 +5680,9 @@ pub(crate) fn fts_query_words_opts(query: &str, drop_stopwords: bool) -> Vec<Str
 /// `spectral-bench-real` (`visibility = "piblic"` quietly measured a wider
 /// query), which is why parsing a scope is an error there and lenient here.
 ///
-/// Note the `_` arm does double duty: it is both the mapping for the literal
-/// `"private"` and the unknown-label fallback. Do NOT "tidy" this by adding an
-/// explicit `"private"` arm and changing the fallback — the arm's two jobs are
-/// what `str_to_vis_defaults` pins apart.
+/// `str_to_vis_defaults` pins the literal and unknown-label cases separately.
 pub(crate) fn str_to_vis(s: &str) -> Visibility {
-    match s {
-        "team" => Visibility::Team,
-        "org" => Visibility::Org,
-        "public" => Visibility::Public,
-        _ => Visibility::Private,
-    }
+    Visibility::from_content_label(s)
 }
 
 /// Apply time-based decay to a signal score.
@@ -5697,23 +5768,7 @@ impl Brain {
             if desc.trim().is_empty() {
                 continue;
             }
-            let mut enriched = memory.clone();
-            enriched.content = format!("{}\n{}", memory.content, desc);
-            let context = self.spectrogram_context(enriched.wing.as_deref(), &enriched.id);
-            let fp = self.spectrogram_analyzer.analyze(&enriched, &context);
-            let peak_json = serde_json::to_string(&fp.peak_dimensions).unwrap_or_default();
-            self.rt
-                .block_on(self.memory_store.write_spectrogram(
-                    &enriched.id,
-                    fp.entity_density,
-                    fp.action_type.as_str(),
-                    fp.decision_polarity,
-                    fp.causal_depth,
-                    fp.emotional_valence,
-                    fp.temporal_specificity,
-                    fp.novelty,
-                    &peak_json,
-                ))
+            self.persist_profile(&memory, Some(desc))
                 .map_err(|e| Error::Schema(e.to_string()))?;
             rewritten += 1;
         }
@@ -5727,58 +5782,55 @@ impl Brain {
     /// Candidates without a stored fingerprint are invisible here — callers
     /// that want enrichment in the picture run
     /// [`refingerprint_from_descriptions`](Self::refingerprint_from_descriptions)
-    /// first. Read-only.
+    /// first. This unrestricted experiment includes private profiles and
+    /// ignores time. For agent turns use [Self::resonant_memory_ids_in_context].
     pub fn resonant_memory_ids(
         &self,
         seed_ids: &[String],
         max_results: usize,
         tolerances: &spectral_spectrogram::matching::MatchTolerances,
     ) -> Result<Vec<(String, f64)>, Error> {
+        self.profile_neighbors(seed_ids, max_results, tolerances, None)
+    }
+
+    /// Match seeds and candidate profiles visible before the same clock,
+    /// excluding active-session records on both sides. Use the five intrinsic
+    /// dimensions. A stored novelty measurement can depend on a hidden record.
+    pub fn resonant_memory_ids_in_context(
+        &self,
+        seed_ids: &[String],
+        visibility: Visibility,
+        context: &spectral_cascade::RecognitionContext,
+        max_results: usize,
+        tolerances: &spectral_spectrogram::matching::MatchTolerances,
+    ) -> Result<Vec<(String, f64)>, Error> {
+        self.profile_neighbors(
+            seed_ids,
+            max_results,
+            tolerances,
+            Some((visibility, context)),
+        )
+    }
+
+    fn profile_neighbors(
+        &self,
+        seed_ids: &[String],
+        max_results: usize,
+        tolerances: &spectral_spectrogram::matching::MatchTolerances,
+        context: Option<(Visibility, &spectral_cascade::RecognitionContext)>,
+    ) -> Result<Vec<(String, f64)>, Error> {
         if seed_ids.is_empty() || max_results == 0 {
             return Ok(Vec::new());
         }
-        let candidates: Vec<spectral_spectrogram::SpectralFingerprint> = self
-            .rt
-            .block_on(self.memory_store.load_spectrograms(None, 1_000_000))
-            .map_err(|e| Error::Schema(e.to_string()))?
-            .iter()
-            .map(row_to_fingerprint)
-            .collect();
-        let mut best: std::collections::HashMap<String, f64> = std::collections::HashMap::new();
-        for seed in seed_ids {
-            let Some(row) = self
-                .rt
-                .block_on(self.memory_store.load_spectrogram(seed))
-                .map_err(|e| Error::Schema(e.to_string()))?
-            else {
-                continue;
-            };
-            let seed_fp = row_to_fingerprint(&row);
-            for m in spectral_spectrogram::matching::find_resonant(
-                &seed_fp,
-                &candidates,
-                candidates.len(),
-                tolerances,
-            ) {
-                if seed_ids.iter().any(|s| s == &m.memory_id) {
-                    continue;
-                }
-                let e = best.entry(m.memory_id).or_insert(0.0);
-                if m.resonance_score > *e {
-                    *e = m.resonance_score;
-                }
-            }
-        }
-        let mut out: Vec<(String, f64)> = best.into_iter().collect();
-        // Deterministic order: score desc, then id — ties must not depend on
-        // HashMap iteration order or the arm is not reproducible.
-        out.sort_by(|a, b| {
-            b.1.partial_cmp(&a.1)
-                .unwrap_or(std::cmp::Ordering::Equal)
-                .then_with(|| a.0.cmp(&b.0))
-        });
-        out.truncate(max_results);
-        Ok(out)
+        let mut matches =
+            spectral_spectrogram::matching::ProfileNeighbors::new(tolerances, max_results);
+        let scope = context.map(|(v, c)| (v, c.now, c.session_id.as_deref()));
+        self.sqlite
+            .visit_profile_neighbors(seed_ids, scope, |seeds, id, profile| {
+                matches.consider(seeds, id, profile);
+            })
+            .map_err(|e| Error::Schema(e.to_string()))?;
+        Ok(matches.finish())
     }
 }
 

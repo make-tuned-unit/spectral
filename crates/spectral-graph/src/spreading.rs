@@ -19,8 +19,10 @@
 
 use std::collections::{HashMap, HashSet};
 
+use spectral_cascade::RecognitionContext;
 use spectral_core::visibility::Visibility;
-use spectral_ingest::{Memory, MemoryHit};
+use spectral_ingest::sqlite_store::encounter::RecallReader;
+use spectral_ingest::MemoryHit;
 
 use crate::brain::{Brain, RecallTopKConfig};
 
@@ -111,11 +113,27 @@ pub fn associative_spread(
     cfg: &AssocSpreadConfig,
     visibility: Visibility,
 ) {
+    associative_spread_in(brain, hits, cfg, visibility, &RecognitionContext::empty())
+}
+
+/// Use the same observation cutoff and active session for hops out of the
+/// lexical seed set. Looking for a neighbor must not create a retrieval event.
+pub fn associative_spread_in(
+    brain: &Brain,
+    hits: &mut Vec<MemoryHit>,
+    cfg: &AssocSpreadConfig,
+    visibility: Visibility,
+    context: &RecognitionContext,
+) {
+    let reader =
+        brain
+            .sqlite_store()
+            .recall_reader(visibility, context.now, context.session_id.as_deref());
     match cfg.mode {
         SpreadMode::Off => {}
         SpreadMode::Episode => {
             let seed_refs = top_seed_refs(hits, cfg.seeds);
-            episode_fill(brain, hits, &seed_refs, cfg.episode_budget, visibility);
+            episode_fill(reader, hits, &seed_refs, cfg.episode_budget);
         }
         SpreadMode::CrossSession => {
             cross_session(
@@ -125,6 +143,7 @@ pub fn associative_spread(
                 cfg.cross_n,
                 cfg.cross_budget,
                 visibility,
+                context,
             );
         }
         SpreadMode::Combined => {
@@ -136,11 +155,12 @@ pub fn associative_spread(
                 cfg.cross_n,
                 cfg.cross_budget,
                 visibility,
+                context,
             );
             seed_refs.extend(added); // also complete the newly-found sessions
-            episode_fill(brain, hits, &seed_refs, cfg.episode_budget, visibility);
+            episode_fill(reader, hits, &seed_refs, cfg.episode_budget);
         }
-        SpreadMode::Rerank => rerank_displace(brain, hits, cfg.seeds, cfg.rerank_b, visibility),
+        SpreadMode::Rerank => rerank_displace(reader, hits, cfg.seeds, cfg.rerank_b),
     }
 }
 
@@ -171,6 +191,7 @@ fn cross_session(
     n: usize,
     budget: usize,
     visibility: Visibility,
+    context: &RecognitionContext,
 ) -> Vec<SeedRef> {
     let existing: HashSet<String> = hits.iter().map(|h| h.key.clone()).collect();
     let seed_contents: Vec<String> = hits.iter().take(seeds).map(|h| h.content.clone()).collect();
@@ -178,18 +199,18 @@ fn cross_session(
     let mut added = Vec::new();
     let mut spent = 0usize;
     let prf_cfg = RecallTopKConfig {
-        k: n + 4,
+        k: n.saturating_add(4),
         ..RecallTopKConfig::default()
     };
-    // recall_topk_fts enforces the boundary, so mates respect the caller's context.
     'seeds: for content in seed_contents {
-        if let Ok(mates) = brain.recall_topk_fts(&content, &prf_cfg, visibility) {
+        if let Ok(mates) = brain.topk_candidates_in_context(&content, &prf_cfg, visibility, context)
+        {
             for mate in mates.into_iter().take(n) {
                 if existing.contains(&mate.key) || !added_keys.insert(mate.key.clone()) {
                     continue;
                 }
-                let cost = mate.content.len() / 4;
-                if spent + cost > budget {
+                let cost = mate.content.len().div_ceil(4);
+                if cost > budget.saturating_sub(spent) {
                     break 'seeds;
                 }
                 spent += cost;
@@ -206,63 +227,54 @@ fn cross_session(
 
 // ── episode (same-session) proximity fill ──
 
-fn episode_fill(
-    brain: &Brain,
-    hits: &mut Vec<MemoryHit>,
+fn episode_mates(
+    reader: RecallReader<'_>,
+    hits: &[MemoryHit],
     seed_refs: &[SeedRef],
-    budget: usize,
-    visibility: Visibility,
-) {
-    let existing: HashSet<String> = hits.iter().map(|h| h.key.clone()).collect();
-    let mut candidates: Vec<(i64, MemoryHit)> = Vec::new();
-    let mut seen_eps = HashSet::new();
-    let mut cand_keys = HashSet::new();
-    for (ep_opt, seed_ts) in seed_refs {
-        let ep = match ep_opt {
-            Some(e) => e.clone(),
-            None => continue,
+) -> Vec<(i64, MemoryHit)> {
+    let existing: HashSet<_> = hits.iter().map(|hit| hit.key.as_str()).collect();
+    let mut candidates = Vec::new();
+    let mut seen = HashSet::new();
+    for (episode, seed_ts) in seed_refs {
+        let Some(ep) = episode.as_deref() else {
+            continue;
         };
-        if !seen_eps.insert(ep.clone()) {
+        if !seen.insert(ep) {
             continue;
         }
-        // A storage error here previously vanished into `if let Ok`, turning a
-        // failing episode read into silently incomplete recall. Spreading is
-        // an optional enrichment, so it still degrades rather than aborting —
-        // but the degradation is now visible.
-        let mems = match brain.list_memories_by_episode(&ep) {
-            Ok(mems) => mems,
+        let mates = match reader.episode(ep) {
+            Ok(rows) => rows,
             Err(error) => {
-                tracing::warn!(
-                    episode = %ep,
-                    %error,
-                    "associative spreading: episode read failed; results are incomplete"
-                );
+                tracing::warn!(%error,"associative spreading could not read an episode");
                 continue;
             }
         };
-        {
-            for mem in mems {
-                if existing.contains(&mem.key) || !cand_keys.insert(mem.key.clone()) {
-                    continue;
-                }
-                // list_memories_by_episode has no visibility clause — filter here
-                // so episode fill can't leak a private episode-mate of a seed.
-                if !crate::brain::str_to_vis(&mem.visibility).allows(visibility) {
-                    continue;
-                }
-                let prox = match (seed_ts, mem.created_at.as_deref().and_then(parse_ts)) {
-                    (Some(s), Some(t)) => (s - t).abs(),
-                    _ => i64::MAX, // unknown time → lowest priority
-                };
-                candidates.push((prox, memory_to_hit(&mem)));
+        for hit in mates {
+            if existing.contains(hit.key.as_str()) {
+                continue;
             }
+            let prox = match (seed_ts, hit.created_at.as_deref().and_then(parse_ts)) {
+                (Some(s), Some(t)) => (s - t).abs(),
+                _ => i64::MAX,
+            };
+            candidates.push((prox, hit));
         }
     }
     candidates.sort_by_key(|(p, _)| *p);
+    candidates
+}
+
+fn episode_fill(
+    reader: RecallReader<'_>,
+    hits: &mut Vec<MemoryHit>,
+    seed_refs: &[SeedRef],
+    budget: usize,
+) {
+    let candidates = episode_mates(reader, hits, seed_refs);
     let mut spent = 0usize;
     for (_, hit) in candidates {
-        let cost = hit.content.len() / 4;
-        if spent + cost > budget {
+        let cost = hit.content.len().div_ceil(4);
+        if cost > budget.saturating_sub(spent) {
             continue;
         }
         spent += cost;
@@ -273,57 +285,15 @@ fn episode_fill(
 // ── rerank (session-preserving displacement) ──
 
 fn rerank_displace(
-    brain: &Brain,
+    reader: RecallReader<'_>,
     hits: &mut Vec<MemoryHit>,
     seeds: usize,
     replace_b: usize,
-    visibility: Visibility,
 ) {
-    let existing: HashSet<String> = hits.iter().map(|h| h.key.clone()).collect();
-    let seed_refs = top_seed_refs(hits, seeds);
-    let mut candidates: Vec<(i64, MemoryHit)> = Vec::new();
-    let mut seen_eps = HashSet::new();
-    let mut cand_keys = HashSet::new();
-    for (ep_opt, seed_ts) in &seed_refs {
-        let ep = match ep_opt {
-            Some(e) => e.clone(),
-            None => continue,
-        };
-        if !seen_eps.insert(ep.clone()) {
-            continue;
-        }
-        // A storage error here previously vanished into `if let Ok`, turning a
-        // failing episode read into silently incomplete recall. Spreading is
-        // an optional enrichment, so it still degrades rather than aborting —
-        // but the degradation is now visible.
-        let mems = match brain.list_memories_by_episode(&ep) {
-            Ok(mems) => mems,
-            Err(error) => {
-                tracing::warn!(
-                    episode = %ep,
-                    %error,
-                    "associative spreading: episode read failed; results are incomplete"
-                );
-                continue;
-            }
-        };
-        {
-            for mem in mems {
-                if existing.contains(&mem.key) || !cand_keys.insert(mem.key.clone()) {
-                    continue;
-                }
-                if !crate::brain::str_to_vis(&mem.visibility).allows(visibility) {
-                    continue;
-                }
-                let prox = match (seed_ts, mem.created_at.as_deref().and_then(parse_ts)) {
-                    (Some(s), Some(t)) => (s - t).abs(),
-                    _ => i64::MAX,
-                };
-                candidates.push((prox, memory_to_hit(&mem)));
-            }
-        }
+    if replace_b == 0 {
+        return;
     }
-    candidates.sort_by_key(|(p, _)| *p);
+    let candidates = episode_mates(reader, hits, &top_seed_refs(hits, seeds));
     let to_add: Vec<MemoryHit> = candidates
         .into_iter()
         .take(replace_b)
@@ -354,7 +324,7 @@ fn rerank_displace(
         .enumerate()
         .filter_map(|(i, h)| if remove.contains(&i) { None } else { Some(h) })
         .collect();
-    kept.extend(to_add);
+    kept.extend(to_add.into_iter().take(remove.len()));
     *hits = kept;
 }
 
@@ -369,28 +339,6 @@ fn parse_ts(s: &str) -> Option<i64> {
         .map(|dt| dt.timestamp())
 }
 
-fn memory_to_hit(m: &Memory) -> MemoryHit {
-    MemoryHit {
-        id: m.id.clone(),
-        key: m.key.clone(),
-        content: m.content.clone(),
-        wing: m.wing.clone(),
-        hall: m.hall.clone(),
-        signal_score: m.signal_score,
-        visibility: m.visibility.clone(),
-        hits: 0,
-        source: m.source.clone(),
-        device_id: m.device_id,
-        confidence: m.confidence,
-        created_at: m.created_at.clone(),
-        last_reinforced_at: m.last_reinforced_at.clone(),
-        episode_id: m.episode_id.clone(),
-        declarative_density: m.declarative_density,
-        description: m.description.clone(),
-        source_brain_id: m.source_brain_id,
-        signature: m.signature.clone(),
-    }
-}
 
 #[cfg(test)]
 mod tests {

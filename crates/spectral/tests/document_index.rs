@@ -270,3 +270,94 @@ fn a_refresh_reads_text_only_when_its_hash_changes() -> anyhow::Result<()> {
     assert_eq!(index.search("solar", 5, Bm25)?.len(), 1);
     Ok(())
 }
+
+#[test]
+fn bulk_refresh_preserves_current_public_scores_across_all_rankers() -> anyhow::Result<()> {
+    use spectral::{DocumentChanges, TurnRequest};
+    let tmp = tempdir()?;
+    let brain = Brain::open(tmp.path())?;
+    let save = |prefix: &str, i: usize, word: &str| {
+        brain.remember(
+            &format!("{prefix}-{i}"),
+            &format!("{prefix} ferry {i}\nCafé on Friday! {word} {i}. Ferry {word}."),
+            Visibility::Public,
+        )
+    };
+    for i in 0..36 {
+        save("stable", i, "Lisbon")?;
+        save("changing", i, "obsolete")?;
+        save("expires", i, "obsolete")?;
+    }
+    let mut index = brain.document_index(Visibility::Public)?;
+    assert_eq!(index.search("obsolete", 200, TfIdf)?.len(), 72);
+    for i in 0..36 {
+        save("changing", i, "renewed")?;
+    }
+    for i in 0..6 {
+        brain.forget(&format!("stable-{i}"))?;
+        save("incoming", i, "renewed")?;
+    }
+    brain.remember("hidden", "Ferry obsolete. Friday.", Visibility::Private)?;
+    let conn = rusqlite::Connection::open(tmp.path().join("memory.db"))?;
+    assert_eq!(
+        conn.execute(
+            "UPDATE memories SET valid_to='2001-01-01' WHERE key LIKE 'expires-%'",
+            []
+        )?,
+        36
+    );
+    let read = |i: &DocumentIndex| -> anyhow::Result<_> {
+        let request = TurnRequest::query("Which ferry was renewed on Friday?", Visibility::Public);
+        let answer = brain
+            .prepare_turn(&request)
+            .with_routed_documents(i, 12)
+            .deliver()?;
+        Ok((
+            answer.reused_document_index,
+            answer
+                .turn
+                .hits
+                .into_iter()
+                .map(|h| h.key)
+                .collect::<Vec<_>>(),
+        ))
+    };
+    let fresh = brain.document_index(Visibility::Public)?;
+    let expected = read(&fresh)?.1;
+    assert!(!expected.is_empty());
+    assert_eq!(read(&index)?, (false, expected.clone()));
+    assert_eq!(
+        brain.refresh_document_index(&mut index)?,
+        DocumentChanges {
+            kept: 30,
+            removed: 78,
+            added: 42,
+        }
+    );
+    for mode in [Bm25, TfIdf, Passage] {
+        assert!(index.search("obsolete", 200, mode)?.is_empty());
+        for q in [
+            "ferry",
+            "Café Friday renewed",
+            "Lisbon",
+            "renewed ferry unknown",
+        ] {
+            let bits = |i: &DocumentIndex| -> anyhow::Result<_> {
+                Ok(i.search(q, 200, mode)?
+                    .into_iter()
+                    .map(|h| (h.key.to_owned(), h.score.to_bits()))
+                    .collect::<Vec<_>>())
+            };
+            assert_eq!(bits(&index)?, bits(&fresh)?);
+        }
+    }
+    assert_eq!(read(&index)?, (true, expected));
+    assert_eq!(
+        brain.refresh_document_index(&mut index)?,
+        DocumentChanges {
+            kept: 72,
+            ..Default::default()
+        }
+    );
+    Ok(())
+}

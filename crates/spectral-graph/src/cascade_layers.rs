@@ -402,7 +402,7 @@ pub fn run_cascade_pipeline_scoped(
     // — only the ones that name a project. `None` reproduces prior behaviour
     // exactly, so an empty context changes nothing.
     let mut candidates = brain
-        .cascade_retrieve_scoped(query, fetch_k, context.focus_wing.as_deref(), visibility)
+        .cascade_retrieve_in_context(query, fetch_k, context, visibility)
         .map_err(|e| crate::Error::Schema(e.to_string()))?;
 
     // Visibility boundary. The retrieval above is now scoped *in SQL, before
@@ -462,11 +462,16 @@ pub fn run_cascade_pipeline_scoped(
     };
 
     // Only compute co-retrieval affinity when it will actually be applied.
-    // Each computation issues one related_memories DB query per anchor (×3);
+    // Each computation reads co-retrieval and shared-session evidence;
     // with co_retrieval_weight at its default 0.0 the boosts multiply to zero
     // and are discarded, so skip the queries entirely on the hot path.
     let co_boosts = if reranking_config.co_retrieval_weight > 0.0 {
-        crate::ranking::compute_co_retrieval_boosts(brain, &candidates, 3)
+        let reader = brain.sqlite_store().recall_reader(
+            visibility,
+            context.now,
+            context.session_id.as_deref(),
+        );
+        crate::ranking::scoped_co_retrieval_boosts(reader, &candidates, 3)?
     } else {
         std::collections::HashMap::new()
     };
@@ -514,7 +519,13 @@ pub fn run_cascade_pipeline_scoped(
     // Associative recall spreading (opt-in via config.spread; OFF by default =
     // no-op). Applied last so reinforce/logging act on the core recall set and
     // the associatively-recovered mates only augment the returned context.
-    crate::spreading::associative_spread(brain, &mut results, &config.spread, visibility);
+    crate::spreading::associative_spread_in(
+        brain,
+        &mut results,
+        &config.spread,
+        visibility,
+        context,
+    );
 
     Ok(results)
 }

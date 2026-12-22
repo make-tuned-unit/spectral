@@ -41,11 +41,12 @@ enum Command {
         #[arg(long)]
         confirm_cost: bool,
 
-        /// Ingestion strategy: per_turn or per_session
-        #[arg(long, default_value = "per_turn")]
+        /// Harmony defaults to blind session IDs and speaker-labeled turns.
+        #[arg(long, default_value = "per_turn", default_value_if("retrieval_path", "harmony", "per_turn_labeled"),
+            value_parser = ["per_turn", "per_session", "per_turn_labeled"])]
         ingest_strategy: String,
 
-        /// Retrieval path: tact, graph, topk_fts, or cascade.
+        /// Retrieval path: tact, graph, topk_fts, cascade, or harmony.
         /// When explicitly set, overrides per-question shape routing.
         /// When omitted with --use-cascade, shape routing is active.
         #[arg(long)]
@@ -283,11 +284,12 @@ enum Command {
         #[arg(long)]
         question_id: Option<String>,
 
-        /// Ingestion strategy: per_turn or per_session
-        #[arg(long, default_value = "per_turn")]
+        /// Harmony defaults to blind session IDs and speaker-labeled turns.
+        #[arg(long, default_value = "per_turn", default_value_if("retrieval_path", "harmony", "per_turn_labeled"),
+            value_parser = ["per_turn", "per_session", "per_turn_labeled"])]
         ingest_strategy: String,
 
-        /// Explicit retrieval path (tact, graph, topk_fts, cascade).
+        /// Explicit retrieval path (tact, graph, topk_fts, cascade, harmony).
         /// Omit for per-question shape routing (published configuration).
         #[arg(long)]
         retrieval_path: Option<String>,
@@ -388,6 +390,32 @@ enum Command {
     },
 }
 
+#[test]
+fn harmony_uses_blind_sessions_by_default() {
+    for subcommand in ["run", "oracle"] {
+        for (route, expected) in [("harmony", "per_turn_labeled"), ("cascade", "per_turn")] {
+            let args = Cli::try_parse_from([
+                "bench",
+                subcommand,
+                "--dataset",
+                "sample.json",
+                "--retrieval-path",
+                route,
+            ])
+            .unwrap();
+            match args.command {
+                Command::Run {
+                    ingest_strategy, ..
+                }
+                | Command::Oracle {
+                    ingest_strategy, ..
+                } => assert_eq!(ingest_strategy, expected),
+                _ => unreachable!(),
+            }
+        }
+    }
+}
+
 fn main() -> Result<()> {
     let cli = Cli::parse();
 
@@ -455,6 +483,7 @@ fn main() -> Result<()> {
 
             let strategy = match ingest_strategy.as_str() {
                 "per_session" => ingest::IngestStrategy::PerSession,
+                "per_turn_labeled" => ingest::IngestStrategy::PerTurnLabeled,
                 _ => ingest::IngestStrategy::PerTurn,
             };
 
@@ -464,9 +493,10 @@ fn main() -> Result<()> {
                 "graph" => retrieval::RetrievalPath::Graph,
                 "topk_fts" => retrieval::RetrievalPath::TopkFts,
                 "cascade" => retrieval::RetrievalPath::Cascade,
+                "harmony" => retrieval::RetrievalPath::Harmony,
                 other => {
                     eprintln!(
-                        "Unknown retrieval path: {other}. Valid: tact, graph, topk_fts, cascade"
+                        "Unknown retrieval path: {other}. Valid: tact, graph, topk_fts, cascade, harmony"
                     );
                     std::process::exit(1);
                 }
@@ -700,7 +730,8 @@ fn main() -> Result<()> {
                         .unwrap_or("unknown");
 
                     match strategy {
-                        ingest::IngestStrategy::PerTurn => {
+                        ingest::IngestStrategy::PerTurn
+                        | ingest::IngestStrategy::PerTurnLabeled => {
                             for (turn_idx, turn) in session.iter().enumerate() {
                                 let key = format!("{session_id}:turn:{turn_idx}:{}", turn.role);
                                 all_memories.push((key, turn.content.clone()));
@@ -815,6 +846,7 @@ fn main() -> Result<()> {
 
             let strategy = match ingest_strategy.as_str() {
                 "per_session" => ingest::IngestStrategy::PerSession,
+                "per_turn_labeled" => ingest::IngestStrategy::PerTurnLabeled,
                 _ => ingest::IngestStrategy::PerTurn,
             };
 
@@ -823,9 +855,10 @@ fn main() -> Result<()> {
                 "graph" => retrieval::RetrievalPath::Graph,
                 "topk_fts" => retrieval::RetrievalPath::TopkFts,
                 "cascade" => retrieval::RetrievalPath::Cascade,
+                "harmony" => retrieval::RetrievalPath::Harmony,
                 other => {
                     eprintln!(
-                        "Unknown retrieval path: {other}. Valid: tact, graph, topk_fts, cascade"
+                        "Unknown retrieval path: {other}. Valid: tact, graph, topk_fts, cascade, harmony"
                     );
                     std::process::exit(1);
                 }

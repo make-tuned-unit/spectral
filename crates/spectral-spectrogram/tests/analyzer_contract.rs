@@ -1,11 +1,9 @@
 //! `SpectrogramAnalyzer` — peak selection, config plumbing, and the invariant
 //! that the audit path agrees with the real one.
 //!
-//! `analyze_with_introspection` re-implements the whole dimension pipeline
-//! alongside `analyze`. Two copies of one computation is exactly the shape
-//! that drifts: a change made in one and not the other leaves the audit trail
-//! describing a fingerprint the system never actually stored, and nothing
-//! would report it. That invariant is asserted first, over a spread of inputs.
+//! Analysis and introspection share one computation. Check both public
+//! paths on the same inputs and verify that the reported evidence drove
+//! the classification.
 
 use spectral_ingest::Memory;
 use spectral_spectrogram::analyzer::{AnalysisContext, AnalyzerConfig, SpectrogramAnalyzer};
@@ -354,4 +352,25 @@ fn a_decision_rationale_names_the_matched_keyword() {
             intro.action_type_rationale
         );
     }
+}
+
+#[test]
+fn audit_attributes_only_the_whole_word_that_drove_the_fingerprint() {
+    let analyzer = SpectrogramAnalyzer::default();
+    let m = memory(
+        "t",
+        "The membership database needs a fix. The prefix is valid.",
+    );
+    let (fp, audit) = analyzer.analyze_with_introspection(&m, &AnalysisContext::default());
+    assert_eq!(fp.action_type, spectral_spectrogram::ActionType::Task);
+    assert!(audit.action_type_rationale.contains("fix"));
+    assert!(!audit.action_type_rationale.contains("ship"));
+    let m = memory(
+        "t",
+        "Éloïse chose Montréal over the undecided alternatives.",
+    );
+    let (_, audit) = analyzer.analyze_with_introspection(&m, &AnalysisContext::default());
+    assert!(audit.action_type_rationale.contains("chose"));
+    assert!(!audit.action_type_rationale.contains("decided"));
+    assert!(audit.dimension_calculations["entity_density"].contains("bytes"));
 }

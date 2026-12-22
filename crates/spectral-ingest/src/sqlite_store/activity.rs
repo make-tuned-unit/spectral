@@ -72,6 +72,10 @@ impl SqliteStore {
         let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("lock: {e}"))?;
         let mut stmt = conn.prepare_cached(sql)?;
         let rows = stmt.query_map(params![wing, cutoff], |row| row.get(0))?;
-        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+        let removed = rows.collect::<rusqlite::Result<Vec<_>>>()?;
+        if !removed.is_empty() {
+            self.clear_pattern_postings();
+        }
+        Ok(removed)
     }
 }

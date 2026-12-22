@@ -10,15 +10,21 @@ description = "Memory-quality maintenance for Spectral brains: dedup, gap detect
 [[bin]]
 name = "spectral-archivist"
 path = "src/main.rs"
+required-features = ["cli"]
+
+[features]
+default = ["cli"]
+cli = ["dep:clap"]
 
 [dependencies]
+spectral-core = { path = "../spectral-core" }
 rusqlite = { workspace = true }
 chrono = { workspace = true }
 regex = { workspace = true }
 anyhow = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
-clap = { version = "4", features = ["derive"] }
+clap = { version = "4", features = ["derive"], optional = true }
 
 [dev-dependencies]
 tempfile = "3"

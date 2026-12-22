@@ -14,6 +14,15 @@ correct or forget the underlying records.
 [Run this example](../crates/spectral/examples/compare_episodes.rs) with
 `cargo run -p spectral --example compare_episodes`.
 
+If the agent missed a step, it can [compare all histories that still
+fit](EPISODES.md#recover-a-run-with-a-gap). Sometimes they agree on
+what followed even when the record is ambiguous. Sometimes the right
+question is which earlier record to check in a separate log.
+
+[Resume a live run](LIVE_RUNS.md) shows how to combine exact observations,
+tentative recognition and a comparison of earlier actions in one turn.
+A separate log can rule out the most common continuation.
+
 ## How we make decisions
 
 **Start with an experience.** A question about an export and an observed

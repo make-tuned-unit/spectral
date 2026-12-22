@@ -1,0 +1,20 @@
+[package]
+name = "spectral-study-encoder"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+# Standalone to keep ONNX Runtime out of the core library and normal CI.
+[workspace]
+
+[dependencies]
+anyhow = "1"
+blake3 = "1.5"
+ort = { version = "=2.0.0-rc.13", default-features = false, features = ["std", "load-dynamic", "api-24"] }
+tokenizers = { version = "=0.22.2", default-features = false, features = ["onig"] }
+serde_json = "1"
+sha2 = "0.10"
+
+[profile.release]
+codegen-units = 8
+opt-level = 3

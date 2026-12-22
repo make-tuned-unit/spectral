@@ -1125,6 +1125,71 @@ pub fn retrieve_cascade(
     Ok((formatted, hits, telemetry))
 }
 
+/// Retrieve memories using the unified zero-LLM, zero-embedding-model
+/// **Spectral Harmony** engine (`Brain::harmony_search`) and format them via
+/// the library's session-grouped renderer (`format_hits_grouped_capped_dated`).
+///
+/// Anchors `RecognitionContext::now` strictly to `question_date` when supplied
+/// so relative temporal-window grounding (`"past two weeks"`, `"a month ago"`)
+/// evaluates against the question's true clock.
+pub fn retrieve_harmony(
+    brain: &Brain,
+    question: &str,
+    config: &RetrievalConfig,
+    question_date: Option<&str>,
+) -> Result<(Vec<String>, Vec<MemoryHit>)> {
+    let qtype = classify_question(question);
+    let now = question_date
+        .and_then(parse_question_date)
+        // LongMemEval assigns synthetic random HH:MM timestamps (`00:05..23:59`)
+        // to same-day haystack sessions (76/500 questions in LongMemEval-S, 24/100
+        // in LongMemEval-M have same-day sessions with HH:MM > question_date).
+        // Anchor `context.now` to end-of-day (`23:59:59`) on `question_date` so
+        // strict bi-temporal visibility (`created_at <= now`) keeps all same-day
+        // sessions visible (matching `topk_fts`/`cascade`) while preserving the
+        // exact calendar day for relative temporal-window grounding.
+        .and_then(|dt| {
+            dt.date_naive()
+                .and_hms_opt(23, 59, 59)
+                .map(|ndt| ndt.and_utc())
+        })
+        .unwrap_or_else(Utc::now);
+    let ctx = spectral::RecognitionContext::empty().with_now(now);
+    let max_bytes = std::env::var("SPECTRAL_HARMONY_MAX_BYTES")
+        .ok()
+        .and_then(|v| v.parse::<usize>().ok())
+        .unwrap_or(200_000);
+    let res = brain.harmony_hits(
+        None,
+        question,
+        Visibility::Private,
+        &ctx,
+        &spectral_graph::brain::HarmonyConfig::full(),
+        config.max_results,
+        max_bytes,
+    )?;
+    let hits = res.hits;
+    // Strip a single redundant "User: " / "Assistant: " prefix when rendering
+    // into `session_grouped` (which emits `[user]` / `[asst]` from the key).
+    let render_hits: Vec<MemoryHit> = hits
+        .iter()
+        .cloned()
+        .map(|mut h| {
+            if let Some(rest) = h
+                .content
+                .strip_prefix("User: ")
+                .or_else(|| h.content.strip_prefix("Assistant: "))
+            {
+                h.content = rest.to_owned();
+            }
+            h
+        })
+        .collect();
+    let formatted =
+        format_hits_grouped_capped_dated(&render_hits, cap_for_shape(qtype), question_date);
+    Ok((formatted, hits))
+}
+
 /// Parse LongMemEval question_date format ("2023/05/30 (Tue) 23:40") into DateTime<Utc>.
 /// Public alias for use by inspect module.
 pub fn parse_question_date_pub(date_str: &str) -> Option<DateTime<Utc>> {

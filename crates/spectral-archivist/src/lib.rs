@@ -36,7 +36,9 @@ pub mod candidates;
 pub mod decay;
 pub mod duplicates;
 pub mod gaps;
+mod overlap;
 pub mod reclassify;
+mod review;
 pub mod traits;
 
 pub use archivist::{Archivist, ArchivistConfig, ArchivistReport, ArchivistRunReport};

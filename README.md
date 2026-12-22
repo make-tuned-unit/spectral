@@ -18,8 +18,11 @@
 **Status:** v0.0.1, experimental. APIs will change before 1.0.
 
 [**How Spectral remembers**](docs/VISION.md) ·
+[Gemini roadmap](docs/GEMINI_ROADMAP.md) ·
+[Agent memory results](docs/AGENT_MEMORY.md) ·
 [One agent turn](docs/AGENT_TURN.md) ·
 [Repeated episodes](docs/EPISODES.md) ·
+[Resume a live run](docs/LIVE_RUNS.md) ·
 [Source use by situation](docs/SITUATION_OUTCOMES.md) ·
 [Dialogue evidence](docs/EVIDENCE.md) ·
 [Conversation search](docs/CONVERSATION_SEARCH.md) ·
@@ -101,6 +104,7 @@ example submits the same feedback twice to demonstrate retry behavior.
 | What usually followed this sequence, and when did it differ? | `episode_index(visibility, &context)?.compare(&steps)` | Episode votes for the final cue and the longest repeated ending, with witnesses, conflicts and unfinished runs |
 | Which sources did earlier sessions use or reject in this situation? | `situation_outcomes(&steps, visibility, &context)` | Current sources with separate counts for use, rejection, disagreement and explicit non-use on [opted-in turns](docs/SITUATION_OUTCOMES.md) |
 | Which routine is repeating? | `recognize_sequence(&steps, visibility, &context, limit)` | Earlier visible steps in the same order, with full text, timestamps, sources and what followed |
+| Can I resume a run after missing a step? | `prepare_turn(&request).with_routine(&tracker, 3, 1).with_workflow(&cursor).deliver()` | [Exact positions and possible next actions](docs/LIVE_RUNS.md), with gaps, disagreements and unfinished runs |
 | What happened last time? | `encounter(text, visibility, limit)` | Read-only fingerprint evidence, an exact or recognized prior and later visible records from its episode |
 | Have I seen this input? | `recognize_scoped(text, visibility)` | A verdict, ranked traces and matched features |
 | Which messages in past conversations answer this? | `prepare_turn(&request).with_conversations(&index, messages, bytes).deliver()`, or `turn(&request)` with the policy `ConversationsV2` | [Messages ranked](docs/CONVERSATION_SEARCH.md) by their own words, their neighbors and their conversation, each a citable source on the receipt |
@@ -364,25 +368,24 @@ not beat BM25 with embeddings.
 
 ### Could a model answer correctly?
 
-On **LongMemEval-S** (500 long-term-memory QA questions), Spectral scores
-**81.5% (401/492)** with a Claude Sonnet 4.6 actor — at a memory-layer
-retrieval overhead of **~169 tokens/query** and **~17 ms median retrieval
-latency**. The core recall path makes no LLM call, but this benchmarked config
-front-runs one **optional** pre-retrieval query-expansion call (Claude Haiku)
-— that call is the only memory-layer LLM cost, and it is what the **≈ $0.25/1k
-queries** figure measures. Recall without expansion is fully LLM-free.
+On the cleaned **LongMemEval-S** dataset, the Harmony v7.2 pipeline answered
+**448 of 500 questions correctly (89.6%)** in a local evaluation. Harmony
+retrieved **854 of 886 labeled evidence turns (96.4%)** without an LLM,
+embeddings or query expansion. The harness replaced the dataset's session
+names with neutral IDs before indexing.
 
-Honest framing: this is in-sample (the retrieval was developed against this
-dataset), so it is not a state-of-the-art claim. The denominator is 492 (8
-transport failures quarantined), and most remaining failures are actor-side
-synthesis, not retrieval misses.
+Claude Sonnet 4.6 generated and graded the answers using Spectral's rubric.
+Development used the same questions, so this result supports an in-sample
+assessment only. See [the blind QA report](docs/HARMONY_QA.md) for the
+protocol, errors, longer-history sample and independent regrading instructions.
 
 The historical LoCoMo result of 92.9% measured session recall on a
 120-question sample. Finding one turn in the right session can leave the
 answer outside the context. The [benchmark history](BENCHMARKING.md)
 explains the separate samples and scoring rules.
 
-Full results, per-category breakdown, and limitations: [docs/RESULTS.md](docs/RESULTS.md).
+The [earlier cascade evaluation](docs/RESULTS.md) used a different retrieval
+configuration and excluded eight failed requests.
 
 **Negative results are load-bearing:**
 [the full measured record →](docs/MEASURED_RECORD.md) — what we tried, what

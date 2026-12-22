@@ -68,9 +68,9 @@ pub enum FusionMethod {
     /// content identity. Because it ranks on *position*, not the member's
     /// self-asserted `signal_score`, it is immune to the score-inflation
     /// poisoning attack; because contributions *sum across* children, content
-    /// independently returned by multiple members naturally outranks a lone
-    /// assertion (corroboration for free). One widely-accepted primitive
-    /// subsumes both the anti-flooding and corroboration guarantees.
+    /// returned by multiple members receives more support. With contributor
+    /// grants, mirrors of one author's evidence supply only the strongest
+    /// of their contributions. This measures agreement, not truth.
     Rrf {
         /// The RRF `k` constant (default [`DEFAULT_RRF_K`]). Larger `k`
         /// flattens the contribution of top ranks.
@@ -232,10 +232,10 @@ impl BrainRegistry {
 /// provenance-weighted score the merge ranked it on.
 #[derive(Debug, Clone)]
 pub struct LabeledHit {
-    /// Origin brain — provenance, owned coordinator-side because [`MemoryHit`]
-    /// carries no brain id in v1.
+    /// Serving member. A replicated memory may have a different author
+    /// in hit.source_brain_id. That author is verified only with grants.
     pub origin: BrainId,
-    /// `hit.signal_score * brain_weight`; the value used for ranking.
+    /// Weighted rank fusion score, or weighted signal in raw-score mode.
     pub effective_score: f64,
     /// The underlying hit returned by the child's recall.
     pub hit: MemoryHit,
@@ -569,38 +569,41 @@ fn merge_and_rank(
             }
         }
         FusionMethod::Rrf { k } => {
-            // Reciprocal Rank Fusion, deduplicated per origin. A member
-            // contributes AT MOST ONCE per content identity (its best rank),
-            // so it cannot self-corroborate by flooding identical copies — the
-            // exact attack the poisoning benchmark surfaced. Contributions then
-            // sum ACROSS DISTINCT origins, so content independently returned by
-            // K members outranks a lone assertion (genuine corroboration).
-            // Every surviving copy carries the fused score, preserving each
-            // origin's provenance.
-            let mut best_rank: HashMap<([u8; 32], [u8; 32]), usize> = HashMap::new();
+            // Each member nominates at most its first result for a given
+            // content identity. In verified mode multiple members can serve
+            // the same original, which must not count as extra agreement.
+            // Sum in canonical contributor order so floating-point roundoff
+            // never depends on fan-out order or randomized map iteration.
+            let mut nominated = std::collections::HashSet::with_capacity(flat.len());
+            let mut votes = std::collections::BTreeMap::new();
             for f in &flat {
-                let obytes = *f.origin.as_bytes();
-                best_rank
-                    .entry((obytes, f.fp))
-                    .and_modify(|r| *r = (*r).min(f.rank))
-                    .or_insert(f.rank);
-            }
-            // weight lookup by origin bytes.
-            let weight_of: HashMap<[u8; 32], f64> = flat
-                .iter()
-                .map(|f| (*f.origin.as_bytes(), f.weight))
-                .collect();
-            let mut fused: HashMap<[u8; 32], f64> = HashMap::new();
-            for ((obytes, fp), rank) in &best_rank {
-                let w = weight_of.get(obytes).copied().unwrap_or(1.0);
-                let denom = k + *rank as f64;
-                // Guard a misconfigured k (<=0, NaN) that would make the
-                // contribution +inf/NaN and hijack the sort. Well-formed RRF has
-                // k > 0, so denom > 0 always; skip the contribution otherwise.
-                if !w.is_finite() || !denom.is_finite() || denom <= 0.0 {
+                let member = *f.origin.as_bytes();
+                if !nominated.insert((member, f.fp)) {
                     continue;
                 }
-                *fused.entry(*fp).or_insert(0.0) += w / denom;
+                let author = if policy.grants.is_some() {
+                    let Some(author) = f.hit.source_brain_id else {
+                        continue;
+                    };
+                    author
+                } else {
+                    member
+                };
+                let denom = k + f.rank as f64;
+                if !k.is_finite() || *k <= 0.0 || !f.weight.is_finite() {
+                    continue;
+                }
+                let vote = f.weight / denom;
+                if vote.is_finite() {
+                    votes
+                        .entry((f.fp, author))
+                        .and_modify(|v: &mut f64| *v = v.max(vote))
+                        .or_insert(vote);
+                }
+            }
+            let mut fused: HashMap<[u8; 32], f64> = HashMap::new();
+            for ((fp, _), vote) in votes {
+                *fused.entry(fp).or_default() += vote;
             }
             for f in flat {
                 let score = *fused.get(&f.fp).unwrap_or(&0.0);

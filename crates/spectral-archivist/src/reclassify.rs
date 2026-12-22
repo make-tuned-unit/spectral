@@ -19,43 +19,34 @@ pub fn suggest_reclassifications(
     conn: &Connection,
     weak_wings: &[String],
 ) -> anyhow::Result<Vec<ReclassificationSuggestion>> {
+    let rows = crate::review::read(conn, true)?;
+    Ok(suggest(&rows, &crate::review::wings(&rows), weak_wings))
+}
+
+pub(super) fn suggest(
+    rows: &[spectral_core::review::ReviewRecord],
+    groups: &crate::review::Wings<'_>,
+    weak_wings: &[String],
+) -> Vec<ReclassificationSuggestion> {
     let mut suggestions = Vec::new();
-
-    // Get known wings (excluding 'general' and weak wings)
-    let weak_set: HashSet<&str> = weak_wings.iter().map(|s| s.as_str()).collect();
-    let mut wing_stmt = conn.prepare(
-        "SELECT DISTINCT wing FROM memories \
-         WHERE wing IS NOT NULL AND wing != 'general'",
-    )?;
-    let known_wings: Vec<String> = wing_stmt
-        .query_map([], |row| row.get(0))?
-        .filter_map(|r| r.ok())
-        .filter(|w: &String| !weak_set.contains(w.as_str()))
+    let weak_set: HashSet<&str> = weak_wings.iter().map(String::as_str).collect();
+    let mut sorted_wings: Vec<_> = groups
+        .keys()
+        .copied()
+        .filter(|&w| w != "general" && !weak_set.contains(w))
+        .map(|w| (w, w.replace('-', " ")))
         .collect();
-
-    // Sort by length descending so longer (more specific) wings match first
-    let mut sorted_wings = known_wings;
-    sorted_wings.sort_by_key(|w| std::cmp::Reverse(w.len()));
-
-    // Get unclassified memories with optional spectrogram data
-    let mut rows_stmt = conn.prepare(
-        "SELECT m.key, m.content, m.wing, m.hall, \
-                s.decision_polarity, s.entity_density, s.temporal_specificity \
-         FROM memories m \
-         LEFT JOIN memory_spectrogram s ON m.id = s.memory_id \
-         WHERE m.wing = 'general' OR m.wing IS NULL",
-    )?;
-    let mut rows = rows_stmt.query([])?;
-
-    while let Some(row) = rows.next()? {
-        let key: String = row.get(0)?;
-        let content: String = row.get(1)?;
-        let current_wing: Option<String> = row.get(2)?;
-        let current_hall: Option<String> = row.get(3)?;
-        let decision_polarity: Option<f64> = row.get(4)?;
-        let entity_density: Option<f64> = row.get(5)?;
-        let temporal_specificity: Option<f64> = row.get(6)?;
-
+    sorted_wings.sort_by_key(|(w, _)| std::cmp::Reverse(w.len()));
+    for row in rows {
+        if row.wing.as_deref().is_some_and(|w| w != "general") {
+            continue;
+        }
+        let content = &row.content;
+        let key = &row.key;
+        let current_hall = &row.hall;
+        let decision_polarity = row.decision_polarity;
+        let entity_density = row.entity_density;
+        let temporal_specificity = row.temporal_specificity;
         let content_lower = content.to_lowercase();
         let key_lower = key.to_lowercase();
         let mut suggested_wing = None;
@@ -63,15 +54,15 @@ pub fn suggest_reclassifications(
         let mut reason = String::new();
 
         // Try to match against known wings
-        for wing in &sorted_wings {
-            let exact_key_hit = key_lower.contains(wing.as_str());
-            let exact_content_hit = content_lower.contains(wing.as_str());
-            let spaced_hit = content_lower.contains(&wing.replace('-', " "));
-            let repeated_hit = wing.len() >= 5 && content_lower.matches(wing.as_str()).count() >= 2;
+        for &(wing, ref spaced) in &sorted_wings {
+            let exact_key_hit = key_lower.contains(wing);
+            let exact_content_hit = content_lower.contains(wing);
+            let spaced_hit = content_lower.contains(spaced);
+            let repeated_hit = wing.len() >= 5 && content_lower.matches(wing).count() >= 2;
 
             if exact_key_hit || spaced_hit || repeated_hit || (exact_content_hit && wing.len() >= 6)
             {
-                suggested_wing = Some(wing.clone());
+                suggested_wing = Some(wing.to_owned());
                 reason = format!("content strongly mentions '{wing}'");
                 break;
             }
@@ -103,15 +94,16 @@ pub fn suggest_reclassifications(
         let hall_changed = suggested_hall.as_deref() != current_hall.as_deref();
         if suggested_wing.is_some() || hall_changed {
             suggestions.push(ReclassificationSuggestion {
-                key,
-                current_wing: current_wing.clone(),
-                current_hall,
-                suggested_wing: suggested_wing.or(current_wing),
+                key: key.clone(),
+                current_wing: row.wing.clone(),
+                current_hall: current_hall.clone(),
+                suggested_wing: suggested_wing.or_else(|| row.wing.clone()),
                 suggested_hall,
                 reason,
             });
         }
     }
 
-    Ok(suggestions)
+    suggestions.sort_unstable_by(|a, b| a.key.cmp(&b.key));
+    suggestions
 }

@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Benchmark integrity
+
+- Harmony QA now uses neutral session IDs during indexing and reading, restores
+  dataset keys for scoring and separates pre-fix checkpoints. The [QA report](docs/HARMONY_QA.md)
+  documents the full LongMemEval-S run and a 100-question LongMemEval-M sample.
+
 ### Conversations
 
 - Added [conversation search](docs/CONVERSATION_SEARCH.md), which ranks a
@@ -55,6 +61,206 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and BEAM it changed one, which lost its evidence. Those sets date their
   sessions by position, one day each, so they could barely test it. See
   `docs/internal/conversation-dates-result-2026-12-17.md`.
+- Incremental `ConversationIndex` refreshes (`apply_changes` when no rows are
+  removed) now update only the affected conversations via a slot-native
+  layout instead of rebuilding the corpus layout on every single-message write.
+  On the 57,000-message brain, a single-message refresh fell from 89.8 million
+  to 1.17 million CPU instructions (76.8× faster) and a save-plus-turn cycle
+  (`saveturn`) fell from 160.62 million to 74.63 million instructions (−53.5%,
+  2.15× faster); steady-state `turn` without writes measured 45.34 million vs
+  42.84 million instructions. All frozen rankings remain bit-identical across
+  LoCoMo (1,439/1,439), REALTALK (661/661), SciFact (809/809 on `v1`/`v2`/
+  `v2_40`), and NFCorpus (324/324 on `v1`/`v2`/`v2_40`).
+- Added `TurnBudget` (`TurnBudget::conversations()`, `TurnBudget::notes()`,
+  `TurnBudget::new`) with `Brain::turn_with_budget` and `TurnPlan::with_budget`,
+  plus `ConversationIndex::set_isolate_notes` and `TurnPlan::with_isolate_notes`
+  so long notes and mixed note/conversation brains can drop the 6,000-byte chat
+  cap and keep unlabeled note episodes from bleeding neighbor or whole-episode
+  scores into each other while preserving labeled chat propagation.
+- Added `Brain::conversation_index_cached`, backed by a persistent, versioned,
+  visibility-scoped `memory_vectors` SQLite table keyed by `(memory_id, model_id)`
+  and bound to `content_hash`. Unchanged visible messages reload with zero
+  `Embedder::embed` calls across restarts, edits invalidate only the modified
+  memory, read-only opens read cached vectors without mutating disk, and
+  `Brain::forget` purges cached vectors across all models (verified under D1–D4
+  deletion guarantees).
+- Added opt-in `ConversationIndex::set_event_date_cue` and
+  `TurnPlan::with_event_date_cue`, which matches explicit mentioned periods and
+  relative date expressions (`yesterday`, `tomorrow`, `last month`, `next month`)
+  resolved against observation time separately from `set_date_cue`, recovering
+  forward-planned events saved in earlier months.
+- Added opt-in non-destructive contradiction and supersession surfacing via
+  `detect_hit_conflicts` and `TurnPlan::with_conflict_check`
+  (`EvidenceTurn::hit_conflicts`, `HitConflict`, `HitConflictKind`), flagging
+  cross-session attribute supersessions and deterministic polarity/direction
+  reversals across delivered hits without deleting or hiding any source.
+- Added the **Spectral Harmony Engine** (`TurnPolicyVersion::HarmonyV1`,
+  `TurnPlan::with_harmony`, `TurnPlan::with_harmony_kept`, `Brain::harmony_search`,
+  `Brain::structural_analogies`, `HarmonyConfig`, `HarmonyHits`, `HarmonyMatch`,
+  `HarmonyTelemetry`, `HarmonyLayer`, `ConceptBridgeHit`), compiling and uniting
+  all three re-architected first-generation layers plus a zero-neural
+  morphological/concept bridge as first-class, zero-LLM, zero-embedding-model,
+  visibility- and clock-scoped channels alongside Lexical/Dialogue retrieval
+  and Outcome Ledger vetoes, with precomputed `CognitiveProfile` slots,
+  O(1) cached `obs_days` observation bounds, and cached `speaker_terms` on
+  `ConversationIndex` (`0.54–0.57 ms/q` on LoCoMo/REALTALK, `0.93–1.71 ms/q` on
+  ConvoMem / BEAM 100K+500K / BEAM 1M / LongMemEval-S, `5.27 ms/q` on
+  474-session LongMemEval-M haystacks, `2.82 ms` p50 at 57,000 memories):
+  - **Cognitive Spectrography v5** (`spectral_core::cognitive`, re-exported via
+    `spectral_spectrogram::{ActionType, CognitiveProfile, QuerySpectralTarget, SpectralAlignment}`,
+    now compiled into default Spectral with `BrainBuilder::spectrogram(bool)`):
+    precomputed compact 10-dimensional signature (`entity_density`,
+    `decision_polarity`, `causal_depth`, `emotional_valence`,
+    `temporal_specificity`, `change_signal`, `preference_signal` for explicit
+    user preferences and standing instructions, `quantity_signal` for counts,
+    durations, clock times, and concrete user activities, `assertiveness`,
+    `is_question`), asymmetric epistemic, preference, and quantitative
+    query-to-answer resonance (`want_preference`, `want_quantity`,
+    `wants_enumeration`, interrogative-only temporal detection), **clock-scoped
+    relative temporal-window grounding** (`ConversationIndex::relative_time_window_scores`
+    resolving `"in the past two weeks"`, `"a month ago"`, `"last week"`,
+    `"recently"` against `context.now` and O(1) `obs_days`), **role- and
+    budget-safe Cognitive Q→A Resonance Transfer**, bi-temporal belief-update &
+    calendar alignment, and symmetric cross-domain structural analogy on live
+    observations via `Brain::structural_analogies`.
+  - **Temporal-Landmark Constellation Fingerprinting v4**
+    (`ConversationIndex::constellation_probe`, `ConstellationHit`,
+    `spectral_tact::make_landmark_constellation_hash`): Shazam-style rare
+    content-landmark pairs split across turns within an episode (excluding
+    cached speaker labels and pairs already co-occurring on a single turn) with
+    irregular-morphology landmark fallback, unified `slot_speaker_alignment`,
+    sublinear multi-pair accumulation, and turn-length normalization.
+  - **Cognitive-Guided Brain-Local Distributional ACR v4**
+    (`ConversationIndex::acr_bridge_probe`, `AcrBridgeHit`,
+    `AcrBridgeKind::{CrossSessionBridge, DistributionalPmi, EpisodeMidRange}`):
+    cognitive- and speaker-polarity-guided seed selection, quality-gated
+    ultra-rare entity unigram AND adjacent content-bigram cross-session bridging
+    (`O(|a|+|b|)` sorted-slot intersection), brain-local episodic PMI
+    co-occurrence bridging learned strictly from this brain's visible history
+    (zero external weights, purged cleanly under D1–D5), unified
+    `slot_speaker_alignment` across named and `User`/`Assistant` roles,
+    two-turn bridge-to-reply dialogue handoffs, 2-hop visible knowledge-graph
+    provenance bridging when an ontology is present, and resonance-gated
+    mid-range episode spread.
+  - **Zero-Model Irregular Morphology & Directional Concept Lattice**
+    (`spectral_core::lexicon`, `ConversationIndex::concept_bridge_probe`):
+    bidirectional irregular English morphology (`bought <-> buy`,
+    `children <-> kids`) and strictly directional general-concept -> instance
+    frames (`pet -> dog/cat/puppy`, baking/citrus, delivery, photography,
+    electronics, research, citations/privacy, museums/charity, wardrobe, etc.)
+    pre-stemmed once per process via SQLite FTS5 Porter, speaker-polarity gated,
+    IDF-weighted, and declarative-only.
+  - **Two-Pass Calibrated Fusion, Top-Anchor Episode Synergy & Zero-Model
+    Submodular Multi-Facet Coverage:** two-pass top-pool score-floor calibration
+    (`rescue_scale`), sublinear multi-layer combination (`best + 0.65 * rest`)
+    with Cross-Session Harmonic Triangle Lock (`1.18x` / `1.26x`), high-confidence
+    top-anchor episode-level harmonic synergy (`ep_count == 0`), zero-model
+    submodular multi-facet coverage reranking (`ConversationIndex::query_facet_coverage`,
+    `QueryFacetCoverage`), budget-aware spillover & enumeration episode
+    diversity, wall-of-text single-turn budget guard, closed-loop Outcome Ledger
+    trust (`Used` lift + `Wrong` active demotion & veto),
+    `Brain::persist_landmark_constellations` into `constellation_fingerprints`
+    (inheriting `ON DELETE CASCADE` under D1–D5 with O(log N) PK range-seek
+    fast-exit), `TurnPlan::with_structural_analogies`, and deterministic
+    provenance-bound `Brain::consolidate_episode`.
+  - **Standard Benchmark Results (zero LLM, zero embedding model — see [docs/HARMONY_BENCHMARK.md](docs/HARMONY_BENCHMARK.md)):**
+    - **`LongMemEval-M` retrieval (frozen Harmony v7.2)**
+      (every fifth answerable row, 94 questions, 44,576
+      sessions — ~474 sessions / ~1.5M tokens per question, 459,404 turns,
+      `5.27 ms/q`): standard session retrieval rose `R@5 = 79.78% → 80.87%`
+      (`multi-session +4.92 pp`, `single-session-preference +16.67 pp`,
+      `user`/`assistant`/`knowledge-update` all `100%`), `R@10 = 89.07% →
+      90.71%` (`all-gold = 84.04% → 87.23%`, `temporal-reasoning +3.23 pp`),
+      `R@40t = 92.90% → 93.44%`; exact turn recall at `40msg/6KB` rose `79.68%
+      → 83.96%` (`+8` turns / `+4.28 pp`, `8/0`, `p = 7.81e-3`, every
+      individual layer zero-broken `6/0, 5/0, 5/0, 6/0`, Turn MRR `0.6176 →
+      0.6820`, `+0.0644` super-additive); `6msg/6KB` rose `65.24% → 68.98%`
+      (`+7` turns, `10/3`, Turn MRR `+0.0674`); `40msg/200KB` rose `88.24% →
+      89.84%` (`3/0`).
+    - **BEAM `1M`** (35 one-million-token chats, 625 questions, 5,357 gold
+      turns, 74,630 messages — pristine untouched on v6.1 at `22.87%` `+21`
+      `p = 0.0504`; frozen v7.2 at `1.10 ms/q`): primary `40msg/6KB` `22.48% →
+      22.74%` (`+14`, all 4 layers positive, `ACR +18` `p = 0.030`,
+      `instruction_following +4.55 pp`, `temporal_reasoning +3.15 pp`, MRR
+      `0.4604`); `6msg/6KB` `Spectrography v5 +25` (`p = 5.87e-3`, `full` MRR
+      `+0.0157`); `40msg/24KB` `24.98% → 25.20%` (`+12`, all 4 layers positive).
+    - **ConvoMem `--rest`** (27 new personas, 793 questions, 957 gold turns,
+      92,952 messages, untouched on v5, frozen v7.2): primary `40msg/6KB` turn
+      recall `82.65% → 84.01%` (`+13` turns / `+1.36 pp`, `19/6`, `p = 0.0146`,
+      beating published `BM25+MiniLM` `79.94%` by `+4.07 pp` and `MiniLM`
+      `77.53%` by `+6.48 pp`, all 4 layers positive, 0 negative categories);
+      `6msg/6KB` hit an all-time high `65.31% → 71.58%` (`+60` turns /
+      `+6.27 pp`, `66/6`, `p = 7.26e-14`, Session Recall `86.94%`, 5/5
+      categories improved); `40msg/24KB` `83.18% → 84.64%` (`+14`, `18/4`,
+      `p = 4.34e-3`, `ACR 7/0`).
+    - **LongMemEval-S** (470 answerable questions, 890 gold sessions, 886 gold
+      turns, 231,595 turns, untouched on v5, frozen v7.2 at `1.10 ms/q`):
+      standard session retrieval reached `R@5 = 91.91%`, `R@10 = 95.96%` (`+7`,
+      `7/0`, `p = 0.0156`, `all-gold = 93.83%`, `single-session-preference` R@5
+      `+3.33 pp` / R@10 `+6.67 pp`), `R@40t = 97.42%` (`all-gold = 96.17%`);
+      exact turn recall beat every individual layer across all three budgets:
+      `6msg/6KB` `75.28% → 79.23%` (`+35` turns / `+3.95 pp`, `42/7`,
+      `p = 3.62e-7`, Turn MRR `0.7417`), `40msg/6KB` `90.97% → 92.10%` (`+10`),
+      and `40msg/200KB` `95.03% → 96.28%` (`+11`, `12/1`, `p = 3.42e-3`, Turn
+      MRR `0.7470`).
+    - **LoCoMo** (`0.54 ms/q`, 1,438 exact aligned questions, 2,132 gold
+      turns): `6msg/6KB` `55.96% → 58.86%` (`+62`, `95/33`, `p = 3.81e-8`, all
+      4 layers individually significant); `40msg/6KB` `78.99% → 80.11%` (`+24`,
+      `38/14`, `p = 1.20e-3`); `40msg/24KB` `80.44%`.
+    - **REALTALK** (`0.57 ms/q`, 661 questions): `6msg/6KB` `60.90% → 64.38%`
+      (`+40` sessions, `54/14`, `p = 1.11e-6`); `40msg/6KB` `84.36% → 86.01%`
+      (`+19`, `23/4`, `p = 3.11e-4`); `40msg/24KB` `87.58%`.
+    - **ConvoMem-20** (`0.93 ms/q`, 588 questions): `6msg/6KB` hit `80.00% →
+      84.37%` (`+31` sessions, `38/7`, `p = 3.12e-6`, all 4 layers positive);
+      `40msg/6KB` `94.37%` (`-2`, `p = 0.69` n.s.).
+    - **BEAM `100K` + `500K`** (55 chats, 984 questions, diagnostic, `1.38
+      ms/q`): at `40msg/6KB` all 4 individual layers are significant
+      (`Spectrogram +26`, `Constellation +26`, `ACR v4 +37` `p = 2.93e-5`
+      hitting `38.63%` vs `BM25+MiniLM user-only` `38.47%`, `Concept +32`
+      `p = 2.56e-4` hitting `38.50%`, `full +21` reaching `38.21%`);
+      `40msg/24KB` `44.09%` (`+14`).
+    - **57,000-Memory Scale (`brain50k_b`):** `2.84 ms` p50 (6msg) / `2.82 ms`
+      p50 (40msg) / `5.12 ms` p95 unloaded. All existing frozen policies remain
+      100% bit-identical and D1–D5 deletion guarantees remain 12/12 green.
+
+### Recognition & Adaptive Turns
+
+- Added CJK and unspaced-script overlapping bigram tokenization in
+  `spectral-recognition` (`extract.rs`, `minhash.rs`) so unspaced Chinese and
+  Japanese text can be recognized without affecting space-separated scripts
+  (all 623 frozen recognition cues remain 100% bit-identical).
+- Upgraded `spectral_recognition::detect_conflict` (now re-exported) to detect
+  conservative opposing antonym flips (`Polarity`) and unequal-length
+  cross-pivot argument inversions (`Direction`) without triggering on clause
+  fronting.
+- Added two-tier structural-template episode and situation matching
+  (`normalize_template`, `parameter_diffs`, `EpisodeIndex::compare_patterns`,
+  `Brain::situation_outcomes_by_template`, `Brain::unlink_situation_template`,
+  `TurnPlan::with_pattern_history`, `EvidenceTurn::similar_outcomes`,
+  `EvidenceTurn::pattern_episodes`) so recurring operational sequences differing
+  only in timestamps, UUIDs, IPs, hex IDs, numbers, or host indices match while
+  keeping exact matches strictly segregated from template matches and exposing
+  concrete parameter diffs (`StepVariation`).
+- Added scoped, clock-bounded streaming `RoutineTracker` (`Brain::routine_tracker`,
+  `Brain::routine_tracker_with_config`, `RoutineEvent`) wrapping
+  `spectral_recognition::StreamTracker` over verified visible prior episodes
+  without exposing raw episode or session IDs.
+- Added opt-in durable ledger-backed adaptive outcome reranking and vetoes via
+  `Brain::ledger_outcomes_for_keys` (`LedgerOutcomeSummary`) and
+  `TurnPlan::with_ledger_outcomes` (`EvidenceTurn::outcome_adjustments`,
+  `OutcomeAdjustment`), applying bounded logarithmic lifts for clean committed
+  `Used` evidence and auditable demotion vetoes with dispute flags for `Wrong`/
+  `Rejected`/`Contested` evidence across conversations, documents, and cascade
+  while leaving unreported exposures and `Ignored` reports neutral and keeping
+  all demoted hits delivered.
+- Added `EvidenceTurn::render_evidence_pack` to render delivered receipt-
+  attributable sources, inline dispute warnings, surfaced conflicts, prior
+  outcomes, exact/template episode precedents, associative connections, and
+  graph facts into clearly separated sections.
+- Settled the `wal_autocheckpoint` quiet-machine benchmark bar on the
+  57,000-message brain: raising `memory.db` to 4,000/8,000 or `recognition.db`
+  to 4,000 failed the preregistered mean/p99 bar, so both databases keep
+  SQLite's default `1000` (see `docs/TURN_TIMING.md`).
 
 ### Retrieval
 

@@ -146,26 +146,15 @@ impl Archivist {
         self
     }
 
-    /// Run all passes in dry-run mode (no mutations).
+    /// Owner-only dry run over the retained store. All observational
+    /// passes see one snapshot. Includes expired and private records.
     pub fn report(&self) -> anyhow::Result<ArchivistReport> {
-        // rusqlite 0.40 dropped `FromSql for usize` (it is platform-width, so
-        // the conversion was never total). SQLite counts are i64; narrow
-        // explicitly at the boundary.
-        let memory_count: usize = self
-            .conn
-            .query_row("SELECT COUNT(*) FROM memories", [], |row| {
-                row.get::<_, i64>(0)
-            })?
-            .max(0) as usize;
-
-        Ok(ArchivistReport {
-            duplicates: self.find_duplicates()?,
-            gaps: self.find_gaps()?,
-            reclassifications: self.suggest_reclassifications()?,
-            consolidation_candidates: self.find_consolidation_candidates()?,
-            memory_count,
-            timestamp: Utc::now(),
-        })
+        let rows = crate::review::read(&self.conn, true)?;
+        Ok(ArchivistReport::from_snapshot(
+            &rows,
+            &self.config,
+            Utc::now(),
+        ))
     }
 
     /// Apply signal score decay and boost (the only mutation pass).

@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Spectral Harmony · LongMemEval results</title>
+<style>
+:root{--paper:#faf9f5;--ink:#142d2b;--mute:#465e5a;--rule:#cbd4ce;--accent:#007369;--long:#4759aa;--track:#e4e9e4}
+@media(prefers-color-scheme:dark){:root{--paper:#10201f;--ink:#ecf4ec;--mute:#b2c9c5;--rule:#425551;--accent:#67d6bd;--long:#acb8ff;--track:#293e3b}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--paper);color:var(--ink);font:16px/1.55 system-ui,sans-serif;font-variant-numeric:tabular-nums}
+main{max-width:920px;margin:auto;padding:36px clamp(18px,5vw,60px) 40px}
+header,footer{display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap}
+header{border-bottom:2px solid var(--ink);padding-bottom:16px}
+header strong{font-size:21px;letter-spacing:-.6px}
+.kicker,small{font:600 12px/1.5 ui-monospace,monospace;text-transform:uppercase;letter-spacing:1.25px;color:var(--mute)}
+h1,h2,p,figure{margin:0}
+h1{font:500 clamp(38px,6vw,65px)/1.04 Georgia,serif;letter-spacing:-.038em;margin:22px 0 18px;max-width:13em}
+h2{font-size:clamp(21px,3vw,26px);letter-spacing:-.035em;line-height:1.2;margin-bottom:12px}
+section{padding:28px 0;border-bottom:1px solid var(--rule)}
+p,figcaption{max-width:74ch;color:var(--mute)}
+strong{color:var(--ink)}
+.intro{font-size:18px}
+.row{display:grid;grid-template-columns:9em 1fr 3.5em;gap:14px;align-items:center;margin:14px 0}
+.row b{text-align:right;font-size:23px;letter-spacing:-.04em}
+.row span{font-size:14px;font-weight:600}
+.track{height:18px;background:var(--track)}
+.track i{display:block;background:var(--accent);height:100%}
+.row:last-of-type .track i{background:var(--long)}
+figure{margin-top:22px}
+figcaption,details,footer{font-size:14px;color:var(--mute)}
+figcaption{margin-top:19px}
+table{width:100%;border-collapse:collapse;font-size:15px}
+th,td{padding:8px 0;border-bottom:1px solid var(--rule);text-align:right}
+th:first-child,td:first-child{text-align:left}
+thead th{color:var(--mute);font-size:13px}
+tbody th{font-weight:500}
+td{width:22%}
+tfoot th,tfoot td{font-weight:700;border-bottom:0}
+summary{font-weight:650;color:var(--ink);padding:16px 0;cursor:pointer}
+details p{margin-bottom:12px}
+footer{border-top:2px solid var(--ink);padding-top:14px;margin-top:10px}
+a{color:var(--accent);text-underline-offset:3px}
+@media(max-width:540px){main{padding-top:20px}.row{gap:8px;grid-template-columns:7em 1fr 3em}.row b{font-size:19px}.row span,table{font-size:13px}td{width:23%}.kicker{font-size:10px}h1{font-size:36px}.intro{font-size:16px}}
+@media print{:root{--paper:white;--ink:#142d2b;--mute:#384d49;--rule:#bdcbc4;--accent:#007369;--long:#4759aa;--track:#e4e9e4}
+body{font-size:10pt;print-color-adjust:exact;-webkit-print-color-adjust:exact}main{padding:0}section{padding:12px 0}
+h1{font-size:29pt;margin:8px 0}h2{font-size:15pt;margin-bottom:5px}.intro{font-size:11pt}
+figure,figcaption,.row{margin:6px 0}th,td{padding:3px 0}table,details,figcaption,footer{font-size:9pt}
+summary{padding:7px 0}details p{margin-bottom:5px}section,table{break-inside:avoid}}
+</style>
+</head>
+<body>
+<main>
+<header><strong>Spectral Harmony <small>v7.2</small></strong><span class="kicker">LongMemEval &nbsp; / &nbsp; Internal evaluation</span></header>
+<section>
+<div class="kicker">Full S dataset · 500 questions</div>
+<h1>How much can a memory engine help a reader recall?</h1>
+<p class="intro"><strong>448 of 500 answers were correct (89.6%).</strong> Spectral searched the history locally without an LLM or embeddings. Claude Sonnet 4.6 wrote the answers. A separate call to that same model graded them using Spectral’s rubric.</p>
+</section>
+<section>
+<h2>Accuracy fell 16 points on longer histories</h2>
+<p>We compared the same 100 questions on S and a sample of M, where the histories are about ten times longer. The retrieval budget stayed at 40 turns.</p>
+<figure aria-label="Correct answers on the 100 matched questions">
+<div class="row"><span>S · Matched set</span><div class="track"><i style="width:92%"></i></div><b>92%</b></div>
+<div class="row"><span>M · Longer set</span><div class="track"><i style="width:76%"></i></div><b>76%</b></div>
+<figcaption>75 answers were correct on both sets. Seven were wrong on both. One improved and 17 became incorrect. In <strong>11 of those 17</strong>, every labeled evidence turn still appeared verbatim in the reader’s input.</figcaption>
+</figure>
+</section>
+<section>
+<h2>Retrieval and answer quality</h2>
+<table aria-label="Counts on the full S dataset and the M sample">
+<thead><tr><th scope="col">Measure</th><th scope="col">Full S</th><th scope="col">M sample</th></tr></thead>
+<tbody>
+<tr><th scope="row">Evidence turns retrieved</th><td>854/886</td><td>158/172</td></tr>
+<tr><th scope="row">All evidence retrieved</th><td>447/470</td><td>83/94</td></tr>
+<tr><th scope="row">Answerable questions correct</th><td>425/470</td><td>70/94</td></tr>
+<tr><th scope="row">Correct abstentions</th><td>23/30</td><td>6/6</td></tr>
+</tbody>
+<tfoot><tr><th scope="row">Total correct</th><td>448/500</td><td>76/100</td></tr></tfoot>
+</table>
+</section>
+<details>
+<summary>Scores by question type</summary>
+<table aria-label="Correct answers by question type">
+<thead><tr><th scope="col">Type</th><th scope="col">Full S</th><th scope="col">M sample</th></tr></thead>
+<tbody>
+<tr><th scope="row">Knowledge update</th><td>72/78</td><td>13/15</td></tr>
+<tr><th scope="row">Multi-session</th><td>110/133</td><td>17/26</td></tr>
+<tr><th scope="row">Single-session assistant</th><td>56/56</td><td>12/12</td></tr>
+<tr><th scope="row">Single-session preference</th><td>26/30</td><td>3/6</td></tr>
+<tr><th scope="row">Single-session user</th><td>67/70</td><td>12/14</td></tr>
+<tr><th scope="row">Temporal reasoning</th><td>117/133</td><td>19/27</td></tr>
+</tbody>
+</table>
+</details>
+<details open>
+<summary>How to interpret the results</summary>
+<p>These questions were used during development. The M sample includes every fifth question, starting with the first. The local grading rubric differs from the benchmark authors’ method. This evaluation does not establish a leaderboard rank.</p>
+<p>We replaced session names with neutral IDs before indexing, included messages through the end of the question’s calendar day, and made no model calls for retrieval. The two runs produced 600 grades with no missing questions or retries.</p>
+</details>
+<footer><a href="https://huggingface.co/datasets/xiaowu0162/longmemeval-cleaned">Cleaned dataset</a><a href="https://github.com/xiaowu0162/LongMemEval/blob/main/src/evaluation/evaluate_qa.py">Upstream grading method</a></footer>
+</main>
+</body>
+</html>

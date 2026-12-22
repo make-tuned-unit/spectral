@@ -37,6 +37,41 @@ pub fn make_fingerprint_hash(
     )
 }
 
+/// Canonical gap bucket label for Shazam-style cross-memory landmark pairs.
+pub fn landmark_gap_bucket(turn_gap: usize) -> &'static str {
+    match turn_gap {
+        0..=2 => "near",
+        3..=6 => "mid",
+        7..=16 => "wide",
+        _ => "cross",
+    }
+}
+
+/// Shazam-style cross-memory temporal landmark constellation hash over two
+/// distinctive content landmarks separated by a temporal/turn gap bucket.
+/// Byte-identical to `spectral_tact::make_landmark_constellation_hash`.
+pub fn make_landmark_constellation_hash(
+    landmark_a: &str,
+    landmark_b: &str,
+    gap_bucket: &str,
+) -> String {
+    let (lo, hi) = if landmark_a <= landmark_b {
+        (landmark_a, landmark_b)
+    } else {
+        (landmark_b, landmark_a)
+    };
+    let raw = format!("lm|{lo}|{hi}|{gap_bucket}");
+    let digest = Sha256::digest(raw.as_bytes());
+    format!(
+        "{:016x}",
+        u64::from_be_bytes(
+            digest[..8]
+                .try_into()
+                .expect("SHA-256 always produces >= 8 bytes"),
+        )
+    )
+}
+
 /// All known hall types used to generate query fingerprint hashes.
 pub const ALL_HALLS: &[&str] = &["fact", "preference", "discovery", "advice", "event", "none"];
 

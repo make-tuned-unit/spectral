@@ -9,8 +9,10 @@
 pub mod analyzer;
 pub mod dimensions;
 pub mod matching;
+pub mod resonance;
 pub mod types;
 
 pub use analyzer::{AnalysisContext, AnalysisIntrospection, AnalyzerConfig, SpectrogramAnalyzer};
 pub use matching::ResonantMatch;
+pub use resonance::{CognitiveProfile, QuerySpectralTarget, SpectralAlignment};
 pub use types::{ActionType, SpectralFingerprint};

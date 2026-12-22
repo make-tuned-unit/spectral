@@ -8,6 +8,7 @@ repository.workspace = true
 description = "Core primitives for Spectral: identity, content-addressed IDs, visibility levels."
 
 [dependencies]
+aho-corasick = { workspace = true }
 blake3 = { workspace = true }
 ed25519-dalek = { workspace = true }
 getrandom = { workspace = true }

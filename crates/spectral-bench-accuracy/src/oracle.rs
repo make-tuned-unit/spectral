@@ -165,7 +165,10 @@ fn open_existing_brain(brain_dir: &Path) -> Result<Brain> {
 ///   be evidence *sessions* while the field name says turns. We refuse
 ///   rather than publish a field whose name is false.
 pub fn evidence_keys(question: &Question, strategy: IngestStrategy) -> Option<BTreeSet<String>> {
-    if strategy != IngestStrategy::PerTurn {
+    if !matches!(
+        strategy,
+        IngestStrategy::PerTurn | IngestStrategy::PerTurnLabeled
+    ) {
         return None;
     }
     let mut set = BTreeSet::new();
@@ -267,7 +270,7 @@ fn answer_totals(question: &Question, strategy: IngestStrategy) -> (usize, usize
         }
         sessions += 1;
         keys += match strategy {
-            IngestStrategy::PerTurn => session.len(),
+            IngestStrategy::PerTurn | IngestStrategy::PerTurnLabeled => session.len(),
             IngestStrategy::PerSession => 1,
         };
     }
@@ -299,6 +302,7 @@ fn extract_keys(raw_hits: &[spectral_ingest::MemoryHit], memories: &[String]) ->
 
 /// Run the oracle over the dataset. Zero LLM calls.
 pub fn run_oracle(config: &OracleConfig) -> Result<Vec<OracleRow>> {
+    ingest::check_fixture_mode(config.ingest_strategy, config.retrieval_path_override)?;
     let ds = crate::dataset::load_dataset(&config.dataset_path)?;
 
     let expansion_cache: HashMap<String, String> = match &config.expansion_cache {
@@ -355,7 +359,7 @@ pub fn run_oracle(config: &OracleConfig) -> Result<Vec<OracleRow>> {
             let _ = std::fs::remove_dir_all(&brain_dir);
             let brain = ingest::ingest_question(question, &brain_dir, config.ingest_strategy)?;
             if let Some(desc_map) = description_map.as_ref() {
-                crate::describe::apply_descriptions(&brain, desc_map)?;
+                ingest::apply_descriptions(&brain, question, config.ingest_strategy, desc_map)?;
                 if std::env::var("SPECTRAL_BENCH_SPECTROGRAM").is_ok() {
                     brain.refingerprint_from_descriptions(1_000_000)?;
                 }
@@ -410,10 +414,22 @@ pub fn run_oracle(config: &OracleConfig) -> Result<Vec<OracleRow>> {
                 )?;
                 (formatted, hits)
             }
+            RetrievalPath::Harmony => {
+                let (formatted, hits) = retrieval::retrieve_harmony(
+                    &brain,
+                    &retrieval_query,
+                    &config.retrieval,
+                    question_date,
+                )?;
+                (formatted, hits)
+            }
         };
         let retrieval_wall_ms = t.elapsed().as_millis() as u64;
 
-        let retrieved_keys = extract_keys(&raw_hits, &memories);
+        let retrieved_keys = extract_keys(&raw_hits, &memories)
+            .into_iter()
+            .map(|k| ingest::report_key(question, config.ingest_strategy, &k))
+            .collect::<Result<Vec<_>>>()?;
         let (answer_session_turns_total, answer_sessions_total) =
             answer_totals(question, config.ingest_strategy);
 

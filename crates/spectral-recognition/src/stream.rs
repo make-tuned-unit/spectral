@@ -19,6 +19,23 @@ pub const CUE_FIELDS: usize = 8;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Cue(pub [u16; CUE_FIELDS]);
 
+fn bucket16(s: &str) -> u16 {
+    use sha2::{Digest, Sha256};
+    let d = Sha256::digest(s.as_bytes());
+    u16::from_be_bytes([d[0], d[1]])
+}
+
+impl Cue {
+    /// Reuse only the topic slots and length of identical text. Always
+    /// supply the actual wing and timing of this independent encounter.
+    pub fn in_context(mut self, wing: &str, day_of_week: u8, hour_of_day: u8) -> Self {
+        self.0[0] = bucket16(wing);
+        self.0[1] = u16::from(day_of_week % 7);
+        self.0[2] = u16::from(hour_of_day / 3);
+        self
+    }
+}
+
 /// Field layout: [wing, day_of_week, hour_of_day/3, peak1..peak4,
 /// len_bucket]. Work routines recur in TYPE and RHYTHM (same wing, same
 /// weekday, similar hour, overlapping topics), not with identical content —
@@ -30,11 +47,6 @@ pub fn make_cue(
     peak_keys: &[&str],
     content_len: usize,
 ) -> Cue {
-    fn bucket16(s: &str) -> u16 {
-        use sha2::{Digest, Sha256};
-        let d = Sha256::digest(s.as_bytes());
-        u16::from_be_bytes([d[0], d[1]])
-    }
     let mut peaks = [0; 4];
     for (slot, key) in peaks.iter_mut().zip(peak_keys) {
         *slot = bucket16(key);
@@ -46,16 +58,11 @@ pub fn make_cue(
         401..=1200 => 2,
         _ => 3,
     };
-    Cue([
-        bucket16(wing),
-        (day_of_week % 7) as u16,
-        (hour_of_day / 3) as u16,
-        peaks[0],
-        peaks[1],
-        peaks[2],
-        peaks[3],
-        len_bucket,
-    ])
+    Cue([0, 0, 0, peaks[0], peaks[1], peaks[2], peaks[3], len_bucket]).in_context(
+        wing,
+        day_of_week,
+        hour_of_day,
+    )
 }
 
 const PEAK_SLOTS: std::ops::Range<usize> = 3..7;
@@ -87,15 +94,27 @@ fn shared_structure(a: &Cue, b: &Cue) -> usize {
 /// buckets) — the same routine on a different day shares SOME topics, not
 /// an identical sorted list. Peaks carry half the total weight.
 pub fn cue_similarity(a: &Cue, b: &Cue) -> f64 {
+    let (values, n) = distinct_peaks(a);
+    let shared = count_shared(&values[..n], b);
+    similarity(a, b, n, shared)
+}
+
+#[inline]
+fn count_shared(peaks: &[u16], reference: &Cue) -> usize {
+    peaks
+        .iter()
+        .filter(|v| reference.0[PEAK_SLOTS].contains(v))
+        .count()
+}
+
+#[inline]
+fn similarity(a: &Cue, b: &Cue, n: usize, shared: usize) -> f64 {
     let structure = shared_structure(a, b) as f64 / STRUCTURAL_FIELDS.len() as f64;
-    let (left, l) = distinct_peaks(a);
-    let (right, r) = distinct_peaks(b);
-    if l + r == 0 {
+    let union = n + distinct_peaks(b).1 - shared;
+    if union == 0 {
         return structure;
     }
-    let inter = left[..l].iter().filter(|v| right[..r].contains(v)).count();
-    let topic = inter as f64 / (l + r - inter) as f64;
-    (structure + topic) * 0.5
+    (structure + shared as f64 / union as f64) * 0.5
 }
 
 /// A reference segment: a recurring episode's cue sequence.
@@ -179,6 +198,13 @@ struct TopicPositions {
     positions: Vec<(usize, usize)>,
 }
 
+#[derive(Clone, Copy, Default)]
+struct Seed<'a> {
+    peak: u16,
+    positions: &'a [(usize, usize)],
+    weight: f64,
+}
+
 #[derive(Clone, Copy)]
 struct Hypothesis {
     score: f64,
@@ -194,6 +220,7 @@ type Paths = HashMap<(usize, usize), Hypothesis>;
 struct Candidates {
     paths: Paths,
     discarded: Option<f64>,
+    scores: Vec<f64>,
 }
 
 impl Candidates {
@@ -218,8 +245,10 @@ impl Candidates {
         if self.paths.len() <= limit {
             return;
         }
-        let mut scores: Vec<_> = self.paths.values().map(|h| h.score).collect();
-        let cutoff = *scores
+        self.scores.clear();
+        self.scores.extend(self.paths.values().map(|h| h.score));
+        let cutoff = *self
+            .scores
             .select_nth_unstable_by(limit, |a, b| b.total_cmp(a))
             .1;
         self.paths.retain(|_, h| h.score > cutoff);
@@ -235,6 +264,9 @@ pub struct StreamTracker {
     index: HashMap<u16, TopicPositions>,
     /// Live hypotheses keyed by (segment_idx, next_expected_offset).
     suspects: Paths,
+    /// Alternate two bounded buffers. Keep their storage, never their
+    /// contents or the previous tick's cutoff.
+    next: Candidates,
     locked: Option<(usize, usize, usize)>, // (segment_idx, offset, consecutive_misses)
 }
 
@@ -245,6 +277,7 @@ impl StreamTracker {
             segments: Vec::new(),
             index: HashMap::new(),
             suspects: HashMap::new(),
+            next: Candidates::default(),
             locked: None,
         }
     }
@@ -276,6 +309,9 @@ impl StreamTracker {
     }
 
     /// Feed one ambient cue; returns any edge-triggered events.
+    /// Only a match advancing the locked position may continue silently.
+    /// A decisive jump to a different passage in the same segment emits
+    /// loss of the old position followed by acquisition of the new one.
     pub fn observe(&mut self, cue: &Cue) -> Vec<StreamEvent> {
         let cfg = &self.config;
         let mut events = Vec::new();
@@ -283,11 +319,46 @@ impl StreamTracker {
             return events;
         }
 
+        // Each topic has a single rarity for this entire tick. Order the
+        // lists by weight before visiting any positions, at most four.
+        let (values, n) = distinct_peaks(cue);
+        let peaks = &values[..n];
+        let mut seeds = [Seed::default(); 4];
+        let mut distinctive = [0; 4];
+        let (mut seed_count, mut rare_count) = (0, 0);
+        let routines = self.segments.len();
+        for &peak in peaks {
+            let Some(topic) = self.index.get(&peak) else {
+                continue;
+            };
+            if topic.segments < routines {
+                distinctive[rare_count] = peak;
+                rare_count += 1;
+            }
+            let rarity = if routines == 1 {
+                1.0
+            } else {
+                (routines - topic.segments) as f64 / (routines - 1) as f64
+            };
+            seeds[seed_count] = Seed {
+                peak,
+                positions: &topic.positions,
+                weight: cfg.seed * rarity,
+            };
+            seed_count += 1;
+        }
+        let distinctive = &distinctive[..rare_count];
+        let seeds = &mut seeds[..seed_count];
+        seeds.sort_unstable_by(|a, b| b.weight.total_cmp(&a.weight));
+
         // 1. Advance existing hypotheses. Each expects the cue at its
         //    offset, with one-cue slack in both directions: real streams
         //    insert noise cues (a Slack ping mid-routine) and reference
         //    segments contain cues a recurrence may skip.
-        let mut next = Candidates::default();
+        let next = &mut self.next;
+        debug_assert!(next.paths.is_empty());
+        next.discarded = None;
+        let mut continuation = None;
         for ((seg_idx, expected), hypothesis) in self.suspects.drain() {
             let seg = &self.segments[seg_idx];
             if expected >= seg.cues.len() {
@@ -300,29 +371,22 @@ impl StreamTracker {
                     continue;
                 }
                 let reference = &seg.cues[cand];
-                if !cue.0[PEAK_SLOTS]
-                    .iter()
-                    .any(|&v| v != 0 && reference.0[PEAK_SLOTS].contains(&v))
-                {
+                let shared = count_shared(peaks, reference);
+                if shared == 0 {
                     continue;
                 }
-                // Skipping a step during acquisition needs a topic that
-                // distinguishes the path. If every routine has this topic,
-                // only the uninterrupted order provides that evidence.
+                // During acquisition a skip needs evidence that is not
+                // ubiquitous. A common topic can still advance in order.
                 if cand != expected
                     && self.locked.is_none()
-                    && self.segments.len() > 1
-                    && !cue.0[PEAK_SLOTS].iter().any(|v| {
-                        reference.0[PEAK_SLOTS].contains(v)
-                            && self
-                                .index
-                                .get(v)
-                                .is_some_and(|topic| topic.segments < self.segments.len())
-                    })
+                    && routines > 1
+                    && !distinctive
+                        .iter()
+                        .any(|v| reference.0[PEAK_SLOTS].contains(v))
                 {
                     continue;
                 }
-                let sim = cue_similarity(cue, reference) - penalty;
+                let sim = similarity(cue, reference, n, shared) - penalty;
                 if sim > best.0 {
                     best = (sim, cand + 1);
                 }
@@ -337,39 +401,37 @@ impl StreamTracker {
                 (expected, decayed - cfg.miss_penalty)
             };
             if updated > cfg.floor {
+                if matched
+                    && updated >= cfg.lock_threshold
+                    && self
+                        .locked
+                        .is_some_and(|(seg, pos, _)| (seg, pos) == (seg_idx, expected))
+                {
+                    continuation = Some((seg_idx, off));
+                }
                 next.offer((seg_idx, off), updated, matched, cfg.max_suspects);
             }
         }
 
-        // 2. Seed fresh hypotheses from the index (candidate generation).
-        let (values, n) = distinct_peaks(cue);
-        let peaks = &values[..n];
-        for &v in peaks {
-            let Some(topic) = self.index.get(&v) else {
-                continue;
-            };
-            // A ubiquitous topic can begin a path, but only its ordered
-            // continuation distinguishes it. Unique topics retain full weight.
-            let rarity = if self.segments.len() == 1 {
-                1.0
-            } else {
-                (self.segments.len() - topic.segments) as f64 / (self.segments.len() - 1) as f64
-            };
-            let seed = cfg.seed * rarity;
-            let ceiling = seed * (STRUCTURAL_FIELDS.len() + n) as f64 / CUE_FIELDS as f64;
-            for &(seg_idx, off) in &topic.positions {
-                // Even a perfect match cannot beat the cutoff.
+        // 2. Shared fields depend only on this pair of cues. Its first
+        // posting therefore supplies the strongest possible seed. A
+        // second shared topic cannot cast a second vote or improve it.
+        for (i, seed) in seeds.iter().enumerate() {
+            let ceiling = seed.weight * (STRUCTURAL_FIELDS.len() + n) as f64 / CUE_FIELDS as f64;
+            for &(seg_idx, off) in seed.positions {
                 if next.discarded.is_some_and(|cutoff| ceiling <= cutoff) {
                     break;
                 }
                 let reference = &self.segments[seg_idx].cues[off];
-                let shared = shared_structure(cue, reference)
-                    + peaks
-                        .iter()
-                        .filter(|v| reference.0[PEAK_SLOTS].contains(v))
-                        .count();
+                if seeds[..i]
+                    .iter()
+                    .any(|s| reference.0[PEAK_SLOTS].contains(&s.peak))
+                {
+                    continue;
+                }
+                let shared = shared_structure(cue, reference) + count_shared(peaks, reference);
                 if shared >= cfg.min_shared_fields {
-                    let score = seed * shared as f64 / CUE_FIELDS as f64;
+                    let score = seed.weight * shared as f64 / CUE_FIELDS as f64;
                     next.offer((seg_idx, off + 1), score, true, cfg.max_suspects);
                 }
             }
@@ -378,11 +440,15 @@ impl StreamTracker {
         // 3. A discarded competitor still counts against the margin. A
         // held path competes too, but only a fresh match can win.
         next.trim(cfg.max_suspects);
-        self.suspects = next.paths;
+        std::mem::swap(&mut self.suspects, &mut next.paths);
         let top = self
             .suspects
             .iter()
-            .max_by(|(ka, a), (kb, b)| a.score.total_cmp(&b.score).then_with(|| kb.cmp(ka)))
+            .max_by(|(ka, a), (kb, b)| {
+                a.score
+                    .total_cmp(&b.score)
+                    .then_with(|| (Some(**ka) == continuation).cmp(&(Some(**kb) == continuation)))
+            })
             .filter(|(_, h)| h.matched && h.score >= cfg.lock_threshold)
             .map(|(&key, h)| (key, h.score));
         let leads = |position, score| {
@@ -395,27 +461,40 @@ impl StreamTracker {
             score > runner_up && score >= runner_up * cfg.lock_margin
         };
 
-        // 4. Continuing a lock needs fresh support. Acquiring or
-        // transferring it also requires a lead over the competition.
+        // 4. Position matters within a segment. A fresh continuation can
+        // break a tie. Every independent acquisition needs a strict lead,
+        // including a restart or a jump to another occurrence in a loop.
         match (self.locked, top) {
-            (Some((current, _, _)), Some(((seg, off), _))) if current == seg => {
+            (_, Some(((seg, off), _))) if Some((seg, off)) == continuation => {
                 self.locked = Some((seg, off, 0));
             }
             (prior, Some(((seg, off), score))) if leads((seg, off), score) => {
                 self.locked = Some((seg, off, 0));
                 let segment_id = self.segments[seg].id.clone();
-                events.push(match prior {
+                let event = match prior {
                     None => StreamEvent::LockAcquired {
                         segment_id,
                         offset: off,
                         score,
                     },
+                    Some((previous, at_offset, _)) if previous == seg => {
+                        events.push(StreamEvent::LockLost {
+                            segment_id: segment_id.clone(),
+                            at_offset,
+                        });
+                        StreamEvent::LockAcquired {
+                            segment_id,
+                            offset: off,
+                            score,
+                        }
+                    }
                     Some((previous, _, _)) => StreamEvent::LockTransferred {
                         from: self.segments[previous].id.clone(),
                         to: segment_id,
                         score,
                     },
-                });
+                };
+                events.push(event);
             }
             (Some((seg, off, misses)), _) => {
                 if misses + 1 >= cfg.lost_after_misses {
@@ -431,6 +510,13 @@ impl StreamTracker {
             _ => {}
         }
         events
+    }
+
+    /// Local segment slot, next expected offset and consecutive misses.
+    /// A held position with misses is a prior hypothesis, without fresh
+    /// support from the latest observation.
+    pub fn current_position(&self) -> Option<(usize, usize, usize)> {
+        self.locked
     }
 
     /// Current lock, if any: (segment_id, offset).

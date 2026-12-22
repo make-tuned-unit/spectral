@@ -17,11 +17,12 @@ The old Intel machine's `ort-sys` prohibition does NOT apply here:
 `cargo test --workspace` was run green on 2026-08-13 (verified, all crates).
 
 - `cargo` needs `export PATH="$HOME/.cargo/bin:$PATH"`.
-- Still set `CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0` for dev builds —
-  kuzu debug artifacts are huge (a debug libkuzu rlib is ~2 GB; the cmake
-  build dir is ~4 GB). If ENOSPC hits, check for duplicate
-  `target/debug/build/kuzu-*` dirs from profile changes and delete stale
-  ones (by mtime) — but never while a build is running.
+- Build into one folder outside the repo:
+  `export CARGO_TARGET_DIR=/tmp/spectral-m1-target`. The repo lives in iCloud
+  Documents, and a build without this creates a multi-GB `target/` there.
+- For a one-off dev build, `CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0`
+  saves disk. Changing either one rebuilds everything, so pick one setting
+  and keep it. Check `df -h /` before a full build.
 - Ollama serves local models on :11434 (`brew services start ollama`);
   `qwen25-16k` = qwen2.5:7b + `num_ctx 16384, temperature 0` via Modelfile.
 
@@ -39,9 +40,9 @@ Use the pre-built consumer harness pattern: a scratch crate outside the
 workspace depending on spectral by path. Critical tricks:
 
 1. `cp <repo>/Cargo.lock <consumer>/` — without this the consumer resolves
-   different dep versions → different kuzu fingerprint → 30+ min C++
-   rebuild (and possible link errors against half-shared artifacts).
-2. `export CARGO_TARGET_DIR=<repo>/target` — reuses the already-built kuzu.
+   different dependency versions than the workspace tests and rebuilds them.
+2. `export CARGO_TARGET_DIR=/tmp/spectral-m1-target` — reuses the
+   dependencies the workspace build already compiled.
 
 ```toml
 [package]

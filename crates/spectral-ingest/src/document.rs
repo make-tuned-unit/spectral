@@ -10,13 +10,17 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, OnceLock};
 
 mod conversations;
+mod porter;
 mod reviews;
 #[cfg(test)]
 mod update_tests;
 pub(crate) use conversations::KnownRow;
 pub use conversations::{
-    ConversationChanges, ConversationIndex, ConversationMatch, ConversationRank, ConversationRow,
-    Embedder,
+    AcrBridgeHit, AcrBridgeKind, ClarificationWitness, ConceptBridgeHit, ConstellationHit,
+    ConversationChanges, ConversationIndex, ConversationMatch, ConversationQuery, ConversationRank,
+    ConversationRow, Embedder, EvidenceSelection, ExchangeBm25, ExchangeBm25Cue, ExchangeCue,
+    ExchangeDetail, ExchangeHit, ExchangeSimilarity, FollowUpWitness, OperationCue,
+    QueryFacetCoverage,
 };
 pub use reviews::{ReviewJudgment, ReviewWitness, ReviewedDocuments, ReviewedHit, SourceReview};
 
@@ -153,6 +157,33 @@ struct Term {
 }
 
 impl Term {
+    // Sentences arrive in reading order, even for a reused document slot.
+    // Return true exactly once for each new (word, document) pair.
+    fn record(&mut self, doc: usize, sentence: usize) -> bool {
+        let list = &mut self.occurrences;
+        let end = if list.last().is_none_or(|p| p.doc <= doc) {
+            list.len()
+        } else {
+            list.partition_point(|p| p.doc <= doc)
+        };
+        let first = end == 0 || list[end - 1].doc != doc;
+        if first {
+            self.frequency += 1;
+        } else if list[end - 1].sentence == sentence {
+            list[end - 1].count += 1;
+            return false;
+        }
+        list.insert(
+            end,
+            Occurrence {
+                doc,
+                sentence,
+                count: 1,
+            },
+        );
+        first
+    }
+
     // Postings are in (document, sentence) order.
     fn documents(&self) -> impl Iterator<Item = &[Occurrence]> {
         let mut rest = self.occurrences.as_slice();
@@ -230,10 +261,6 @@ pub fn is_function_word(w: &str) -> bool {
     FUNCTION_WORDS.contains(&w)
 }
 
-/// Every token by term. FTS5 returns terms in order and each term's
-/// occurrences by row, so SQLite need not sort. Callers check the row order.
-pub(crate) const VOCABULARY: &str = "SELECT term, doc FROM vocab ORDER BY term";
-
 // SQLite supplies identical English stemming and Unicode folding on both
 // paths. Index each passage as a row, so term occurrences carry a location.
 fn tokenizer() -> rusqlite::Result<Connection> {
@@ -276,6 +303,17 @@ fn with_tokenizer<T>(read: impl FnOnce(&Connection) -> anyhow::Result<T>) -> any
 
 /// Each stemmed word of a query, in order, and how often it occurs.
 fn query_terms(query: &str) -> anyhow::Result<Vec<(String, usize)>> {
+    if let Some(grouped) = porter::batch(|batch| {
+        // The byte order of UTF-8 str keys matches SQLite BINARY. Allocate
+        // one retained string per distinct stem, including on long queries.
+        let mut counts = BTreeMap::new();
+        for term in batch.tokens(query)? {
+            *counts.entry(term).or_insert(0usize) += 1;
+        }
+        Some(counts.into_iter().map(|(s, n)| (s.to_owned(), n)).collect())
+    }) {
+        return Ok(grouped);
+    }
     with_tokenizer(|db| {
         db.prepare_cached("INSERT INTO tokens(text) VALUES(?1)")?
             .execute([query])?;
@@ -284,6 +322,66 @@ fn query_terms(query: &str) -> anyhow::Result<Vec<(String, usize)>> {
         let terms = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, usize>(1)?)))?;
         Ok(terms.collect::<rusqlite::Result<_>>()?)
     })
+}
+
+/// A single term stream for documents, conversations, workflows and lexical
+/// bridges. Number from zero. Finish tokenizing each row before delivering
+/// anything so a fallback can never double-count a prefix of that row.
+fn visit_terms(items: &[&str], mut visit: impl FnMut(usize, &str)) -> anyhow::Result<()> {
+    if items.is_empty() {
+        return Ok(());
+    }
+    if let Some(result) = porter::batch(|batch| {
+        Some(items.iter().enumerate().try_for_each(|(i, &text)| {
+            if let Some(terms) = batch.tokens(text) {
+                for term in terms {
+                    visit(i, term);
+                }
+                Ok(())
+            } else {
+                sql_terms(&[text], |_, term| visit(i, term))
+            }
+        }))
+    }) {
+        return result;
+    }
+    sql_terms(items, visit)
+}
+
+fn sql_terms(items: &[&str], mut visit: impl FnMut(usize, &str)) -> anyhow::Result<()> {
+    with_tokenizer(|db| {
+        let mut ins = db.prepare_cached("INSERT INTO tokens(text) VALUES(?1)")?;
+        for &text in items {
+            ins.execute([text])?;
+        }
+        let mut stmt = db.prepare_cached("SELECT doc, term FROM vocab ORDER BY doc, offset")?;
+        let mut rows = stmt.query([])?;
+        while let Some(row) = rows.next()? {
+            let doc = row.get::<_, usize>(0)? - 1;
+            visit(doc, row.get_ref(1)?.as_str()?);
+        }
+        Ok(())
+    })
+}
+
+/// First Porter token of each input, including an empty slot for no tokens.
+fn stem_batch<'a>(words: impl IntoIterator<Item = &'a str>) -> anyhow::Result<Vec<Option<String>>> {
+    let items: Vec<&str> = words.into_iter().collect();
+    let mut out = vec![None; items.len()];
+    visit_terms(&items, |i, word| {
+        out[i].get_or_insert_with(|| word.to_owned());
+    })?;
+    Ok(out)
+}
+
+/// Porter tokens per document, in reading order.
+pub(crate) fn ordered_doc_terms<'a>(
+    docs: impl IntoIterator<Item = &'a str>,
+) -> anyhow::Result<Vec<Vec<String>>> {
+    let items: Vec<&str> = docs.into_iter().collect();
+    let mut out = vec![Vec::new(); items.len()];
+    visit_terms(&items, |i, word| out[i].push(word.to_owned()))?;
+    Ok(out)
 }
 
 // Within-word boundaries keep short identifiers distinct and avoid making
@@ -442,136 +540,181 @@ impl DocumentIndex {
         true
     }
 
+    /// Apply a checked diff from either a public update or a scoped SQL
+    /// refresh. Only fresh rows need text. A failed update still requires
+    /// a full rebuild before any further search.
+    pub(crate) fn apply_changes(
+        &mut self,
+        gone: &[String],
+        fresh: Vec<NewDocument<'_>>,
+    ) -> anyhow::Result<DocumentChanges> {
+        if !self.incomplete && gone.is_empty() && fresh.is_empty() {
+            // Keep the valid norms, but a caller-supplied snapshot cannot
+            // vouch for a connection, revision, visibility or clock.
+            self.stamp = None;
+            return Ok(DocumentChanges {
+                kept: self.keys.len(),
+                ..Default::default()
+            });
+        }
+        self.begin();
+        let victims = gone
+            .iter()
+            .map(String::as_str)
+            .chain(fresh.iter().map(|r| r.key));
+        let before = self.keys.len();
+        let threshold = before.div_ceil(32).max(32);
+        let many = before >= threshold
+            && victims
+                .clone()
+                .filter(|key| self.keys.contains_key(*key))
+                .take(threshold)
+                .count()
+                == threshold;
+        if many {
+            // Sliding a popular word's list once per affected document
+            // becomes quadratic. Leave holes, pack once, append replacements.
+            for key in victims {
+                if let Some(slot) = self.keys.remove(key) {
+                    self.docs[slot] = None;
+                }
+            }
+            self.compact();
+        } else {
+            for key in victims {
+                self.remove(key);
+            }
+        }
+        let kept = self.keys.len();
+        let added = self.insert(fresh)?;
+        self.finish();
+        Ok(DocumentChanges {
+            added,
+            removed: before - kept,
+            kept,
+        })
+    }
+
+    /// Preserve relative slot order. Posting lists stay sorted and the
+    /// surviving documents keep their original tokens and stored hashes.
+    fn compact(&mut self) {
+        self.free.clear();
+        if self.keys.is_empty() {
+            self.docs.clear();
+            self.terms.clear();
+            self.grams.clear();
+            return;
+        }
+        let mut slots = vec![usize::MAX; self.docs.len()];
+        let mut next = 0;
+        for (old, doc) in self.docs.iter().enumerate() {
+            if doc.is_some() {
+                slots[old] = next;
+                next += 1;
+            }
+        }
+        self.docs.retain(Option::is_some);
+        for slot in self.keys.values_mut() {
+            *slot = slots[*slot];
+        }
+        self.terms.retain(|_, term| {
+            let mut previous = usize::MAX;
+            term.frequency = 0;
+            term.occurrences.retain_mut(|p| {
+                p.doc = slots[p.doc];
+                if p.doc == usize::MAX {
+                    return false;
+                }
+                if p.doc != previous {
+                    previous = p.doc;
+                    term.frequency += 1;
+                }
+                true
+            });
+            term.frequency > 0
+        });
+        self.grams.retain(|_, list| {
+            list.retain_mut(|p| {
+                p.doc = slots[p.doc];
+                p.doc != usize::MAX
+            });
+            !list.is_empty()
+        });
+    }
+
     /// Tokenize and add new documents. Returns how many were added.
     pub(crate) fn insert<'a>(
         &mut self,
         rows: impl IntoIterator<Item = NewDocument<'a>>,
     ) -> anyhow::Result<usize> {
-        with_tokenizer(|db| {
-            // Each tokenized row's document slot and sentence.
-            let mut owners = Vec::new();
-            let mut added = 0;
-            {
-                let mut add = db.prepare_cached("INSERT INTO tokens(text) VALUES(?1)")?;
-                let mut fragments = Vec::new();
-                for row in rows {
-                    anyhow::ensure!(!self.keys.contains_key(row.key), "duplicate document key");
-                    let slot = self.free.pop().unwrap_or(self.docs.len());
-                    if slot == self.docs.len() {
-                        self.docs.push(None);
-                    }
-                    self.keys.insert(row.key.to_owned(), slot);
-                    let mut doc = Document {
-                        key: row.key.to_owned(),
-                        revision: revision(row.title, row.body),
-                        stored: row.stored,
-                        sentences: 0,
-                        words: 0.0,
-                        grams: 0.0,
-                        terms: Vec::new(),
-                        fragments: Vec::new(),
-                    };
-                    let sentences = row
-                        .body
-                        .split_inclusive(['.', '?', '!', ';', '\n'])
-                        .filter(|s| !s.trim().is_empty());
-                    fragments.clear();
-                    for text in std::iter::once(row.title).chain(sentences) {
-                        owners.push((slot, doc.sentences));
-                        doc.sentences += 1;
-                        add.execute([text])?;
-                        grams(text, |g| fragments.push(g));
-                    }
-                    doc.grams = fragments.len() as f64;
-                    fragments.sort_unstable();
-                    let mut i = 0;
-                    while i < fragments.len() {
-                        let gram = fragments[i];
-                        let count = fragments[i..].iter().take_while(|&&g| g == gram).count();
-                        i += count;
-                        let list = self.grams.entry(gram).or_default();
-                        let at = list.partition_point(|p| p.doc < slot);
-                        list.insert(at, GramPosting { doc: slot, count });
-                        doc.fragments.push(gram);
-                    }
-                    self.docs[slot] = Some(doc);
-                    added += 1;
-                }
+        let mut added = 0;
+        let mut fragments = Vec::new();
+        let mut texts = Vec::new();
+        for row in rows {
+            anyhow::ensure!(!self.keys.contains_key(row.key), "duplicate document key");
+            let slot = self.free.pop().unwrap_or(self.docs.len());
+            if slot == self.docs.len() {
+                self.docs.push(None);
             }
+            self.keys.insert(row.key.to_owned(), slot);
+            texts.clear();
+            texts.push(row.title);
+            texts.extend(
+                row.body
+                    .split_inclusive(['.', '?', '!', ';', '\n'])
+                    .filter(|s| !s.trim().is_empty()),
+            );
 
-            // Rows arrive by word, then in insertion order, so each document's
-            // occurrences of a word are consecutive and in sentence order. A word
-            // whose rows arrive out of order is sorted first.
-            let mut stmt = db.prepare_cached(VOCABULARY)?;
-            let mut cursor = stmt.query([])?;
-            let mut word = String::new();
-            let mut rows = Vec::new();
-            let mut found = Vec::new();
-            let mut group = Vec::new();
-            while let Some(row) = cursor.next()? {
-                let term = row.get_ref(0)?.as_str()?;
-                let doc = row.get::<_, usize>(1)? - 1;
-                if term != word {
-                    self.post_rows(&word, &mut rows, &owners, &mut found, &mut group);
-                    word.clear();
-                    word.push_str(term);
+            let mut doc = Document {
+                key: row.key.to_owned(),
+                revision: revision(row.title, row.body),
+                stored: row.stored,
+                sentences: texts.len(),
+                words: 0.0,
+                grams: 0.0,
+                terms: Vec::new(),
+                fragments: Vec::new(),
+            };
+            visit_terms(&texts, |sentence, word| {
+                doc.words += 1.0;
+                if let Some(term) = self.terms.get_mut(word) {
+                    if term.record(slot, sentence) {
+                        let (key, _) = self.terms.get_key_value(word).expect("an indexed word");
+                        doc.terms.push(key.clone());
+                    }
+                } else {
+                    let key: Arc<str> = Arc::from(word);
+                    let mut term = Term::default();
+                    term.record(slot, sentence);
+                    self.terms.insert(key.clone(), term);
+                    doc.terms.push(key);
                 }
-                rows.push(doc);
-            }
-            self.post_rows(&word, &mut rows, &owners, &mut found, &mut group);
-            Ok(added)
-        })
-    }
+            })?;
 
-    /// [Self::post] for one word's tokenized rows, in row order.
-    fn post_rows(
-        &mut self,
-        word: &str,
-        rows: &mut Vec<usize>,
-        owners: &[(usize, usize)],
-        found: &mut Vec<(usize, usize)>,
-        group: &mut Vec<Occurrence>,
-    ) {
-        if !rows.windows(2).all(|pair| pair[0] <= pair[1]) {
-            rows.sort_unstable();
-        }
-        found.clear();
-        found.extend(rows.drain(..).map(|row| owners[row]));
-        self.post(word, found, group);
-    }
-
-    // Add one word's occurrences in new documents, as (slot, sentence).
-    fn post(&mut self, word: &str, found: &[(usize, usize)], group: &mut Vec<Occurrence>) {
-        if found.is_empty() {
-            return;
-        }
-        let key = match self.terms.get_key_value(word) {
-            Some((key, _)) => key.clone(),
-            None => Arc::from(word),
-        };
-        let term = self.terms.entry(key.clone()).or_default();
-        let mut i = 0;
-        while i < found.len() {
-            let slot = found[i].0;
-            let n = found[i..].iter().take_while(|p| p.0 == slot).count();
-            for &(_, sentence) in &found[i..i + n] {
-                match group.last_mut() {
-                    Some(p) if p.sentence == sentence => p.count += 1,
-                    _ => group.push(Occurrence {
-                        doc: slot,
-                        sentence,
-                        count: 1,
-                    }),
-                }
+            fragments.clear();
+            for text in &texts {
+                grams(text, |g| fragments.push(g));
             }
-            let at = term.occurrences.partition_point(|p| p.doc < slot);
-            term.occurrences.splice(at..at, group.drain(..));
-            term.frequency += 1;
-            let doc = self.docs[slot].as_mut().expect("a new document");
-            doc.words += n as f64;
-            doc.terms.push(key.clone());
-            i += n;
+            doc.grams = fragments.len() as f64;
+            fragments.sort_unstable();
+            let mut i = 0;
+            while i < fragments.len() {
+                let gram = fragments[i];
+                let count = fragments[i..].iter().take_while(|&&g| g == gram).count();
+                i += count;
+                let list = self.grams.entry(gram).or_default();
+                let at = if list.last().is_none_or(|p| p.doc < slot) {
+                    list.len()
+                } else {
+                    list.partition_point(|p| p.doc < slot)
+                };
+                list.insert(at, GramPosting { doc: slot, count });
+                doc.fragments.push(gram);
+            }
+            self.docs[slot] = Some(doc);
+            added += 1;
         }
+        Ok(added)
     }
 
     /// Recompute what depends on the whole corpus. Counts are whole numbers,
@@ -673,28 +816,17 @@ impl DocumentIndex {
             .filter(|key| !seen.contains(key))
             .map(str::to_owned)
             .collect();
-        let mut changes = DocumentChanges::default();
-        self.begin();
-        for key in gone {
-            changes.removed += usize::from(self.remove(&key));
-        }
-        let mut fresh = Vec::new();
-        for (key, title, body) in rows {
-            if self.holds(key, title, body) {
-                changes.kept += 1;
-            } else {
-                changes.removed += usize::from(self.remove(key));
-                fresh.push(NewDocument {
-                    key,
-                    title,
-                    body,
-                    stored: None,
-                });
-            }
-        }
-        changes.added = self.insert(fresh)?;
-        self.finish();
-        Ok(changes)
+        let fresh = rows
+            .into_iter()
+            .filter(|(key, title, body)| !self.holds(key, title, body))
+            .map(|(key, title, body)| NewDocument {
+                key,
+                title,
+                body,
+                stored: None,
+            })
+            .collect();
+        self.apply_changes(&gone, fresh)
     }
 
     /// Return at most k positive matches, with ties ordered by ascending key.

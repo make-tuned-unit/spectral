@@ -7,7 +7,7 @@ use super::{
 };
 use chrono::{DateTime, Utc};
 use spectral_cascade::RecognitionContext;
-use spectral_ingest::sqlite_store::encounter::{SequenceEvidence, UseAnchor};
+use spectral_ingest::sqlite_store::encounter::{PriorWindow, SequenceEvidence, UseAnchor};
 use spectral_recognition::{RecognitionResult, RecognitionScope, Verdict};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -56,7 +56,7 @@ struct Version {
     visibility: Visibility,
     enrolled: bool,
     hash: Option<String>,
-    observed: Option<DateTime<Utc>>,
+    window: Option<PriorWindow>,
 }
 
 type Versions = HashMap<Arc<str>, Version>;
@@ -92,13 +92,26 @@ impl View {
     }
 }
 
-// A prior is strictly older than the supplied clock. Membership is constant
-// on (last included observation, first excluded observation]. A single
-// bounded projection also keeps prepared feature postings warm on replay.
+// Membership is constant between consecutive opening or closing edges.
+// The same half-open interval works for forward reads and historical replay.
+type ClockRange = std::ops::Range<DateTime<Utc>>;
+
+fn full_range() -> ClockRange {
+    DateTime::<Utc>::MIN_UTC..DateTime::<Utc>::MAX_UTC
+}
+
+fn intersect(range: &mut ClockRange, window: Option<PriorWindow>) {
+    if let Some(window) = window {
+        range.start = range.start.max(window.start);
+        range.end = range.end.min(window.end);
+    } else {
+        range.end = range.start;
+    }
+}
+
 struct PriorView {
     visibility: Visibility,
-    after: Option<DateTime<Utc>>,
-    through: Option<DateTime<Utc>>,
+    clocks: ClockRange,
     view: View,
 }
 
@@ -126,7 +139,7 @@ pub(super) struct CachedScope {
     stamp: Stamp,
     versions: Arc<Versions>,
     views: HashMap<Visibility, View>,
-    latest: DateTime<Utc>,
+    common: ClockRange,
     prior: Option<PriorView>,
 }
 
@@ -139,7 +152,7 @@ impl CachedScope {
         writes: u64,
     ) -> Scope {
         let mut view = match context {
-            Some(ctx) if ctx.now <= self.latest => self.prior_view(visibility, ctx.now),
+            Some(ctx) if !self.common.contains(&ctx.now) => self.prior_view(visibility, ctx.now),
             _ => self
                 .views
                 .entry(visibility)
@@ -154,7 +167,7 @@ impl CachedScope {
                     if self.versions.get(id.as_str()).is_some_and(|row| {
                         !row.enrolled
                             && row.visibility.allows(visibility)
-                            && row.observed.is_some_and(|at| at < ctx.now)
+                            && row.window.is_some_and(|w| w.contains(ctx.now))
                     }) {
                         view.missing -= 1;
                     }
@@ -172,29 +185,29 @@ impl CachedScope {
 
     fn prior_view(&mut self, visibility: Visibility, now: DateTime<Utc>) -> View {
         if let Some(prior) = &self.prior {
-            if prior.visibility == visibility
-                && prior.after < Some(now)
-                && !prior.through.is_some_and(|t| now > t)
-            {
+            if prior.visibility == visibility && prior.clocks.contains(&now) {
                 return prior.view.clone();
             }
         }
-        let mut after = None;
-        let mut through: Option<DateTime<Utc>> = None;
+        let mut clocks = full_range();
         let view = View::select(&self.versions, visibility, |row| {
-            let Some(at) = row.observed else { return false };
-            if at < now {
-                after = after.max(Some(at));
-                true
-            } else {
-                through = Some(through.map_or(at, |end| end.min(at)));
+            let Some(window) = row.window else {
+                return false;
+            };
+            if now < window.start {
+                clocks.end = clocks.end.min(window.start);
                 false
+            } else if now >= window.end {
+                clocks.start = clocks.start.max(window.end);
+                false
+            } else {
+                intersect(&mut clocks, Some(window));
+                true
             }
         });
         self.prior = Some(PriorView {
             visibility,
-            after,
-            through,
+            clocks,
             view: view.clone(),
         });
         view
@@ -220,24 +233,22 @@ impl CachedScope {
         else {
             return Ok(None);
         };
-        let Some((visibility, observed)) = brain
+        let Some((visibility, window)) = brain
             .sqlite
-            .changed_observation(next.primary.0, id, hash)
+            .changed_prior_window(next.primary.0, id, hash)
             .map_err(schema)?
         else {
             return Ok(None);
         };
         self.prior = None;
-        // A stale upper bound can only force another projection.
-        self.latest = self
-            .latest
-            .max(observed.unwrap_or(DateTime::<Utc>::MAX_UTC));
+        // Keeping the old intersection can only force an extra projection.
+        intersect(&mut self.common, window);
         let id: Arc<str> = Arc::from(id);
         let old = Arc::make_mut(&mut self.versions).insert(
             Arc::clone(&id),
             Version {
                 visibility,
-                observed,
+                window,
                 hash: Some(hash.to_owned()),
                 enrolled: true,
             },
@@ -303,16 +314,15 @@ impl Brain {
             Some(cache) => cache,
             None => {
                 let versions = self.load_versions(engine)?;
-                let latest = versions
-                    .values()
-                    .map(|v| v.observed.unwrap_or(DateTime::<Utc>::MAX_UTC))
-                    .max()
-                    .unwrap_or(DateTime::<Utc>::MIN_UTC);
+                let mut common = full_range();
+                for row in versions.values() {
+                    intersect(&mut common, row.window);
+                }
                 CachedScope {
                     stamp,
                     versions: Arc::new(versions),
                     views: HashMap::new(),
-                    latest,
+                    common,
                     prior: None,
                 }
             }
@@ -371,12 +381,12 @@ impl Brain {
     fn load_versions(&self, engine: &Engine) -> Result<Versions, Error> {
         let mut versions = Versions::new();
         self.sqlite
-            .visit_observed_versions(|id, visibility, hash, observed| {
+            .visit_prior_windows(|id, visibility, hash, window| {
                 versions.insert(
                     Arc::from(id),
                     Version {
                         visibility,
-                        observed,
+                        window,
                         hash: hash.map(str::to_owned),
                         enrolled: false,
                     },
@@ -775,6 +785,23 @@ impl Brain {
             .map_err(schema)
     }
 
+    /// Both sets of independent reports used to prepare an observed turn.
+    pub fn situation_history(
+        &self,
+        observations: &[&str],
+        visibility: Visibility,
+        context: &RecognitionContext,
+    ) -> Result<spectral_ingest::sqlite_store::encounter::SituationHistory, Error> {
+        self.sqlite
+            .situation_history(
+                observations,
+                visibility,
+                context.now,
+                context.session_id.as_deref(),
+            )
+            .map_err(schema)
+    }
+
     /// Explicit feedback for the exact observed situation, outside the live session.
     pub fn situation_outcomes(
         &self,
@@ -789,6 +816,45 @@ impl Brain {
                 context.now,
                 context.session_id.as_deref(),
             )
+            .map_err(schema)
+    }
+
+    /// Explicit feedback for prior sessions matching the same normalized
+    /// structural template (e.g. differing only in row numbers, host indices,
+    /// timestamps or IDs). Kept separate from exact [Self::situation_outcomes].
+    pub fn situation_outcomes_by_template(
+        &self,
+        observations: &[&str],
+        visibility: Visibility,
+        context: &spectral_cascade::RecognitionContext,
+        exclude_exact: bool,
+    ) -> Result<Vec<spectral_ingest::sqlite_store::encounter::SituationOutcome>, Error> {
+        self.sqlite
+            .situation_outcomes_by_template(
+                observations,
+                visibility,
+                context.now,
+                context.session_id.as_deref(),
+                exclude_exact,
+            )
+            .map_err(schema)
+    }
+
+    /// Scoped, version-bound summary of committed outcomes in the durable turn
+    /// ledger for candidate memory keys at this clock, excluding the active
+    /// session. Read-only.
+    pub fn ledger_outcomes_for_keys(
+        &self,
+        keys: &[&str],
+        visibility: Visibility,
+        context: &spectral_cascade::RecognitionContext,
+    ) -> Result<
+        HashMap<String, spectral_ingest::sqlite_store::encounter::LedgerOutcomeSummary>,
+        Error,
+    > {
+        self.flush_turn_deliveries()?;
+        self.sqlite
+            .ledger_outcomes_for_keys(keys, visibility, context.now, context.session_id.as_deref())
             .map_err(schema)
     }
 
@@ -833,6 +899,20 @@ impl Brain {
     ) -> Result<spectral_ingest::document::ConversationIndex, Error> {
         self.sqlite
             .conversation_index(visibility, context.now, embedder)
+            .map_err(schema)
+    }
+
+    /// Snapshot visible messages with persistent per-memory vector caching in
+    /// `memory_vectors`, keyed by `(memory_id, model_id, content_hash)`.
+    pub fn conversation_index_cached(
+        &self,
+        visibility: Visibility,
+        context: &RecognitionContext,
+        model_id: &str,
+        embedder: std::sync::Arc<dyn spectral_ingest::document::Embedder>,
+    ) -> Result<spectral_ingest::document::ConversationIndex, Error> {
+        self.sqlite
+            .conversation_index_cached(visibility, context.now, model_id, embedder)
             .map_err(schema)
     }
 
@@ -883,6 +963,27 @@ impl Brain {
         max_messages: usize,
         max_bytes: usize,
     ) -> Result<spectral_ingest::sqlite_store::encounter::ConversationHits, Error> {
+        self.with_kept_index(visibility, context, cues, |index| {
+            self.conversation_hits(
+                Some(index),
+                query,
+                visibility,
+                context,
+                max_messages,
+                max_bytes,
+            )
+        })
+    }
+
+    /// The retained rows belong to an audience. Scoring settings belong to
+    /// a single request, including when switching between retrieval policies.
+    pub(super) fn with_kept_index<T>(
+        &self,
+        visibility: Visibility,
+        context: &RecognitionContext,
+        cues: ConversationCues,
+        search: impl FnOnce(&spectral_ingest::document::ConversationIndex) -> Result<T, Error>,
+    ) -> Result<T, Error> {
         // An index is out of the list while it changes, so the list is whole
         // even after a panic. After a failed refresh the next search starts
         // from a new index.
@@ -900,14 +1001,9 @@ impl Brain {
         };
         index.set_speaker_cue(cues.speaker);
         index.set_date_cue(cues.dates);
-        let found = self.conversation_hits(
-            Some(&index),
-            query,
-            visibility,
-            context,
-            max_messages,
-            max_bytes,
-        );
+        index.set_event_date_cue(cues.event_dates);
+        index.set_isolate_notes(cues.isolate_notes);
+        let found = search(&index);
         kept.push(index);
         found
     }
@@ -954,6 +1050,27 @@ impl Brain {
         self.sqlite.unlink_situation(observations).map_err(schema)
     }
 
+    /// Remove template-matched situation links across all scopes and sessions.
+    pub fn unlink_situation_template(&self, observations: &[&str]) -> Result<usize, Error> {
+        self.ensure_writable("unlink_situation_template")?;
+        self.flush_turn_deliveries()?;
+        self.sqlite
+            .unlink_situation_template(observations)
+            .map_err(schema)
+    }
+
+    /// Snapshot the visible, current records outside this session for
+    /// read-only review. No receipt is created and no score is updated.
+    pub fn review_snapshot(
+        &self,
+        visibility: Visibility,
+        context: &RecognitionContext,
+    ) -> Result<Vec<spectral_core::review::ReviewRecord>, Error> {
+        self.sqlite
+            .review_snapshot(visibility, context.now, context.session_id.as_deref())
+            .map_err(schema)
+    }
+
     /// Compare outcomes across recurring visible episodes at this clock.
     pub fn episode_index(
         &self,
@@ -962,6 +1079,65 @@ impl Brain {
     ) -> Result<spectral_ingest::sqlite_store::encounter::EpisodeIndex, Error> {
         self.sqlite
             .episode_index(visibility, context.now, context.session_id.as_deref())
+            .map_err(schema)
+    }
+
+    /// Compare historical actions taken in similar observed circumstances.
+    /// Both wing names are explicit. Unrelated or ambiguous episodes are omitted.
+    pub fn workflow_index(
+        &self,
+        visibility: Visibility,
+        context: &spectral_cascade::RecognitionContext,
+        observation_wing: &str,
+        action_wing: &str,
+    ) -> Result<spectral_ingest::sqlite_store::encounter::WorkflowIndex, Error> {
+        self.sqlite
+            .workflow_index(
+                visibility,
+                context.now,
+                context.session_id.as_deref(),
+                observation_wing,
+                action_wing,
+            )
+            .map_err(schema)
+    }
+
+    /// Build a workflow snapshot with an explicit action comparison rule.
+    pub fn workflow_index_with(
+        &self,
+        visibility: Visibility,
+        context: &spectral_cascade::RecognitionContext,
+        observation_wing: &str,
+        action_wing: &str,
+        config: spectral_ingest::sqlite_store::encounter::WorkflowConfig,
+    ) -> Result<spectral_ingest::sqlite_store::encounter::WorkflowIndex, Error> {
+        self.sqlite
+            .workflow_index_with(
+                visibility,
+                context.now,
+                context.session_id.as_deref(),
+                observation_wing,
+                action_wing,
+                config,
+            )
+            .map_err(schema)
+    }
+
+    /// Guard inspect-only workflow evidence with the same owner, clearance,
+    /// session and historical view as the delivery.
+    pub fn verify_workflow(
+        &self,
+        evidence: &spectral_ingest::sqlite_store::encounter::WorkflowEvidence,
+        visibility: Visibility,
+        context: &spectral_cascade::RecognitionContext,
+    ) -> Result<(), Error> {
+        self.sqlite
+            .verify_workflow(
+                evidence,
+                visibility,
+                context.now,
+                context.session_id.as_deref(),
+            )
             .map_err(schema)
     }
 
@@ -974,6 +1150,18 @@ impl Brain {
     ) -> Result<spectral_ingest::sqlite_store::encounter::EpisodeIndex, Error> {
         self.sqlite
             .episodes_for_cue(visibility, context.now, context.session_id.as_deref(), cue)
+            .map_err(schema)
+    }
+
+    /// Restricted snapshot for both exact and structural matches of this cue.
+    pub fn episodes_for_pattern(
+        &self,
+        visibility: Visibility,
+        context: &spectral_cascade::RecognitionContext,
+        cue: &str,
+    ) -> Result<spectral_ingest::sqlite_store::encounter::EpisodeIndex, Error> {
+        self.sqlite
+            .episodes_for_pattern(visibility, context.now, context.session_id.as_deref(), cue)
             .map_err(schema)
     }
 
@@ -1102,8 +1290,12 @@ mod situation_validation_tests {
 pub struct ConversationCues {
     /// Who said each message.
     pub speaker: bool,
-    /// A day or month the question names.
+    /// A day or month the question names (matched against observation time).
     pub dates: bool,
+    /// Mentioned or relative event dates inside message text.
+    pub event_dates: bool,
+    /// Prevent unlabeled note episodes from sharing neighbor or episode scores.
+    pub isolate_notes: bool,
 }
 
 #[cfg(test)]
@@ -1139,6 +1331,7 @@ mod kept_conversation_tests {
         let cues = ConversationCues {
             speaker: true,
             dates: false,
+            ..Default::default()
         };
         let search = |minute| {
             brain.kept_conversation_hits("ferry", Visibility::Public, &at(minute), cues, 40, 6_000)

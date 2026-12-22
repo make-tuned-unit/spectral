@@ -7,7 +7,7 @@
 use crate::RecognitionConfig;
 use sha2::{Digest, Sha256};
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 
 /// A salient feature of a stimulus.
 #[derive(Debug, Clone, PartialEq)]
@@ -126,41 +126,201 @@ fn stem(mut s: &str) -> Cow<'_, str> {
     Cow::Borrowed(s)
 }
 
-// Determine stopword status before stemming. The gram channel includes
-// those tokens, whereas content-only callers can skip stemming them.
-fn visit_tokens(content: &str, include_stops: bool, mut visit: impl FnMut(&str, bool, bool)) {
+/// Characters belonging to unspaced CJK/Kana scripts (Han ideographs,
+/// Hiragana, Katakana, prolonged sound mark, CJK extensions). Space-separated
+/// scripts — including Latin, Cyrillic, Arabic, Korean and Thai — return
+/// `false`, leaving their fingerprints bit-identical to earlier builds.
+pub(crate) fn is_unspaced_cjk(c: char) -> bool {
+    matches!(
+        c as u32,
+        0x3005
+            | 0x3040..=0x309F
+            | 0x30A0..=0x30FF
+            | 0x31F0..=0x31FF
+            | 0x3400..=0x4DBF
+            | 0x4E00..=0x9FFF
+            | 0xF900..=0xFAFF
+            | 0xFF65..=0xFF9F
+            | 0x20000..=0x2FA1F
+    )
+}
+
+/// Split a raw token that contains unspaced CJK/Kana characters into alternating
+/// non-CJK subtokens (`is_cjk = false`) and overlapping 2-character CJK bigrams
+/// (`is_cjk = true`, or a 1-character token for an isolated CJK character).
+pub(crate) fn split_cjk_runs(token: &str, mut on_piece: impl FnMut(&str, bool)) {
+    let mut run_start = 0usize;
+    let mut in_cjk: Option<bool> = None;
+    let mut flush = |start: usize, end: usize, cjk: bool| {
+        let slice = &token[start..end];
+        if slice.is_empty() {
+            return;
+        }
+        if !cjk {
+            let trimmed = slice.trim_matches(['.', '-', '_']);
+            if !trimmed.is_empty() {
+                on_piece(trimmed, false);
+            }
+            return;
+        }
+        let mut iter = slice.char_indices();
+        let Some((mut prev_idx, _)) = iter.next() else {
+            return;
+        };
+        let mut emitted = false;
+        for (curr_idx, curr_ch) in iter {
+            let end_idx = curr_idx + curr_ch.len_utf8();
+            on_piece(&slice[prev_idx..end_idx], true);
+            prev_idx = curr_idx;
+            emitted = true;
+        }
+        if !emitted {
+            on_piece(slice, true);
+        }
+    };
+
+    for (idx, ch) in token.char_indices() {
+        let cjk = is_unspaced_cjk(ch);
+        match in_cjk {
+            None => {
+                run_start = idx;
+                in_cjk = Some(cjk);
+            }
+            Some(prev) if prev != cjk => {
+                flush(run_start, idx, prev);
+                run_start = idx;
+                in_cjk = Some(cjk);
+            }
+            Some(_) => {}
+        }
+    }
+    if let Some(prev) = in_cjk {
+        flush(run_start, token.len(), prev);
+    }
+}
+
+fn emit_spaced_token(token: &str, include_stops: bool, visit: &mut impl FnMut(&str, bool, bool)) {
+    if is_anchor(token) {
+        visit(token, true, false);
+        return;
+    }
+    // For ASCII non-anchors only the initial can be uppercase. Keep
+    // Unicode's full string-level lowercasing (including final sigma).
+    let lower;
+    let folded = if token.is_ascii() && !token.as_bytes()[0].is_ascii_uppercase() {
+        token
+    } else {
+        lower = token.to_lowercase();
+        &lower
+    };
+    let stop = is_stopword(folded);
+    if include_stops || !stop {
+        let key = stem(folded);
+        if !key.is_empty() {
+            visit(&key, false, stop);
+        }
+    }
+}
+
+// A single boundary policy for fingerprints and shingle containment.
+// Neither channel is allowed to substitute its normalization for the other's.
+pub(crate) fn visit_raw(content: &str, mut visit: impl FnMut(&str, bool)) {
     for raw in content.split(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '-' | '.'))) {
         let token = raw.trim_matches(['.', '-', '_']);
         if token.is_empty() {
             continue;
         }
-        if is_anchor(token) {
-            visit(token, true, false);
-            continue;
-        }
-        // For ASCII non-anchors only the initial can be uppercase. Keep
-        // Unicode's full string-level lowercasing (including final sigma).
-        let lower;
-        let folded = if token.is_ascii() && !token.as_bytes()[0].is_ascii_uppercase() {
-            token
+        if !token.is_ascii() && token.chars().any(is_unspaced_cjk) {
+            split_cjk_runs(token, &mut visit);
         } else {
-            lower = token.to_lowercase();
-            &lower
-        };
-        let stop = is_stopword(folded);
-        if include_stops || !stop {
-            let key = stem(folded);
-            if !key.is_empty() {
-                visit(&key, false, stop);
-            }
+            visit(token, false);
         }
     }
 }
 
-fn tokenize(content: &str) -> Vec<(String, bool, bool)> {
-    let mut tokens = Vec::new();
-    visit_tokens(content, true, |key, anchor, stop| {
-        tokens.push((key.to_owned(), anchor, stop));
+fn normalized(
+    token: &str,
+    cjk: bool,
+    include_stops: bool,
+    visit: &mut impl FnMut(&str, bool, bool),
+) {
+    if cjk {
+        visit(token, false, false);
+    } else {
+        emit_spaced_token(token, include_stops, visit);
+    }
+}
+
+// Test for stopwords before stemming. Only the gram channel retains them.
+fn visit_tokens(content: &str, include_stops: bool, mut visit: impl FnMut(&str, bool, bool)) {
+    visit_raw(content, |word, cjk| {
+        normalized(word, cjk, include_stops, &mut visit)
+    });
+}
+
+/// Joining once with spaces lets every overlapping run borrow its exact
+/// bytes. Offsets are recorded after normalization, including case folds
+/// which change the UTF-8 length.
+#[derive(Default)]
+pub(crate) struct TokenBuffer {
+    text: String,
+    starts: Vec<usize>,
+}
+
+impl TokenBuffer {
+    pub(crate) fn len(&self) -> usize {
+        self.starts.len()
+    }
+
+    fn push(&mut self, word: &str) {
+        if !self.starts.is_empty() {
+            self.text.push(' ');
+        }
+        self.starts.push(self.text.len());
+        self.text.push_str(word);
+    }
+
+    pub(crate) fn push_lower(&mut self, word: &str, cjk: bool) {
+        if cjk {
+            self.push(word);
+        } else if word.is_ascii() {
+            self.push(word);
+            let start = self.text.len() - word.len();
+            self.text[start..].make_ascii_lowercase();
+        } else {
+            self.push(&word.to_lowercase());
+        }
+    }
+
+    fn run(&self, i: usize, width: usize) -> &str {
+        let end = self
+            .starts
+            .get(i + width)
+            .map_or(self.text.len(), |next| next - 1);
+        &self.text[self.starts[i]..end]
+    }
+
+    pub(crate) fn runs(&self, width: usize) -> impl ExactSizeIterator<Item = &str> {
+        (0..self.starts.len().saturating_sub(width - 1)).map(move |i| self.run(i, width))
+    }
+}
+
+#[derive(Default)]
+struct Tokens {
+    words: TokenBuffer,
+    flags: Vec<(bool, bool)>,
+}
+
+fn tokenize(content: &str, mut raw: Option<&mut TokenBuffer>) -> Tokens {
+    let mut tokens = Tokens::default();
+    visit_raw(content, |word, cjk| {
+        if let Some(buffer) = &mut raw {
+            buffer.push_lower(word, cjk);
+        }
+        normalized(word, cjk, true, &mut |key, anchor, stop| {
+            tokens.words.push(key);
+            tokens.flags.push((anchor, stop));
+        });
     });
     tokens
 }
@@ -196,8 +356,12 @@ pub fn for_each_content_key(content: &str, mut visit: impl FnMut(&str)) {
     visit_tokens(content, false, |key, _, _| visit(key));
 }
 
-fn hash64(input: &str) -> u64 {
-    let digest = Sha256::digest(input.as_bytes());
+fn hash64(parts: &[&str]) -> u64 {
+    let mut state = Sha256::new();
+    for part in parts {
+        state.update(part.as_bytes());
+    }
+    let digest = state.finalize();
     u64::from_be_bytes(digest[..8].try_into().expect("8 bytes"))
 }
 
@@ -288,54 +452,60 @@ pub fn extract_landmarks_with(
     config: &RecognitionConfig,
     idf: Option<&dyn TermIdf>,
 ) -> Vec<Landmark> {
-    landmarks_from_tokens(&tokenize(content), config, idf)
+    landmarks_from_tokens(&tokenize(content, None), config, idf)
 }
 
 fn landmarks_from_tokens(
-    tokens: &[(String, bool, bool)],
+    tokens: &Tokens,
     config: &RecognitionConfig,
     idf: Option<&dyn TermIdf>,
 ) -> Vec<Landmark> {
+    if config.max_peaks == 0 {
+        return Vec::new();
+    }
     let mut seen = std::collections::HashSet::new();
     let mut ranked = Vec::new();
-    for (pos, (key, anchor, stop)) in tokens.iter().enumerate() {
-        if !anchor && (*stop || key.len() < 3) {
+    for (pos, (&(anchor, stop), key)) in tokens.flags.iter().zip(tokens.words.runs(1)).enumerate() {
+        if !anchor && (stop || key.len() < 3) {
             continue;
         }
-        // First occurrence only — repeated tokens add no pairing value.
-        if !seen.insert(key.as_str()) {
-            continue;
+        if seen.insert(key) {
+            ranked.push((pos, anchor, key));
         }
-        ranked.push(Landmark {
-            key: key.clone(),
-            position: pos,
-            anchor: *anchor,
+    }
+    // Evaluate a caller's IDF at most once per unique eligible word.
+    // Unknown words take the highest rarity, then fall back to length.
+    // Original position makes the ranking total even across identical keys.
+    if ranked.len() > config.max_peaks {
+        let rarity = idf.map(|src| {
+            let mut values = vec![0.0; tokens.flags.len()];
+            for &(pos, _, key) in &ranked {
+                values[pos] = src.idf(key).unwrap_or(f64::MAX).min(f64::MAX);
+            }
+            values
         });
+        ranked.select_nth_unstable_by(config.max_peaks, |a, b| {
+            b.1.cmp(&a.1)
+                .then_with(|| match &rarity {
+                    Some(v) => v[b.0]
+                        .partial_cmp(&v[a.0])
+                        .unwrap_or(std::cmp::Ordering::Equal),
+                    None => std::cmp::Ordering::Equal,
+                })
+                .then_with(|| b.2.len().cmp(&a.2.len()))
+                .then_with(|| a.0.cmp(&b.0))
+        });
+        ranked.truncate(config.max_peaks);
+        ranked.sort_unstable_by_key(|p| p.0);
     }
-    // Rank: anchors first, then rarity, then earlier position.
-    match idf {
-        // True corpus rarity. Unknown terms fall back to the length proxy so a
-        // term the corpus has not seen is not silently treated as common.
-        Some(src) => ranked.sort_by(|a, b| {
-            let key = |l: &Landmark| src.idf(&l.key).unwrap_or(f64::INFINITY).min(f64::MAX);
-            let (ka, kb) = (key(a), key(b));
-            b.anchor
-                .cmp(&a.anchor)
-                .then(kb.partial_cmp(&ka).unwrap_or(std::cmp::Ordering::Equal))
-                .then(b.key.len().cmp(&a.key.len()))
-                .then(a.position.cmp(&b.position))
-        }),
-        None => ranked.sort_by(|a, b| {
-            b.anchor
-                .cmp(&a.anchor)
-                .then(b.key.len().cmp(&a.key.len()))
-                .then(a.position.cmp(&b.position))
-        }),
-    }
-    ranked.truncate(config.max_peaks);
-    // Restore document order for pairing (gap buckets need positions).
-    ranked.sort_by_key(|l| l.position);
     ranked
+        .into_iter()
+        .map(|(position, anchor, key)| Landmark {
+            key: key.to_owned(),
+            position,
+            anchor,
+        })
+        .collect()
 }
 
 /// Generate all fingerprints for a stimulus: landmark pair hashes and
@@ -351,8 +521,28 @@ pub fn fingerprint_stimulus_with(
     config: &RecognitionConfig,
     idf: Option<&dyn TermIdf>,
 ) -> StimulusPrints {
-    let tokens = tokenize(content);
-    let peaks = landmarks_from_tokens(&tokens, config, idf);
+    fingerprint(&tokenize(content, None), config, idf)
+}
+
+/// Extract both recognition channels in one raw text pass. Public
+/// fingerprint-only callers never pay for the optional lowercase stream.
+pub(crate) fn channels(
+    content: &str,
+    config: &RecognitionConfig,
+    idf: Option<&dyn TermIdf>,
+) -> (StimulusPrints, Option<Vec<u64>>) {
+    let mut raw = (config.minhash.weight > 0.0).then(TokenBuffer::default);
+    let tokens = tokenize(content, raw.as_mut());
+    let set = raw.map(|words| crate::minhash::from_tokens(&words, config.minhash.shingle));
+    (fingerprint(&tokens, config, idf), set)
+}
+
+fn fingerprint(
+    tokens: &Tokens,
+    config: &RecognitionConfig,
+    idf: Option<&dyn TermIdf>,
+) -> StimulusPrints {
+    let peaks = landmarks_from_tokens(tokens, config, idf);
 
     // Pair fingerprints: each peak pairs with subsequent peaks inside a
     // one-sided token window (the Shazam "target zone"). Robustness by
@@ -377,7 +567,7 @@ pub fn fingerprint_stimulus_with(
                 (b.key.as_str(), a.key.as_str())
             };
             let label = format!("pair: {lo}~{hi}");
-            let h = hash64(&format!("rp1|{lo}|{hi}"));
+            let h = hash64(&["rp1|", lo, "|", hi]);
             pair_hashes.push((h, label));
         }
     }
@@ -385,38 +575,41 @@ pub fn fingerprint_stimulus_with(
     // Winnowing channel over the full token stream (stopwords included —
     // verbatim runs are verbatim). Schleimer guarantee: any shared run of
     // >= window + kgram - 1 tokens produces at least one selected hash.
-    let keys: Vec<&str> = tokens.iter().map(|(k, _, _)| k.as_str()).collect();
-    let mut gram_hashes: Vec<(u64, String)> = Vec::new();
-    if keys.len() >= config.kgram {
-        let grams: Vec<(u64, String)> = keys
-            .windows(config.kgram)
-            .map(|w| {
-                let text = w.join(" ");
-                (hash64(&format!("rg1|{text}")), format!("run: '{text}'"))
-            })
-            .collect();
-        if grams.len() <= config.window {
-            if let Some(min) = grams.iter().min_by_key(|(h, _)| *h) {
-                gram_hashes.push(min.clone());
-            }
-        } else {
-            let mut last_pushed: Option<u64> = None;
-            for w in grams.windows(config.window) {
-                let min = w.iter().min_by_key(|(h, _)| *h).expect("nonempty");
-                if last_pushed != Some(min.0) {
-                    gram_hashes.push(min.clone());
-                    last_pushed = Some(min.0);
-                }
+    StimulusPrints {
+        gram_hashes: winnow(&tokens.words, config.kgram, config.window),
+        token_count: tokens.words.len(),
+        peaks,
+        pair_hashes,
+    }
+}
+
+fn winnow(words: &TokenBuffer, k: usize, window: usize) -> Vec<(u64, String)> {
+    if k == 0 || window == 0 || words.len() < k {
+        return Vec::new();
+    }
+    let grams = words.runs(k);
+    let width = window.min(grams.len());
+    // Keep earlier equal minima, just as min_by_key does. A repeated
+    // winner contributes again only after a different hash has won.
+    let mut pending = VecDeque::new();
+    let mut result = Vec::new();
+    for (i, text) in grams.enumerate() {
+        let hash = hash64(&["rg1|", text]);
+        if i >= width && pending.front().is_some_and(|&(p, _, _)| p <= i - width) {
+            pending.pop_front();
+        }
+        while pending.back().is_some_and(|&(_, h, _)| h > hash) {
+            pending.pop_back();
+        }
+        pending.push_back((i, hash, text));
+        if i + 1 >= width {
+            let &(_, h, run) = pending.front().expect("nonempty window");
+            if result.last().map(|&(prev, _)| prev) != Some(h) {
+                result.push((h, format!("run: '{run}'")));
             }
         }
     }
-
-    StimulusPrints {
-        peaks,
-        pair_hashes,
-        gram_hashes,
-        token_count: tokens.len(),
-    }
+    result
 }
 
 #[cfg(test)]
@@ -599,5 +792,68 @@ mod tests {
             b.gram_hashes.iter().any(|(h, _)| set_a.contains(h)),
             "shared verbatim run must produce a shared winnowed hash"
         );
+    }
+}
+
+#[cfg(test)]
+mod window_tests {
+    use super::*;
+
+    #[test]
+    fn streaming_minima_keep_leftmost_ties_and_nonconsecutive_winners() {
+        for text in [
+            "wave tide wind wave tide wind tide wave wind tide tide tide wave",
+            "東京湾 X_17 mixedCase_2 Àros écho. ΕΛΛΗΝΙΚΟΣ İSTANBUL",
+            "x y x y y z z z x y x y z x y",
+            "one",
+            "",
+        ] {
+            let tokens = normalized_tokens(text);
+            let encoded = tokenize(text, None);
+            for k in 1..=tokens.len() + 1 {
+                let all: Vec<_> = tokens
+                    .windows(k)
+                    .map(|run| {
+                        let phrase = run.join(" ");
+                        let full = format!("rg1|{phrase}");
+                        (hash64(&[&full]), format!("run: '{phrase}'"))
+                    })
+                    .collect();
+                for width in 1..=tokens.len() + 2 {
+                    let mut expected = Vec::new();
+                    for w in all.windows(width.min(all.len()).max(1)) {
+                        let winner = w.iter().min_by_key(|row| row.0).unwrap();
+                        if expected.last() != Some(winner) {
+                            expected.push(winner.clone());
+                        }
+                    }
+                    assert_eq!(
+                        winnow(&encoded.words, k, width),
+                        expected,
+                        "{text} {k} {width}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_combined_pass_preserves_each_channel_including_case_folds() {
+        let text = "User: Goose geese, iPhone17 APP-X 管理ABC東京 İSTANBUL ΗΛΙΟΣ.";
+        for shingle in [0, 1, 2, 6, usize::MAX] {
+            let mut cfg = RecognitionConfig::default();
+            cfg.minhash.shingle = shingle;
+            let (joined, set) = channels(text, &cfg, None);
+            let prints = fingerprint_stimulus(text, &cfg);
+            assert_eq!(joined.peaks, prints.peaks);
+            assert_eq!(joined.gram_hashes, prints.gram_hashes);
+            assert_eq!(joined.pair_hashes, prints.pair_hashes);
+            assert_eq!(set, Some(crate::minhash::shingle_set(text, shingle)));
+            cfg.minhash.weight = 0.0;
+            let (without, disabled) = channels(text, &cfg, None);
+            assert!(disabled.is_none());
+            assert_eq!(without.gram_hashes, prints.gram_hashes);
+            assert_eq!(without.pair_hashes, prints.pair_hashes);
+        }
     }
 }

@@ -1,0 +1,77 @@
+{
+  "actor": "claude-sonnet-4-6",
+  "answerable_evidence": {
+    "all": 83,
+    "errors_all": 15,
+    "errors_none": 6,
+    "errors_partial": 3,
+    "none": 6,
+    "partial": 5,
+    "retrieved": 158,
+    "turns": 172,
+    "verbatim": 158
+  },
+  "hypotheses_sha256": "cd7fe4683b7fae0c5501c91fcf0a146088ee482ffcf473bf3bda893f44b21a47",
+  "judge": "claude-sonnet-4-6",
+  "judge_rubric_fingerprint": "f6f2b0a6dcc2c19619a3e93edcd7e9f5ebf35118abf1991ae76693029450b4b6",
+  "scores": {
+    "abstention": {
+      "correct": 6,
+      "questions": 6
+    },
+    "answerable": {
+      "correct": 70,
+      "questions": 94
+    },
+    "knowledge-update": {
+      "correct": 13,
+      "questions": 15
+    },
+    "multi-session": {
+      "correct": 17,
+      "questions": 26
+    },
+    "overall": {
+      "correct": 76,
+      "questions": 100
+    },
+    "single-session-assistant": {
+      "correct": 12,
+      "questions": 12
+    },
+    "single-session-preference": {
+      "correct": 3,
+      "questions": 6
+    },
+    "single-session-user": {
+      "correct": 12,
+      "questions": 14
+    },
+    "temporal-reasoning": {
+      "correct": 19,
+      "questions": 27
+    }
+  },
+  "shard_fingerprints": [
+    "23348532a97d5ec61266c1e532267576ead31cbf8dd5ec34d9fbad3881e6c318",
+    "6bb4412aff548f66ec335c28e8b473db64806ef103f2acd0d23b47fb804c2b02",
+    "7ee1baead5fccc1908e2834e7d255fbc22b1075571c4ac7ef80c98dec434de32",
+    "8b14e67a581d918d5389ac6a4b85ed7052b5e4296e6c7efd2cfd779ecd3a5fb3",
+    "931b77efea1b490c0a331e86de06f07933977a5e788e91c9ec99e2dcf0880ca3",
+    "944efe7a4992243b83a6ebe4cb423111131376028c64f637d4fc1f4d73ddc0fe",
+    "946ca9ac81dd441fe090027c35197aec26467e509cbe3aca75079d3ae6b14fa9",
+    "9511b8bed1aabf05901ef7f46f0cb371bf8b84d463eea400074dc26e83451328",
+    "cc799fb26c372891ece7cc35198108b4fbdb9792febc65b153ad0601ed108fba",
+    "cd180bd0c371bedf1e4aedb56ce287730dd9887ced7a8400b99e16ade17435cd"
+  ],
+  "stride": 5,
+  "usage": {
+    "actor_input_tokens": 580068,
+    "actor_output_tokens": 24432,
+    "estimated_cost_usd": 2.106684,
+    "judge_cost_usd": 0.328878,
+    "judge_input_tokens": 65871,
+    "judge_output_tokens": 8751,
+    "retries": 0
+  }
+}

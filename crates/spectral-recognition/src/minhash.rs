@@ -50,33 +50,20 @@ impl Default for MinHashConfig {
     }
 }
 
-/// Tokenize consistently with the extractor: split on non-word chars,
-/// lowercase, drop empties. Kept deliberately simple — MinHash wants raw token
-/// overlap, not the stemmed/anchored landmark view.
-fn tokens(content: &str) -> Vec<String> {
-    content
-        .split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '-' || c == '.'))
-        .map(|t| t.trim_matches(|c: char| c == '.' || c == '-' || c == '_'))
-        .filter(|t| !t.is_empty())
-        .map(|t| t.to_lowercase())
-        .collect()
-}
-
 /// The k-shingle set of a document, as sorted, deduped 64-bit shingle hashes.
 pub fn shingle_set(content: &str, shingle: usize) -> Vec<u64> {
-    let toks = tokens(content);
-    if toks.is_empty() {
+    let mut words = crate::extract::TokenBuffer::default();
+    crate::extract::visit_raw(content, |word, cjk| words.push_lower(word, cjk));
+    from_tokens(&words, shingle)
+}
+
+pub(crate) fn from_tokens(words: &crate::extract::TokenBuffer, shingle: usize) -> Vec<u64> {
+    if words.len() == 0 {
         return Vec::new();
     }
-    let k = shingle.max(1);
-    if toks.len() < k {
-        // Short doc: the whole token sequence is one shingle.
-        return vec![hash_seeded(&toks.join(" "), 0)];
-    }
-    let mut out = Vec::with_capacity(toks.len() - k + 1);
-    for w in toks.windows(k) {
-        out.push(hash_seeded(&w.join(" "), 0));
-    }
+    // For a short document, use the whole sequence as one shingle.
+    let k = shingle.clamp(1, words.len());
+    let mut out: Vec<_> = words.runs(k).map(|s| hash_seeded(s, 0)).collect();
     out.sort_unstable();
     out.dedup();
     out

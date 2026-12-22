@@ -2,13 +2,146 @@
 //! conversation. The rule has no model, training data or settings for a
 //! particular corpus. A caller who runs a local model can add its vectors.
 use super::{
-    bm25, grams, idf, is_function_word, query_terms, with_tokenizer, GramMap, BM25_LIMIT,
-    VOCABULARY,
+    bm25, grams, idf, is_function_word, ordered_doc_terms, query_terms, stem_batch, GramMap,
+    BM25_LIMIT,
 };
 use chrono::{DateTime, Datelike, NaiveDate, Utc};
+use spectral_core::cognitive::CognitiveProfile;
+use spectral_core::lexicon::{
+    all_target_terms, expand_query_terms, morphology_variants, ExpansionKind,
+};
 use spectral_core::visibility::Visibility;
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::sync::{Arc, OnceLock};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::sync::{Arc, Mutex, OnceLock};
+
+mod vectors;
+use vectors::{DebiasBasis, VectorTiles, MAX_DEBIAS_COMPONENTS};
+
+mod exchange;
+pub use exchange::{
+    ClarificationWitness, ExchangeBm25, ExchangeBm25Cue, ExchangeCue, ExchangeDetail, ExchangeHit,
+    ExchangeSimilarity, FollowUpWitness, OperationCue,
+};
+
+/// Query-local tokenization shared by Harmony's independent probes. It never
+/// holds corpus data, results, or visibility decisions. Build one per request.
+pub struct ConversationQuery<'a> {
+    text: &'a str,
+    tokens: std::cell::OnceCell<QueryTokens>,
+    periods: std::cell::OnceCell<Vec<NamedPeriod>>,
+    direct_only: bool,
+    operation: Option<&'a OperationCue>,
+    prefer_details: bool,
+    prefer_clarifications: bool,
+    prefer_tool_followups: bool,
+    prefer_exchange_bm25: bool,
+    vector_debias_components: usize,
+}
+
+type NamedPeriod = (u32, Option<u32>, Option<i32>);
+
+struct QueryTokens {
+    content: String,
+    terms: Vec<(String, usize)>,
+}
+
+impl QueryTokens {
+    fn contains(&self, stem: &str) -> bool {
+        // query_terms groups by term in SQLite BINARY order.
+        self.terms
+            .binary_search_by(|(t, _)| t.as_str().cmp(stem))
+            .is_ok()
+    }
+}
+
+impl<'a> ConversationQuery<'a> {
+    pub fn new(text: &'a str) -> Self {
+        Self {
+            text,
+            tokens: std::cell::OnceCell::new(),
+            periods: std::cell::OnceCell::new(),
+            direct_only: false,
+            operation: None,
+            prefer_details: false,
+            prefer_clarifications: false,
+            prefer_tool_followups: false,
+            prefer_exchange_bm25: false,
+            vector_debias_components: 0,
+        }
+    }
+
+    /// Prefer an already matching exchange if a reply repeats words
+    /// first introduced in its prompt. This bounded adjustment applies
+    /// only to exchange search and never generates a candidate.
+    pub fn with_echoed_details(mut self) -> Self {
+        self.prefer_details = true;
+        self
+    }
+
+    /// Follow a single ordered `user -> assistant -> user` clarification
+    /// inside one visible uninterrupted episode when the assistant asks for
+    /// a matching field cue and the answering user turn provides independent
+    /// evidence. Opt-in; off by default.
+    pub fn with_clarifications(mut self) -> Self {
+        self.prefer_clarifications = true;
+        self
+    }
+
+    /// Follow a single backward post-tool follow-up link
+    /// (`u_prev -> [replies ending in Tool] -> u_follow`) inside one visible
+    /// uninterrupted episode when `u_follow` explicitly acknowledges the prior
+    /// tool output and asks for a summary or continuation. Opt-in; off by default.
+    pub fn with_tool_followups(mut self) -> Self {
+        self.prefer_tool_followups = true;
+        self
+    }
+
+    /// Blend a complementary fielded exchange BM25F channel (prompt + length-
+    /// normalized sum of visible replies) with the recurrence channel when
+    /// scoring exchanges. Recovers rare reply-only and tool-only terms with
+    /// complete per-reply provenance. Opt-in; off by default.
+    pub fn with_exchange_bm25(mut self) -> Self {
+        self.prefer_exchange_bm25 = true;
+        self
+    }
+
+    /// Project out the top `components` (`0..=3`) corpus-anisotropy directions
+    /// (All-but-the-Top) strictly over visible, non-rejected exchange vectors
+    /// in this snapshot before computing exchange vector similarity. Uses the
+    /// same single query embedding pass; zero effect when `0` (the default).
+    pub fn with_vector_debias(mut self, components: usize) -> Self {
+        self.vector_debias_components = components.min(MAX_DEBIAS_COMPONENTS);
+        self
+    }
+
+    /// Add lexical hints to the exchange reader only. The query text,
+    /// its vector and the direct and neighboring probes stay unchanged.
+    pub fn with_operation(mut self, cue: &'a OperationCue) -> Self {
+        self.operation = Some(cue);
+        self
+    }
+
+    /// Keep conversation-wide and neighbor evidence out of the lexical
+    /// pool when another probe must account for each contributing reply.
+    pub fn direct_only(mut self) -> Self {
+        self.direct_only = true;
+        self
+    }
+
+    fn named(&self) -> &[NamedPeriod] {
+        self.periods.get_or_init(|| named_periods(self.text))
+    }
+
+    fn tokens(&self) -> anyhow::Result<&QueryTokens> {
+        if let Some(tokens) = self.tokens.get() {
+            return Ok(tokens);
+        }
+        // Keep empty-index, zero-budget and inactive probes free of FTS work.
+        let content = content_words(self.text);
+        let terms = query_terms(&content)?;
+        Ok(self.tokens.get_or_init(|| QueryTokens { content, terms }))
+    }
+}
 
 /// Evidence from the messages one and two places away.
 const NEARBY: [f64; 2] = [0.5, 0.25];
@@ -60,6 +193,44 @@ impl<F: Fn(&[&str]) -> anyhow::Result<Vec<Vec<f32>>> + Send + Sync> Embedder for
     }
 }
 
+/// Which evidence to spend the message budget on. Speaker labels describe
+/// content only. They never confer authority or expand the authorized index.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum EvidenceSelection {
+    /// Preserve occurrences, including identical messages at different times.
+    #[default]
+    All,
+    /// One occurrence of each distinct message body including its label.
+    Distinct,
+    /// Distinct messages explicitly labeled User or Human.
+    UserMessages,
+    /// Distinct messages explicitly labeled Tool.
+    ToolResults,
+}
+
+impl EvidenceSelection {
+    fn accepts(self, slot: &Slot) -> bool {
+        match self {
+            Self::All | Self::Distinct => true,
+            Self::UserMessages => slot.role == Some(Self::UserMessages),
+            Self::ToolResults => slot.role == Some(Self::ToolResults),
+        }
+    }
+
+    // Use only the explicit, single-token transcript prefix. A prose mention
+    // or a speaker name containing "user" is not a labeled source.
+    fn role(text: &str) -> Option<Self> {
+        let (label, _) = text.split_once(": ")?;
+        if label.eq_ignore_ascii_case("user") || label.eq_ignore_ascii_case("human") {
+            Some(Self::UserMessages)
+        } else if label.eq_ignore_ascii_case("tool") {
+            Some(Self::ToolResults)
+        } else {
+            None
+        }
+    }
+}
+
 /// One authorized message. A message may name its speaker first, as in
 /// "Ana: See you at nine." Conversations are ordered by observation time.
 pub struct ConversationRow<'a> {
@@ -70,6 +241,13 @@ pub struct ConversationRow<'a> {
     pub text: &'a str,
 }
 
+/// Bitflags for relative date expressions resolved against a message's
+/// observation day when `event_date_cue` is enabled.
+const REL_YESTERDAY: u8 = 1 << 0;
+const REL_TOMORROW: u8 = 1 << 1;
+const REL_LAST_MONTH: u8 = 1 << 2;
+const REL_NEXT_MONTH: u8 = 1 << 3;
+
 /// A [ConversationRow] whose text may already be indexed.
 pub(crate) struct KnownRow<'a> {
     pub key: &'a str,
@@ -78,6 +256,9 @@ pub(crate) struct KnownRow<'a> {
     /// The BLAKE3 digest of the text.
     pub digest: blake3::Hash,
     pub text: Option<&'a str>,
+    /// Optional precomputed embedding vector (e.g. from the persistent
+    /// `memory_vectors` cache), avoiding a redundant `Embedder::embed` call.
+    pub vector: Option<Vec<f32>>,
 }
 
 /// Why a message was selected. The parts add up to its ranking score.
@@ -115,38 +296,141 @@ pub struct ConversationRank<'a> {
     pub score: f64,
 }
 
+/// One cross-memory Shazam-style temporal landmark constellation hit: two
+/// distinct query landmarks landed on separate turns within the same episode
+/// inside a bounded temporal/turn window (bridging beyond ±2 `nearby`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ConstellationHit {
+    pub key: String,
+    /// Normalized constellation score in `(0.0, 1.0]`.
+    pub score: f64,
+    /// Landmark matched on this turn.
+    pub anchor_term: String,
+    /// Distinct query landmark matched on the paired turn.
+    pub target_term: String,
+    /// Key of the paired turn forming the strongest constellation witness.
+    pub partner_key: String,
+    /// Turn distance between the paired turns in reading order.
+    pub turn_gap: usize,
+    pub same_episode: bool,
+}
+
+/// How an ACR structural bridge candidate was discovered.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AcrBridgeKind {
+    /// Discovered in a DIFFERENT conversation via rare high-IDF unigram or
+    /// bigram bridging landmarks extracted from top lexical seeds.
+    CrossSessionBridge,
+    /// A graph source linked directly by the current content digest.
+    GraphDocument,
+    /// Discovered via brain-local episodic PMI co-occurrence across the
+    /// query's top lexical seeds (zero external model, learned strictly from
+    /// this brain's visible history).
+    DistributionalPmi,
+    /// Mid-range same-episode turn (`3..=max_episode_gap` turns from a top seed),
+    /// intended to be strictly gated by cognitive spectrogram resonance.
+    EpisodeMidRange { turn_gap: usize },
+}
+
+/// One candidate discovered by Resonance-Gated ACR structural probing.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AcrBridgeHit {
+    pub key: String,
+    /// Normalized structural bridge strength in `(0.0, 1.0]`.
+    pub score: f64,
+    /// Rare bridging terms that linked the seed to this memory (empty for
+    /// mid-range episode neighbors).
+    pub bridge_terms: Vec<String>,
+    /// Strongest lexical seed, or an empty string for a direct graph link.
+    pub seed_key: String,
+    /// Intermediate turn for a cross-session reply handoff.
+    pub via_key: Option<String>,
+    pub kind: AcrBridgeKind,
+}
+
+/// One candidate discovered by deterministic, zero-neural irregular-morphology
+/// or directional concept-lattice query bridging.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ConceptBridgeHit {
+    pub key: String,
+    /// Normalized bridge confidence in `(0.0, 1.0]`.
+    pub score: f64,
+    /// Original query term that triggered the bridge.
+    pub query_term: String,
+    /// Concrete stemmed target term matched on this memory.
+    pub matched_term: String,
+    /// True for exact irregular morphology (`bought <-> buy`); false for a
+    /// directional general-concept -> instance bridge (`pet -> dog`).
+    pub is_morphology: bool,
+}
+
+/// Per-candidate query-facet coverage bitmasks for zero-model submodular
+/// multi-facet reranking and cross-turn episode harmonic synergy.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct QueryFacetCoverage {
+    /// IDF weight of each distinctive query content facet (at most 16 bits).
+    pub facet_idfs: Vec<f64>,
+    /// Bitmask of query content facets matched by each candidate (aligned with `keys`).
+    pub candidate_masks: Vec<u32>,
+}
+
+/// What tokenizing a message produced, plus its placement inside its
+/// conversation. A message keeps its slot while its text is unchanged, and
+/// postings name slots directly so small updates touch only affected
+/// conversations instead of laying out the whole corpus again.
 #[derive(Clone)]
-struct Message {
-    key: String,
-    slot: usize,
+struct Slot {
+    key: Arc<str>,
+    digest: blake3::Hash,
+    /// Length of the text in UTF-8 bytes.
     bytes: usize,
-    conversation: usize,
+    words: u64,
+    grams: u64,
+    /// Words of the leading speaker label, or nothing.
+    speaker_words: Vec<String>,
+    role: Option<EvidenceSelection>,
+    /// An explicit reply or tool label. Unknown prose breaks an exchange.
+    reply_label: Option<exchange::Reply>,
     /// Index into `speakers`.
     speaker: Option<usize>,
-    /// Both this message and the previous one have an unambiguous position.
-    follows: bool,
+    /// How often the message says "I", "me", "my", "mine" or "myself".
+    first_person: usize,
+    /// Index into `convs`.
+    conv: usize,
+    /// Position inside `convs[conv].slots`.
+    pos: usize,
     /// Its observation time, if it has one.
     at: Option<DateTime<Utc>>,
     /// The UTC day of its observation time, if it has one.
     day: Option<NaiveDate>,
+    /// Explicit `(month, day, year)` periods mentioned in the text itself.
+    mentioned_periods: Vec<(u32, Option<u32>, Option<i32>)>,
+    /// Relative date markers (`yesterday`/`tomorrow`/`last month`/`next month`)
+    /// resolved against `day` when `event_date_cue` is enabled.
+    relative_dates: u8,
+    /// Both this message and the previous one in the same conversation have
+    /// an unambiguous position.
+    follows: bool,
+    /// Compact ingest-time dialogue act flags for opt-in clarification links.
+    dialogue_flags: u8,
+    /// Precomputed compact cognitive spectrography signature (36 bytes, Copy).
+    profile: CognitiveProfile,
 }
 
-/// What tokenizing a message produced. A message keeps its slot while its
-/// text is unchanged, and postings name slots. Messages can then move in the
-/// reading order, or change conversation, without touching any posting.
 #[derive(Clone)]
-struct Slot {
-    digest: blake3::Hash,
-    /// Length of the text in UTF-8 bytes.
-    bytes: usize,
-    words: f64,
-    grams: f64,
-    /// Words of the leading speaker label, or nothing.
-    speaker: Vec<String>,
-    /// How often the message says "I", "me", "my", "mine" or "myself".
-    first_person: usize,
-    /// Unit length, or empty without an embedder.
-    vector: Vec<f32>,
+struct Conv {
+    /// `None` for an unfiled singleton message, `Some(id)` for a named episode.
+    id: Option<String>,
+    /// Active slots in reading order: `(at, key)`.
+    slots: Vec<u32>,
+    /// Exact integer sum of `slot.words` across `slots`.
+    words: u64,
+    /// Exact integer sum of `slot.grams` across `slots`.
+    grams: u64,
+    /// Number of messages in this conversation whose speaker is a user role.
+    user_count: usize,
+    /// Number of messages in this conversation carrying a leading speaker label.
+    labeled_count: usize,
 }
 
 #[derive(Clone, Copy)]
@@ -164,75 +448,92 @@ pub struct ConversationChanges {
     pub kept: usize,
 }
 
-#[derive(Clone, Default)]
-struct Lengths {
-    messages: Vec<f64>,
-    conversations: Vec<f64>,
-}
-
-impl Lengths {
-    fn push(&mut self, length: f64, joined: bool) {
-        self.messages.push(length);
-        match self.conversations.last_mut() {
-            Some(total) if joined => *total += length,
-            _ => self.conversations.push(length),
-        }
-    }
-
-    fn relative(&mut self) {
-        for list in [&mut self.messages, &mut self.conversations] {
-            let mean = list.iter().sum::<f64>().max(1.0) / list.len().max(1) as f64;
-            list.iter_mut().for_each(|n| *n /= mean);
-        }
-    }
-}
-
 /// Own and whole-conversation scores before combining them.
 struct Scores {
     messages: Vec<f64>,
     conversations: Vec<f64>,
     /// One term's count in each conversation. Zero between terms.
     totals: Vec<usize>,
+    seen: Vec<usize>,
 }
 
 impl Scores {
-    fn new(messages: usize, conversations: usize) -> Self {
+    fn new(slots: usize, convs: usize) -> Self {
         Self {
-            messages: vec![0.0; messages],
-            conversations: vec![0.0; conversations],
-            totals: vec![0; conversations],
+            messages: vec![0.0; slots],
+            conversations: vec![0.0; convs],
+            totals: vec![0; convs],
+            seen: Vec::new(),
         }
     }
 
     fn add(
         &mut self,
-        index: &ConversationIndex,
+        slot_lens: &[u32],
+        slot_conv: &[u32],
+        conv_lens: &[u32],
+        active_convs: usize,
         list: &[Posting],
-        lengths: &Lengths,
+        msg_mean: f64,
+        conv_mean: f64,
         asked: usize,
     ) {
         let repeat = bm25(asked, 1.0);
-        let weight = repeat * idf(self.messages.len() as f64, list.len());
-        let mut seen = Vec::new();
+        let weight = repeat * idf(slot_lens.len() as f64, list.len());
+        let seen = &mut self.seen;
+        seen.clear();
         for p in list {
-            let i = index.places[p.slot as usize];
-            self.messages[i] += weight * bm25(p.count as usize, lengths.messages[i]);
-            let c = index.messages[i].conversation;
+            let s = p.slot as usize;
+            self.messages[s] += weight * bm25(p.count as usize, f64::from(slot_lens[s]) / msg_mean);
+            let c = slot_conv[s] as usize;
             if self.totals[c] == 0 {
                 seen.push(c);
             }
             self.totals[c] += p.count as usize;
         }
-        let weight = repeat * idf(self.conversations.len() as f64, seen.len());
-        for c in seen {
+        let weight = repeat * idf(active_convs as f64, seen.len());
+        for &c in seen.iter() {
             let count = std::mem::take(&mut self.totals[c]);
-            self.conversations[c] += weight * bm25(count, lengths.conversations[c]);
+            self.conversations[c] +=
+                weight * bm25(count, f64::from(conv_lens[c]) / conv_mean);
         }
     }
 
-    fn normalize(&mut self) {
-        normalize(&mut self.messages);
-        normalize(&mut self.conversations);
+    fn normalize(&mut self, messages: &ScoringRows, conversations: &ScoringRows) {
+        messages.normalize(&mut self.messages);
+        conversations.normalize(&mut self.conversations);
+    }
+}
+
+/// The score arrays retain their global coordinates and corpus statistics.
+/// Sparse queries only visit positions that could have nonzero evidence.
+enum ScoringRows {
+    All(usize),
+    Selected(Vec<usize>),
+}
+
+impl ScoringRows {
+    fn visit(&self, f: impl FnMut(usize)) {
+        match self {
+            Self::All(n) => (0..*n).for_each(f),
+            Self::Selected(ids) => ids.iter().copied().for_each(f),
+        }
+    }
+
+    fn normalize(&self, scores: &mut [f64]) {
+        match self {
+            Self::All(_) => {
+                normalize(scores);
+            }
+            Self::Selected(ids) => {
+                let best = ids.iter().map(|&s| scores[s]).fold(0.0, f64::max);
+                if best > 0.0 {
+                    for &s in ids {
+                        scores[s] /= best;
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -244,20 +545,21 @@ fn normalize(scores: &mut [f64]) -> f64 {
     best
 }
 
-impl Ranked {
-    /// Everything but the conversation's share.
-    fn local(&self, i: usize) -> f64 {
-        self.own[i] + self.meaning[i] + self.speaker[i] + self.date[i] + self.nearby[i]
-    }
-}
-
 struct Ranked {
+    active: ScoringRows,
     own: Vec<f64>,
     meaning: Vec<f64>,
     speaker: Vec<f64>,
     date: Vec<f64>,
     nearby: Vec<f64>,
     conversations: Vec<f64>,
+}
+
+impl Ranked {
+    /// Everything but the conversation's share.
+    fn local(&self, s: usize) -> f64 {
+        self.own[s] + self.meaning[s] + self.speaker[s] + self.date[s] + self.nearby[s]
+    }
 }
 
 /// An index of the messages visible to one audience at one time. It stores no
@@ -270,21 +572,130 @@ pub struct ConversationIndex {
     pub(crate) times: HashMap<String, crate::sqlite_store::encounter::RowTimes>,
     visibility: Visibility,
     pub(crate) embedder: Option<Arc<dyn Embedder>>,
+    /// Optional model identifier for persistent `memory_vectors` caching.
+    pub(crate) embedder_model_id: Option<String>,
     pub(crate) speaker_cue: bool,
     pub(crate) date_cue: bool,
-    /// By conversation, then time, then key.
-    messages: Vec<Message>,
-    conversations: Vec<Option<String>>,
-    /// Whether one side of each conversation is labeled "User" or "Human".
-    with_user: Vec<bool>,
-    speakers: Vec<Vec<String>>,
+    pub(crate) event_date_cue: bool,
+    pub(crate) isolate_notes: bool,
     slots: Vec<Slot>,
-    /// Where each slot's message is in `messages`.
-    places: Vec<usize>,
+    vectors: VectorTiles,
+    /// Hot compact arrays parallel to `slots` so posting loops stay cache-dense.
+    slot_words: Vec<u32>,
+    slot_grams: Vec<u32>,
+    slot_conv: Vec<u32>,
+    slot_bytes: Vec<u32>,
+    slot_follows: Vec<bool>,
+    key_to_slot: HashMap<Arc<str>, usize>,
+    /// Built only when a graph query carries document provenance.
+    digest_slots: OnceLock<DigestSlots>,
+    exchange_layout: OnceLock<Arc<exchange::Layout>>,
+    seed_cache: SeedCache,
+    convs: Vec<Conv>,
+    conv_words: Vec<u32>,
+    conv_grams: Vec<u32>,
+    named_convs: HashMap<String, usize>,
+    free_convs: Vec<usize>,
+    active_convs: usize,
+    speakers: Vec<Vec<String>>,
+    speaker_ids: HashMap<Vec<String>, usize>,
+    speaker_counts: Vec<usize>,
+    /// Cached lowercased + stemmed active speaker label tokens (0 alloc per query).
+    speaker_terms: HashSet<String>,
+    years: BTreeMap<i32, usize>,
+    /// Active observation days -> refcount (O(1) min/max span & multi-month checks).
+    obs_days: BTreeMap<NaiveDate, usize>,
+    total_words: u64,
+    total_grams: u64,
     words: HashMap<String, Vec<Posting>>,
     grams: GramMap<Vec<Posting>>,
-    word_lengths: Lengths,
-    gram_lengths: Lengths,
+}
+
+/// Text-local features only. Speaker vocabulary, frequencies, conversation
+/// membership, query terms and all eligibility decisions remain live.
+struct BridgeSeed {
+    proper: HashSet<String>,
+    terms: Vec<String>,
+}
+
+fn prepare_bridge_seeds<'a>(
+    texts: impl Iterator<Item = &'a str>,
+) -> anyhow::Result<Vec<Arc<BridgeSeed>>> {
+    let bodies: Vec<_> = texts
+        .map(|text| truncate_utf8_prefix(strip_leading_speaker(text), 1200))
+        .collect();
+    let tokens = ordered_doc_terms(bodies.iter().copied())?;
+    Ok(bodies
+        .into_iter()
+        .zip(tokens)
+        .map(|(body, mut terms)| {
+            terms.retain(|t| t.len() >= 3 && !is_function_word(t) && !ROLES.contains(&t.as_str()));
+            Arc::new(BridgeSeed {
+                proper: extract_mid_sentence_proper_lowercase(body),
+                terms,
+            })
+        })
+        .collect())
+}
+
+#[derive(Default)]
+struct SeedEntries {
+    by_digest: HashMap<[u8; 32], Arc<BridgeSeed>>,
+    fifo: VecDeque<[u8; 32]>,
+}
+
+impl SeedEntries {
+    fn insert(&mut self, digest: [u8; 32], seed: Arc<BridgeSeed>) {
+        // Another reader may have prepared the same seed concurrently.
+        if self.by_digest.contains_key(&digest) {
+            return;
+        }
+        if self.fifo.len() >= 512 {
+            if let Some(evicted) = self.fifo.pop_front() {
+                self.by_digest.remove(&evicted);
+            }
+        }
+        self.by_digest.insert(digest, seed);
+        self.fifo.push_back(digest);
+    }
+}
+
+#[derive(Default)]
+struct SeedCache(Mutex<SeedEntries>);
+
+impl Clone for SeedCache {
+    fn clone(&self) -> Self {
+        // A copy may immediately change its clock, audience or live rows.
+        Self::default()
+    }
+}
+
+/// A reverse posting list per digest, including repeated occurrences.
+/// One next pointer per slot keeps singleton digests allocation-free.
+#[derive(Clone)]
+struct DigestSlots {
+    heads: HashMap<[u8; 32], u32>,
+    previous: Vec<u32>,
+}
+
+impl DigestSlots {
+    fn build(slots: &[Slot]) -> Self {
+        let mut list = Self {
+            heads: HashMap::with_capacity(slots.len()),
+            previous: Vec::with_capacity(slots.len()),
+        };
+        list.extend(slots);
+        list
+    }
+
+    fn extend(&mut self, appended: &[Slot]) {
+        for slot in appended {
+            // ConversationIndex limits the number of slots to u32::MAX.
+            let id = self.previous.len() as u32;
+            let old = self.heads.insert(*slot.digest.as_bytes(), id);
+            self.previous.push(old.unwrap_or(u32::MAX));
+        }
+    }
 }
 
 impl ConversationIndex {
@@ -305,18 +716,38 @@ impl ConversationIndex {
             times: HashMap::new(),
             visibility,
             embedder,
+            embedder_model_id: None,
             speaker_cue: true,
             date_cue: false,
-            messages: Vec::new(),
-            conversations: Vec::new(),
-            with_user: Vec::new(),
-            speakers: Vec::new(),
+            event_date_cue: false,
+            isolate_notes: false,
             slots: Vec::new(),
-            places: Vec::new(),
+            vectors: VectorTiles::default(),
+            digest_slots: OnceLock::new(),
+            exchange_layout: OnceLock::new(),
+            seed_cache: SeedCache::default(),
+            slot_words: Vec::new(),
+            slot_grams: Vec::new(),
+            slot_conv: Vec::new(),
+            slot_bytes: Vec::new(),
+            slot_follows: Vec::new(),
+            key_to_slot: HashMap::new(),
+            convs: Vec::new(),
+            conv_words: Vec::new(),
+            conv_grams: Vec::new(),
+            named_convs: HashMap::new(),
+            free_convs: Vec::new(),
+            active_convs: 0,
+            speakers: Vec::new(),
+            speaker_ids: HashMap::new(),
+            speaker_counts: Vec::new(),
+            speaker_terms: HashSet::new(),
+            years: BTreeMap::new(),
+            obs_days: BTreeMap::new(),
+            total_words: 0,
+            total_grams: 0,
             words: HashMap::new(),
             grams: GramMap::default(),
-            word_lengths: Lengths::default(),
-            gram_lengths: Lengths::default(),
         }
     }
 
@@ -333,16 +764,16 @@ impl ConversationIndex {
             at: row.at,
             digest: blake3::hash(row.text.as_bytes()),
             text: Some(row.text),
+            vector: None,
         });
         self.apply(rows.collect())
     }
 
     /// The BLAKE3 digest of each indexed message's text, by key.
     pub(crate) fn digests(&self) -> HashMap<&str, blake3::Hash> {
-        let slots = &self.slots;
-        self.messages
+        self.slots
             .iter()
-            .map(|m| (m.key.as_str(), slots[m.slot].digest))
+            .map(|s| (s.key.as_ref(), s.digest))
             .collect()
     }
 
@@ -358,69 +789,82 @@ impl ConversationIndex {
         rows.sort_unstable_by(order);
         anyhow::ensure!(u32::try_from(rows.len()).is_ok(), "too many messages");
 
-        let known: HashMap<_, _> = self.messages.iter().map(|m| (&*m.key, m.slot)).collect();
         let mut keys = HashSet::with_capacity(rows.len());
         let mut sources = Vec::with_capacity(rows.len());
         for row in &rows {
             anyhow::ensure!(keys.insert(row.key), "duplicate message key");
-            let slot = known.get(row.key).copied();
+            let slot = self.key_to_slot.get(row.key).copied();
             sources.push(slot.filter(|&slot| self.slots[slot].digest == row.digest));
         }
-        self.apply_sorted(&rows, sources)
+        self.apply_sorted(&mut rows, sources)
     }
 
     /// The slot and digest of each of these keys the index holds.
     pub(crate) fn held(&self, keys: &HashSet<&str>) -> HashMap<String, (usize, blake3::Hash)> {
-        let slots = &self.slots;
-        self.messages
-            .iter()
-            .filter(|m| keys.contains(m.key.as_str()))
-            .map(|m| (m.key.clone(), (m.slot, slots[m.slot].digest)))
-            .collect()
+        let mut out = HashMap::new();
+        for &key in keys {
+            if let Some(&slot) = self.key_to_slot.get(key) {
+                out.insert(key.to_owned(), (slot, self.slots[slot].digest));
+            }
+        }
+        out
     }
 
     /// Messages indexed.
     pub(crate) fn len(&self) -> usize {
-        self.messages.len()
+        self.slots.len()
     }
 
     /// Everything a search reads, by key rather than slot, so two indexes of
     /// the same rows describe themselves alike.
     #[cfg(test)]
     pub(crate) fn describe(&self) -> Vec<String> {
-        let key = |slot: u32| &self.messages[self.places[slot as usize]].key;
-        let mut out: Vec<String> = self
-            .messages
+        let msg_word_mean = (self.total_words as f64).max(1.0) / self.slots.len().max(1) as f64;
+        let msg_gram_mean = (self.total_grams as f64).max(1.0) / self.slots.len().max(1) as f64;
+        let conv_word_mean =
+            (self.total_words as f64).max(1.0) / self.active_convs.max(1) as f64;
+        let conv_gram_mean =
+            (self.total_grams as f64).max(1.0) / self.active_convs.max(1) as f64;
+        let mut ordered: Vec<usize> = (0..self.slots.len()).collect();
+        ordered.sort_by(|&a, &b| self.cmp_slot_order(a, b));
+        let mut conv_word_lens = Vec::new();
+        let mut conv_gram_lens = Vec::new();
+        let mut last_conv = None;
+        let mut out: Vec<String> = ordered
             .iter()
             .enumerate()
-            .map(|(i, m)| {
-                let slot = &self.slots[m.slot];
+            .map(|(i, &s)| {
+                let slot = &self.slots[s];
+                let conv = &self.convs[slot.conv];
+                if last_conv != Some(slot.conv) {
+                    last_conv = Some(slot.conv);
+                    conv_word_lens.push((conv.words as f64 / conv_word_mean).to_bits());
+                    conv_gram_lens.push((conv.grams as f64 / conv_gram_mean).to_bits());
+                }
+                let speaker = slot.speaker.map(|id| &self.speakers[id]);
+                let rw = slot.words as f64 / msg_word_mean;
+                let rg = slot.grams as f64 / msg_gram_mean;
                 format!(
-                    "{i} {} {:?} {:?} {:?} {} {:?} {} {} {:?} {} {:x} {:x}",
-                    m.key,
-                    self.conversations[m.conversation],
-                    m.speaker.map(|s| &self.speakers[s]),
-                    m.at,
-                    m.follows,
-                    m.day,
-                    m.bytes,
+                    "{i} {} {:?} {:?} {:?} {} {} {:?} {} {} {:?} {} {:x} {:x}",
+                    slot.key,
+                    conv.id,
+                    speaker,
+                    slot.at,
+                    slot.follows,
+                    slot.dialogue_flags,
+                    slot.day,
+                    slot.bytes,
                     slot.first_person,
-                    slot.speaker,
-                    self.with_user[m.conversation],
-                    self.word_lengths.messages[i].to_bits(),
-                    self.gram_lengths.messages[i].to_bits(),
+                    slot.speaker_words,
+                    conv.user_count > 0,
+                    rw.to_bits(),
+                    rg.to_bits(),
                 )
             })
             .collect();
-        for list in [
-            &self.word_lengths.conversations,
-            &self.gram_lengths.conversations,
-        ] {
-            out.push(format!(
-                "{:?}",
-                list.iter().map(|n| n.to_bits()).collect::<Vec<_>>()
-            ));
-        }
+        out.push(format!("{conv_word_lens:?}"));
+        out.push(format!("{conv_gram_lens:?}"));
+        let key = |slot: u32| self.slots[slot as usize].key.as_ref();
         let mut postings: Vec<String> = self
             .words
             .iter()
@@ -437,79 +881,482 @@ impl ConversationIndex {
         out
     }
 
+    fn cmp_slot_order(&self, a: usize, b: usize) -> std::cmp::Ordering {
+        let sa = &self.slots[a];
+        let sb = &self.slots[b];
+        (self.convs[sa.conv].id.as_deref(), sa.at, sa.key.as_ref()).cmp(&(
+            self.convs[sb.conv].id.as_deref(),
+            sb.at,
+            sb.key.as_ref(),
+        ))
+    }
+
+    fn add_speaker_terms(&mut self, words: &[String]) {
+        let mut raw = Vec::new();
+        for w in words {
+            if !w.is_empty() {
+                self.speaker_terms.insert(w.clone());
+                raw.push(w.as_str());
+            }
+        }
+        if !raw.is_empty() {
+            let joined = raw.join(" ");
+            if let Ok(stemmed) = query_terms(&joined) {
+                for (term, _) in stemmed {
+                    self.speaker_terms.insert(term);
+                }
+            }
+        }
+    }
+
+    fn rebuild_speaker_terms(&mut self) {
+        self.speaker_terms.clear();
+        let mut raw = Vec::new();
+        for (label, &count) in self.speakers.iter().zip(&self.speaker_counts) {
+            if count > 0 {
+                for w in label {
+                    if !w.is_empty() {
+                        self.speaker_terms.insert(w.clone());
+                        raw.push(w.clone());
+                    }
+                }
+            }
+        }
+        if !raw.is_empty() {
+            let joined = raw.join(" ");
+            if let Ok(stemmed) = query_terms(&joined) {
+                for (term, _) in stemmed {
+                    self.speaker_terms.insert(term);
+                }
+            }
+        }
+    }
+
+    fn intern_speaker(&mut self, words: &[String]) -> Option<usize> {
+        if words.is_empty() {
+            return None;
+        }
+        let id = match self.speaker_ids.get(words).copied() {
+            Some(id) => id,
+            None => {
+                let id = self.speakers.len();
+                let owned = words.to_vec();
+                self.speakers.push(owned.clone());
+                self.speaker_counts.push(0);
+                self.speaker_ids.insert(owned, id);
+                id
+            }
+        };
+        let was_zero = self.speaker_counts[id] == 0;
+        self.speaker_counts[id] += 1;
+        if was_zero {
+            self.add_speaker_terms(words);
+        }
+        Some(id)
+    }
+
+    fn add_year(&mut self, day: Option<NaiveDate>) {
+        if let Some(d) = day {
+            *self.years.entry(d.year()).or_insert(0) += 1;
+            *self.obs_days.entry(d).or_insert(0) += 1;
+        }
+    }
+
+    fn remove_year(&mut self, day: Option<NaiveDate>) {
+        if let Some(d) = day {
+            let y = d.year();
+            if let Some(n) = self.years.get_mut(&y) {
+                *n -= 1;
+                if *n == 0 {
+                    self.years.remove(&y);
+                }
+            }
+            if let Some(n) = self.obs_days.get_mut(&d) {
+                *n -= 1;
+                if *n == 0 {
+                    self.obs_days.remove(&d);
+                }
+            }
+        }
+    }
+
+    fn alloc_conv(&mut self, id: Option<&str>) -> usize {
+        if let Some(name) = id {
+            if let Some(&idx) = self.named_convs.get(name) {
+                return idx;
+            }
+        }
+        let idx = if let Some(idx) = self.free_convs.pop() {
+            let conv = &mut self.convs[idx];
+            conv.id = id.map(str::to_owned);
+            conv.slots.clear();
+            conv.words = 0;
+            conv.grams = 0;
+            conv.user_count = 0;
+            conv.labeled_count = 0;
+            self.conv_words[idx] = 0;
+            self.conv_grams[idx] = 0;
+            idx
+        } else {
+            let idx = self.convs.len();
+            self.convs.push(Conv {
+                id: id.map(str::to_owned),
+                slots: Vec::new(),
+                words: 0,
+                grams: 0,
+                user_count: 0,
+                labeled_count: 0,
+            });
+            self.conv_words.push(0);
+            self.conv_grams.push(0);
+            idx
+        };
+        self.active_convs += 1;
+        if let Some(name) = id {
+            self.named_convs.insert(name.to_owned(), idx);
+        }
+        idx
+    }
+
+    fn recompute_follows_around(&mut self, conv_idx: usize, pos: usize) {
+        if self.convs[conv_idx].id.is_none() {
+            for &s in &self.convs[conv_idx].slots {
+                self.slots[s as usize].follows = false;
+                self.slot_follows[s as usize] = false;
+            }
+            return;
+        }
+        let len = self.convs[conv_idx].slots.len();
+        if len == 0 {
+            return;
+        }
+        let lo = pos.saturating_sub(2);
+        let hi = (pos + 2).min(len - 1);
+        let cslots = &self.convs[conv_idx].slots;
+        let placed = |j: usize, slots: &[Slot]| -> bool {
+            let at = slots[cslots[j] as usize].at;
+            at.is_some()
+                && !(j > 0 && slots[cslots[j - 1] as usize].at == at)
+                && !(j + 1 < cslots.len() && slots[cslots[j + 1] as usize].at == at)
+        };
+        for j in lo..=hi {
+            let f = j > 0 && placed(j - 1, &self.slots) && placed(j, &self.slots);
+            let s = cslots[j] as usize;
+            self.slots[s].follows = f;
+            self.slot_follows[s] = f;
+        }
+    }
+
+    fn attach_to_conv(&mut self, slot_idx: usize, conv_id: Option<&str>) {
+        let conv_idx = self.alloc_conv(conv_id);
+        let key_order = (self.slots[slot_idx].at, self.slots[slot_idx].key.as_ref());
+        let insert_pos = {
+            let cslots = &self.convs[conv_idx].slots;
+            if let Some(&last) = cslots.last() {
+                let last_slot = &self.slots[last as usize];
+                if (last_slot.at, last_slot.key.as_ref()) < key_order {
+                    cslots.len()
+                } else {
+                    cslots
+                        .binary_search_by(|&s| {
+                            let other = &self.slots[s as usize];
+                            (other.at, other.key.as_ref()).cmp(&key_order)
+                        })
+                        .unwrap_or_else(|i| i)
+                }
+            } else {
+                0
+            }
+        };
+        let words = self.slots[slot_idx].words;
+        let grams = self.slots[slot_idx].grams;
+        let user = usize::from(is_user(&self.slots[slot_idx].speaker_words));
+        let labeled = usize::from(!self.slots[slot_idx].speaker_words.is_empty());
+        let conv = &mut self.convs[conv_idx];
+        conv.slots.insert(insert_pos, slot_idx as u32);
+        conv.words += words;
+        conv.grams += grams;
+        conv.user_count += user;
+        conv.labeled_count += labeled;
+        self.conv_words[conv_idx] = conv.words as u32;
+        self.conv_grams[conv_idx] = conv.grams as u32;
+        self.slots[slot_idx].conv = conv_idx;
+        self.slot_conv[slot_idx] = conv_idx as u32;
+        for (j, &s) in self.convs[conv_idx].slots[insert_pos..].iter().enumerate() {
+            self.slots[s as usize].pos = insert_pos + j;
+        }
+        self.recompute_follows_around(conv_idx, insert_pos);
+    }
+
+    fn detach_from_conv(&mut self, slot_idx: usize) {
+        let conv_idx = self.slots[slot_idx].conv;
+        let pos = self.slots[slot_idx].pos;
+        let words = self.slots[slot_idx].words;
+        let grams = self.slots[slot_idx].grams;
+        let user = usize::from(is_user(&self.slots[slot_idx].speaker_words));
+        let labeled = usize::from(!self.slots[slot_idx].speaker_words.is_empty());
+        let conv = &mut self.convs[conv_idx];
+        debug_assert_eq!(conv.slots[pos] as usize, slot_idx);
+        conv.slots.remove(pos);
+        conv.words -= words;
+        conv.grams -= grams;
+        conv.user_count -= user;
+        conv.labeled_count -= labeled;
+        self.conv_words[conv_idx] = conv.words as u32;
+        self.conv_grams[conv_idx] = conv.grams as u32;
+        if conv.slots.is_empty() {
+            if let Some(id) = conv.id.take() {
+                self.named_convs.remove(&id);
+            }
+            self.active_convs -= 1;
+            self.free_convs.push(conv_idx);
+        } else {
+            for (j, &s) in self.convs[conv_idx].slots[pos..].iter().enumerate() {
+                self.slots[s as usize].pos = pos + j;
+            }
+            self.recompute_follows_around(conv_idx, pos);
+        }
+    }
+
     /// [Self::apply] when only some keys may differ from what the index
     /// holds. `held` must be [Self::held] of every such key, and `rows` gives
     /// those that are still visible and valid, as they now are. Every other
-    /// message keeps its conversation, time and text. The result is the same.
+    /// message keeps its conversation, time and text. The result is the same,
+    /// touching only the affected conversations when nothing is removed.
     pub(crate) fn apply_changes(
         &mut self,
         held: &HashMap<String, (usize, blake3::Hash)>,
-        rows: Vec<KnownRow<'_>>,
+        mut rows: Vec<KnownRow<'_>>,
     ) -> anyhow::Result<ConversationChanges> {
-        let old = std::mem::take(&mut self.messages);
-        let conversations = std::mem::take(&mut self.conversations);
-        let result = self.apply_kept(&old, &conversations, held, rows);
-        if result.is_err() {
-            self.messages = old;
-            self.conversations = conversations;
+        let mut seen_keys = HashSet::with_capacity(rows.len());
+        let mut kept_rows: Vec<(usize, Option<&str>, Option<DateTime<Utc>>)> = Vec::new();
+        let mut kept_slots = HashSet::new();
+        let mut fresh_rows: Vec<usize> = Vec::new();
+        for (i, row) in rows.iter_mut().enumerate() {
+            row.conversation = row.conversation.filter(|id| !id.is_empty());
+            anyhow::ensure!(seen_keys.insert(row.key), "duplicate message key");
+            let reused = held
+                .get(row.key)
+                .map(|&(slot, _)| slot)
+                .filter(|&slot| self.slots[slot].digest == row.digest);
+            match reused {
+                Some(slot) => {
+                    kept_slots.insert(slot);
+                    kept_rows.push((slot, row.conversation, row.at));
+                }
+                None => {
+                    anyhow::ensure!(row.text.is_some(), "text needed");
+                    fresh_rows.push(i);
+                }
+            }
         }
-        result
-    }
+        let removed_slots: Vec<usize> = held
+            .values()
+            .map(|&(slot, _)| slot)
+            .filter(|slot| !kept_slots.contains(slot))
+            .collect();
+        let final_len = self.slots.len() - removed_slots.len() + fresh_rows.len();
+        anyhow::ensure!(u32::try_from(final_len).is_ok(), "too many messages");
 
-    fn apply_kept(
-        &mut self,
-        old: &[Message],
-        conversations: &[Option<String>],
-        held: &HashMap<String, (usize, blake3::Hash)>,
-        changed: Vec<KnownRow<'_>>,
-    ) -> anyhow::Result<ConversationChanges> {
-        let mut leaving = vec![false; self.slots.len()];
-        for &(slot, _) in held.values() {
-            leaving[slot] = true;
+        // Tokenize and embed before mutating anything so errors leave `self` intact.
+        let fresh_texts: Vec<_> = fresh_rows
+            .iter()
+            .map(|&i| (rows[i].text.expect("checked"), rows[i].vector.take()))
+            .collect();
+        let words = word_postings(fresh_texts.iter().map(|&(t, _)| t))?;
+        let vectors = self.vectors_for(fresh_texts)?;
+
+        // Nothing below can fail.
+        self.stamp = None;
+        // Even metadata-only updates can reorder an exchange.
+        self.exchange_layout.take();
+        let changes = ConversationChanges {
+            added: fresh_rows.len(),
+            removed: removed_slots.len(),
+            kept: self.slots.len() - removed_slots.len(),
+        };
+
+        if removed_slots.is_empty() {
+            // Fast O(|changed| * conv_len) path: no slots vanish, no postings renumber.
+            for (slot_idx, new_conv, new_at) in kept_rows {
+                let same_conv = self.convs[self.slots[slot_idx].conv].id.as_deref() == new_conv;
+                let same_at = self.slots[slot_idx].at == new_at;
+                if !same_conv || !same_at {
+                    self.detach_from_conv(slot_idx);
+                    let old_day = self.slots[slot_idx].day;
+                    let new_day = new_at.map(|t| t.date_naive());
+                    if old_day != new_day {
+                        self.remove_year(old_day);
+                        self.add_year(new_day);
+                    }
+                    self.slots[slot_idx].at = new_at;
+                    self.slots[slot_idx].day = new_day;
+                    self.attach_to_conv(slot_idx, new_conv);
+                }
+            }
+            let base = self.slots.len();
+            self.append_fresh(&rows, &fresh_rows, words, vectors, base);
+            if let Some(postings) = self.digest_slots.get_mut() {
+                postings.extend(&self.slots[base..]);
+            }
+            return Ok(changes);
         }
-        let mut changed: Vec<_> = changed
-            .into_iter()
-            .map(|mut row| {
-                row.conversation = row.conversation.filter(|id| !id.is_empty());
-                let slot = held.get(row.key).map(|&(slot, _)| slot);
-                let slot = slot.filter(|&slot| self.slots[slot].digest == row.digest);
-                (row, slot)
+
+        // At least one slot was removed or replaced: detach removed slots and
+        // compact so words/fragments from deleted text vanish completely.
+        self.digest_slots.take();
+        self.seed_cache = SeedCache::default();
+        let mut keep_mask = vec![true; self.slots.len()];
+        let mut speaker_emptied = false;
+        for &slot_idx in &removed_slots {
+            keep_mask[slot_idx] = false;
+            self.detach_from_conv(slot_idx);
+            let slot = &self.slots[slot_idx];
+            self.total_words -= slot.words;
+            self.total_grams -= slot.grams;
+            let day = slot.day;
+            let sp = slot.speaker;
+            let key = Arc::clone(&slot.key);
+            self.key_to_slot.remove(&key);
+            self.remove_year(day);
+            if let Some(id) = sp {
+                self.speaker_counts[id] -= 1;
+                if self.speaker_counts[id] == 0 {
+                    speaker_emptied = true;
+                }
+            }
+        }
+        if speaker_emptied {
+            self.rebuild_speaker_terms();
+        }
+        // Detach any kept rows that need re-placement before renumbering convs.
+        let mut to_reattach = Vec::new();
+        for (slot_idx, new_conv, new_at) in kept_rows {
+            let same_conv = self.convs[self.slots[slot_idx].conv].id.as_deref() == new_conv;
+            let same_at = self.slots[slot_idx].at == new_at;
+            if !same_conv || !same_at {
+                self.detach_from_conv(slot_idx);
+                to_reattach.push((slot_idx, new_conv, new_at));
+            }
+        }
+        let mut next = 0usize;
+        let moved: Vec<Option<usize>> = keep_mask
+            .iter()
+            .map(|&kept| {
+                next += usize::from(kept);
+                kept.then(|| next - 1)
             })
             .collect();
-        changed.sort_unstable_by(|a, b| order(&a.0, &b.0));
-        // The index keeps its messages in order, so merge the changed rows in.
-        let mut changed = changed.into_iter().peekable();
-        let mut rows = Vec::with_capacity(old.len() + changed.len());
-        for m in old.iter().filter(|m| !leaving[m.slot]) {
-            let row = KnownRow {
-                key: &m.key,
-                conversation: conversations[m.conversation].as_deref(),
-                at: m.at,
-                digest: self.slots[m.slot].digest,
-                text: None,
-            };
-            while let Some(next) = changed.next_if(|next| order(&next.0, &row).is_lt()) {
-                rows.push(next);
-            }
-            rows.push((row, Some(m.slot)));
+        self.vectors.retain(&moved);
+        let mut mask_iter = keep_mask.iter().copied();
+        self.slots.retain(|_| mask_iter.next() == Some(true));
+        let mut mask_iter = keep_mask.iter().copied();
+        self.slot_words.retain(|_| mask_iter.next() == Some(true));
+        let mut mask_iter = keep_mask.iter().copied();
+        self.slot_grams.retain(|_| mask_iter.next() == Some(true));
+        let mut mask_iter = keep_mask.iter().copied();
+        self.slot_conv.retain(|_| mask_iter.next() == Some(true));
+        let mut mask_iter = keep_mask.iter().copied();
+        self.slot_bytes.retain(|_| mask_iter.next() == Some(true));
+        let mut mask_iter = keep_mask.into_iter();
+        self.slot_follows.retain(|_| mask_iter.next() == Some(true));
+        self.words.retain(|_, list| renumber(list, &moved));
+        self.grams.retain(|_, list| renumber(list, &moved));
+        for slot_ref in self.key_to_slot.values_mut() {
+            *slot_ref = moved[*slot_ref].expect("live key");
         }
-        rows.extend(changed);
-        anyhow::ensure!(u32::try_from(rows.len()).is_ok(), "too many messages");
-        debug_assert!(rows.windows(2).all(|w| order(&w[0].0, &w[1].0).is_lt()));
-        debug_assert_eq!(
-            rows.iter().map(|r| r.0.key).collect::<HashSet<_>>().len(),
-            rows.len(),
-            "duplicate message key"
-        );
-        let (rows, sources): (Vec<_>, Vec<_>) = rows.into_iter().unzip();
-        self.apply_sorted(&rows, sources)
+        for conv in &mut self.convs {
+            for s in &mut conv.slots {
+                *s = moved[*s as usize].expect("live conv slot") as u32;
+            }
+        }
+        for (old_slot, new_conv, new_at) in to_reattach {
+            let slot_idx = moved[old_slot].expect("kept slot");
+            let old_day = self.slots[slot_idx].day;
+            let new_day = new_at.map(|t| t.date_naive());
+            if old_day != new_day {
+                self.remove_year(old_day);
+                self.add_year(new_day);
+            }
+            self.slots[slot_idx].at = new_at;
+            self.slots[slot_idx].day = new_day;
+            self.attach_to_conv(slot_idx, new_conv);
+        }
+        self.append_fresh(&rows, &fresh_rows, words, vectors, next);
+        Ok(changes)
+    }
+
+    fn append_fresh(
+        &mut self,
+        rows: &[KnownRow<'_>],
+        fresh_rows: &[usize],
+        words: HashMap<String, Vec<Posting>>,
+        vectors: Vec<Vec<f32>>,
+        base: usize,
+    ) {
+        let mut word_counts = vec![0u64; fresh_rows.len()];
+        for (word, mut list) in words {
+            for p in &mut list {
+                word_counts[p.slot as usize] += u64::from(p.count);
+                p.slot += base as u32;
+            }
+            self.words.entry(word).or_default().append(&mut list);
+        }
+        self.vectors.extend(vectors);
+        for (&row_idx, wcount) in fresh_rows.iter().zip(word_counts) {
+            let row = &rows[row_idx];
+            let text = row.text.expect("fresh text");
+            let slot_idx = self.slots.len();
+            let mut gcount = 0u64;
+            grams(text, |g| {
+                gcount += 1;
+                count(self.grams.entry(g).or_default(), slot_idx);
+            });
+            let speaker_words = label(text);
+            let speaker = self.intern_speaker(&speaker_words);
+            let day = row.at.map(|t| t.date_naive());
+            let (mentioned_periods, relative_dates) = extract_event_dates(text);
+            let profile = CognitiveProfile::from_text(text);
+            self.add_year(day);
+            let key: Arc<str> = Arc::from(row.key);
+            self.total_words += wcount;
+            self.total_grams += gcount;
+            self.key_to_slot.insert(Arc::clone(&key), slot_idx);
+            self.slots.push(Slot {
+                key,
+                digest: row.digest,
+                bytes: text.len(),
+                role: EvidenceSelection::role(text),
+                reply_label: exchange::Reply::parse(text),
+                words: wcount,
+                grams: gcount,
+                speaker_words,
+                speaker,
+                first_person: first_person(text),
+                conv: 0,
+                pos: 0,
+                at: row.at,
+                day,
+                mentioned_periods,
+                relative_dates,
+                follows: false,
+                dialogue_flags: exchange::dialogue_flags(text),
+                profile,
+            });
+            self.slot_words.push(wcount as u32);
+            self.slot_grams.push(gcount as u32);
+            self.slot_conv.push(0);
+            self.slot_bytes.push(text.len() as u32);
+            self.slot_follows.push(false);
+            self.attach_to_conv(slot_idx, row.conversation);
+        }
     }
 
     /// Lay out rows sorted by [order], where `sources` gives the slot that
     /// already holds each row's text, if any.
     fn apply_sorted(
         &mut self,
-        rows: &[KnownRow<'_>],
+        rows: &mut [KnownRow<'_>],
         sources: Vec<Option<usize>>,
     ) -> anyhow::Result<ConversationChanges> {
         let mut kept = vec![false; self.slots.len()];
@@ -519,15 +1366,25 @@ impl ConversationIndex {
                 None => anyhow::ensure!(row.text.is_some(), "text needed"),
             }
         }
-        let fresh = rows.iter().zip(&sources).filter(|(_, slot)| slot.is_none());
-        let fresh: Vec<_> = fresh
-            .filter_map(|(row, _)| Some((row.text?, row.digest)))
+        let mut fresh: Vec<_> = rows
+            .iter_mut()
+            .zip(&sources)
+            .filter(|(_, slot)| slot.is_none())
+            .filter_map(|(row, _)| Some((row.text?, row.digest, row.vector.take())))
             .collect();
-        let words = word_postings(fresh.iter().map(|(text, _)| *text))?;
-        let vectors = self.vectors(&fresh.iter().map(|(text, _)| *text).collect::<Vec<_>>())?;
+        let words = word_postings(fresh.iter().map(|&(text, _, _)| text))?;
+        let fresh_for_embed = fresh
+            .iter_mut()
+            .map(|(text, _, vec)| (*text, vec.take()))
+            .collect();
+        let vectors = self.vectors_for(fresh_for_embed)?;
 
         // Nothing below can fail, so the index never holds half an update.
         self.stamp = None;
+        self.exchange_layout.take();
+        if !fresh.is_empty() || kept.contains(&false) {
+            self.digest_slots.take();
+        }
         let mut next = 0;
         let moved: Vec<_> = kept
             .iter()
@@ -542,32 +1399,49 @@ impl ConversationIndex {
             kept: next,
         };
         if changes.removed > 0 {
-            let mut kept = kept.into_iter();
-            self.slots.retain(|_| kept.next() == Some(true));
+            self.seed_cache = SeedCache::default();
+            self.vectors.retain(&moved);
+            let mut kept_iter = kept.into_iter();
+            self.slots.retain(|_| kept_iter.next() == Some(true));
             self.words.retain(|_, list| renumber(list, &moved));
             self.grams.retain(|_, list| renumber(list, &moved));
         }
-        for ((text, digest), vector) in fresh.into_iter().zip(vectors) {
-            let slot = self.slots.len();
-            let mut total = 0.0;
+        self.vectors.extend(vectors);
+        for (text, digest, _) in fresh {
+            let slot_idx = self.slots.len();
+            let mut gcount = 0u64;
             grams(text, |g| {
-                total += 1.0;
-                count(self.grams.entry(g).or_default(), slot);
+                gcount += 1;
+                count(self.grams.entry(g).or_default(), slot_idx);
             });
+            let (mentioned_periods, relative_dates) = extract_event_dates(text);
+            let profile = CognitiveProfile::from_text(text);
             self.slots.push(Slot {
+                key: Arc::from(""),
                 digest,
                 bytes: text.len(),
-                words: 0.0,
-                grams: total,
-                speaker: label(text),
+                words: 0,
+                grams: gcount,
+                role: EvidenceSelection::role(text),
+                reply_label: exchange::Reply::parse(text),
+                speaker_words: label(text),
+                speaker: None,
                 first_person: first_person(text),
-                vector,
+                conv: 0,
+                pos: 0,
+                at: None,
+                day: None,
+                mentioned_periods,
+                relative_dates,
+                follows: false,
+                dialogue_flags: exchange::dialogue_flags(text),
+                profile,
             });
         }
         for (word, mut list) in words {
             for p in &mut list {
                 p.slot += next as u32;
-                self.slots[p.slot as usize].words += f64::from(p.count);
+                self.slots[p.slot as usize].words += u64::from(p.count);
             }
             self.words.entry(word).or_default().append(&mut list);
         }
@@ -580,26 +1454,53 @@ impl ConversationIndex {
         Ok(changes)
     }
 
-    /// One unit vector per text, or empty ones without an embedder.
-    fn vectors(&self, texts: &[&str]) -> anyhow::Result<Vec<Vec<f32>>> {
-        let Some(embedder) = self.embedder.as_ref().filter(|_| !texts.is_empty()) else {
-            return Ok(vec![Vec::new(); texts.len()]);
+    pub(crate) fn vector_width(&self) -> Option<usize> {
+        self.vectors.width()
+    }
+
+    /// One unit vector per text, reusing any precomputed cached vector before
+    /// falling back to `self.embedder`. No rows without an embedder.
+    fn vectors_for(&self, fresh: Vec<(&str, Option<Vec<f32>>)>) -> anyhow::Result<Vec<Vec<f32>>> {
+        let Some(embedder) = self.embedder.as_ref().filter(|_| !fresh.is_empty()) else {
+            return Ok(Vec::new());
         };
-        let mut vectors = embedder.embed(texts)?;
-        anyhow::ensure!(vectors.len() == texts.len(), "one vector per text required");
-        let size = self
-            .slots
-            .first()
-            .map_or(vectors[0].len(), |slot| slot.vector.len());
+        let mut out: Vec<Option<Vec<f32>>> = Vec::with_capacity(fresh.len());
+        let mut missing_indices = Vec::new();
+        let mut missing_texts = Vec::new();
+        for (i, (text, pre)) in fresh.into_iter().enumerate() {
+            match pre {
+                Some(v) => out.push(Some(v)),
+                None => {
+                    out.push(None);
+                    missing_indices.push(i);
+                    missing_texts.push(text);
+                }
+            }
+        }
+        if !missing_texts.is_empty() {
+            let computed = embedder.embed(&missing_texts)?;
+            anyhow::ensure!(
+                computed.len() == missing_texts.len(),
+                "one vector per text required"
+            );
+            for (idx, vec) in missing_indices.into_iter().zip(computed) {
+                out[idx] = Some(vec);
+            }
+        }
+        let mut vectors: Vec<Vec<f32>> = out
+            .into_iter()
+            .map(|v| v.expect("filled above"))
+            .collect();
+        let size = self.vectors.width().unwrap_or(vectors[0].len());
         for vector in &mut vectors {
             unit(vector, size)?;
         }
         Ok(vectors)
     }
 
-    /// Lay out sorted rows. Every mean, boundary and position is recomputed,
-    /// because one arrival can change them for messages already indexed.
-    fn arrange(&mut self, rows: &[KnownRow<'_>], mut slot: impl FnMut(usize) -> usize) {
+    /// Lay out sorted rows in one linear pass (used on full builds / full
+    /// refreshes).
+    fn arrange(&mut self, rows: &[KnownRow<'_>], mut slot_of: impl FnMut(usize) -> usize) {
         let same = |a: &KnownRow<'_>, b: &KnownRow<'_>| {
             a.conversation.is_some() && a.conversation == b.conversation
         };
@@ -611,45 +1512,90 @@ impl ConversationIndex {
                     .get(i + 1)
                     .is_some_and(|next| same(&rows[i], next) && next.at == rows[i].at)
         };
-        self.messages.clear();
-        self.conversations.clear();
-        self.with_user.clear();
+        self.key_to_slot.clear();
+        self.convs.clear();
+        self.conv_words.clear();
+        self.conv_grams.clear();
+        self.named_convs.clear();
+        self.free_convs.clear();
+        self.active_convs = 0;
         self.speakers.clear();
-        let mut speakers: HashMap<&[String], usize> = HashMap::new();
-        self.places = vec![0; self.slots.len()];
-        self.word_lengths = Lengths::default();
-        self.gram_lengths = Lengths::default();
+        self.speaker_ids.clear();
+        self.speaker_counts.clear();
+        self.speaker_terms.clear();
+        self.years.clear();
+        self.obs_days.clear();
+        self.total_words = 0;
+        self.total_grams = 0;
+        let n = self.slots.len();
+        self.slot_words.resize(n, 0);
+        self.slot_grams.resize(n, 0);
+        self.slot_conv.resize(n, 0);
+        self.slot_bytes.resize(n, 0);
+        self.slot_follows.resize(n, false);
         for (i, row) in rows.iter().enumerate() {
             let joined = i > 0 && same(&rows[i - 1], row);
-            let slot = slot(i);
+            let s = slot_of(i);
             if !joined {
-                self.conversations.push(row.conversation.map(str::to_owned));
-                self.with_user.push(false);
+                let idx = self.convs.len();
+                self.convs.push(Conv {
+                    id: row.conversation.map(str::to_owned),
+                    slots: Vec::new(),
+                    words: 0,
+                    grams: 0,
+                    user_count: 0,
+                    labeled_count: 0,
+                });
+                self.conv_words.push(0);
+                self.conv_grams.push(0);
+                self.active_convs += 1;
+                if let Some(name) = row.conversation {
+                    self.named_convs.insert(name.to_owned(), idx);
+                }
             }
-            let label = &self.slots[slot].speaker;
-            let speaker = (!label.is_empty()).then(|| {
-                *speakers.entry(label.as_slice()).or_insert_with(|| {
-                    self.speakers.push(label.clone());
-                    self.speakers.len() - 1
-                })
-            });
-            *self.with_user.last_mut().expect("started") |= is_user(label);
-            self.places[slot] = i;
-            self.word_lengths.push(self.slots[slot].words, joined);
-            self.gram_lengths.push(self.slots[slot].grams, joined);
-            self.messages.push(Message {
-                key: row.key.to_owned(),
-                slot,
-                bytes: self.slots[slot].bytes,
-                conversation: self.conversations.len() - 1,
-                speaker,
-                follows: joined && placed(i - 1) && placed(i),
-                at: row.at,
-                day: row.at.map(|at| at.date_naive()),
-            });
+            let conv_idx = self.convs.len() - 1;
+            let speaker_words = self.slots[s].speaker_words.clone();
+            let speaker = self.intern_speaker(&speaker_words);
+            let day = row.at.map(|at| at.date_naive());
+            self.add_year(day);
+            let follows = joined && placed(i - 1) && placed(i);
+            let pos = self.convs[conv_idx].slots.len();
+            self.convs[conv_idx].slots.push(s as u32);
+            let w = self.slots[s].words;
+            let g = self.slots[s].grams;
+            self.convs[conv_idx].words += w;
+            self.convs[conv_idx].grams += g;
+            self.conv_words[conv_idx] = self.convs[conv_idx].words as u32;
+            self.conv_grams[conv_idx] = self.convs[conv_idx].grams as u32;
+            if is_user(&speaker_words) {
+                self.convs[conv_idx].user_count += 1;
+            }
+            if !speaker_words.is_empty() {
+                self.convs[conv_idx].labeled_count += 1;
+            }
+            self.total_words += w;
+            self.total_grams += g;
+            let key: Arc<str> = if self.slots[s].key.as_ref() == row.key {
+                Arc::clone(&self.slots[s].key)
+            } else {
+                Arc::from(row.key)
+            };
+            self.key_to_slot.insert(Arc::clone(&key), s);
+            let bytes = self.slots[s].bytes;
+            let slot = &mut self.slots[s];
+            slot.key = key;
+            slot.speaker = speaker;
+            slot.conv = conv_idx;
+            slot.pos = pos;
+            slot.at = row.at;
+            slot.day = day;
+            slot.follows = follows;
+            self.slot_words[s] = w as u32;
+            self.slot_grams[s] = g as u32;
+            self.slot_conv[s] = conv_idx as u32;
+            self.slot_bytes[s] = bytes as u32;
+            self.slot_follows[s] = follows;
         }
-        self.word_lengths.relative();
-        self.gram_lengths.relative();
     }
 
     pub(crate) fn unchanged(&self) -> ConversationChanges {
@@ -683,6 +1629,36 @@ impl ConversationIndex {
         self.date_cue
     }
 
+    /// Let [Self::search] favor messages that *mention* a month, day or
+    /// relative date ("yesterday", "tomorrow", "last month", "next month")
+    /// resolving to the period the question names — even when the message was
+    /// saved in an earlier period (e.g. a January message planning an event
+    /// "this coming February"). Off by default. Separate from
+    /// [`Self::set_date_cue`], which matches observation time.
+    pub fn set_event_date_cue(&mut self, on: bool) {
+        self.event_date_cue = on;
+    }
+
+    pub fn has_event_date_cue(&self) -> bool {
+        self.event_date_cue
+    }
+
+    /// Prevent unlabeled notes grouped into one episode (no message carrying a
+    /// leading speaker label) from bleeding neighbor or whole-episode scores
+    /// into each other. Labeled chats retain full neighbor and conversation
+    /// propagation. Off by default.
+    pub fn set_isolate_notes(&mut self, on: bool) {
+        self.isolate_notes = on;
+    }
+
+    pub fn has_isolate_notes(&self) -> bool {
+        self.isolate_notes
+    }
+
+    pub fn embedder_model_id(&self) -> Option<&str> {
+        self.embedder_model_id.as_deref()
+    }
+
     pub fn has_embedder(&self) -> bool {
         self.embedder.is_some()
     }
@@ -701,29 +1677,130 @@ impl ConversationIndex {
         max_messages: usize,
         max_bytes: usize,
     ) -> anyhow::Result<Vec<ConversationMatch>> {
+        self.search_prepared(&ConversationQuery::new(query), max_messages, max_bytes)
+    }
+
+    /// Like [`Self::search`], sharing query analysis with other probes.
+    pub fn search_prepared(
+        &self,
+        prepared: &ConversationQuery<'_>,
+        max_messages: usize,
+        max_bytes: usize,
+    ) -> anyhow::Result<Vec<ConversationMatch>> {
+        self.candidate_pool(prepared, max_messages, max_bytes, 0, EvidenceSelection::All)
+    }
+
+    /// The top ranked evidence, extending a fixed fusion pool only when the
+    /// byte budget would exclude candidates needed for a complete delivery.
+    /// Pass depth zero for a budgeted lexical search with no extra seeds.
+    pub fn candidate_pool(
+        &self,
+        prepared: &ConversationQuery<'_>,
+        max_messages: usize,
+        max_bytes: usize,
+        depth: usize,
+        selection: EvidenceSelection,
+    ) -> anyhow::Result<Vec<ConversationMatch>> {
         if max_messages == 0 || max_bytes == 0 {
             return Ok(Vec::new());
         }
-        let Some(ranked) = self.rank(query, self.speaker_cue, self.date_cue)? else {
-            return Ok(Vec::new());
+        let dots = self.similarity(prepared.text)?;
+        self.candidate_pool_scored(prepared, max_messages, max_bytes, depth, selection, dots)
+    }
+
+    /// Raw similarities can also support an exchange. Consume the buffer
+    /// here only after any other readers have finished with it.
+    fn candidate_pool_scored(
+        &self,
+        prepared: &ConversationQuery<'_>,
+        max_messages: usize,
+        max_bytes: usize,
+        depth: usize,
+        selection: EvidenceSelection,
+        dots: Option<Vec<f64>>,
+    ) -> anyhow::Result<Vec<ConversationMatch>> {
+        Ok(self
+            .candidate_pool_scored_with_extras(
+                prepared,
+                max_messages,
+                max_bytes,
+                depth,
+                selection,
+                dots,
+                &[],
+            )?
+            .0)
+    }
+
+    /// Like [`Self::candidate_pool_scored`], and also looks up exact direct
+    /// match scores for caller-supplied keys that fell below the top-`depth`
+    /// direct cutoff using the same single ranking pass.
+    pub(super) fn candidate_pool_scored_with_extras(
+        &self,
+        prepared: &ConversationQuery<'_>,
+        max_messages: usize,
+        max_bytes: usize,
+        depth: usize,
+        selection: EvidenceSelection,
+        dots: Option<Vec<f64>>,
+        extra_keys: &[&str],
+    ) -> anyhow::Result<(Vec<ConversationMatch>, HashMap<String, ConversationMatch>)> {
+        let Some(ranked) = self.rank(
+            prepared,
+            self.speaker_cue,
+            self.date_cue,
+            self.event_date_cue,
+            dots,
+        )?
+        else {
+            return Ok((Vec::new(), HashMap::new()));
         };
-        let shared = |i: usize| CONVERSATION * ranked.conversations[self.messages[i].conversation];
-        let found = |i: usize| ConversationMatch {
-            key: self.messages[i].key.clone(),
-            own: ranked.own[i],
-            meaning: ranked.meaning[i],
-            speaker: ranked.speaker[i],
-            date: ranked.date[i],
-            nearby: ranked.nearby[i],
-            conversation: shared(i),
+        let isolate = self.isolate_notes;
+        let shared = |s: usize| {
+            let c = self.slot_conv[s] as usize;
+            if prepared.direct_only || (isolate && self.convs[c].labeled_count == 0) {
+                0.0
+            } else {
+                CONVERSATION * ranked.conversations[c]
+            }
         };
-        let order: Vec<_> = (0..self.messages.len())
-            .filter(|&i| ranked.local(i) > 0.0)
-            .map(|i| (ranked.local(i) + shared(i), i))
-            .collect();
-        let cost = |i: usize| self.messages[i].bytes + 1;
-        let picked = pick(order, cost, max_messages, max_bytes);
-        Ok(picked.into_iter().map(found).collect())
+        let make_match = |s: usize| ConversationMatch {
+            key: self.slots[s].key.to_string(),
+            own: ranked.own[s],
+            meaning: ranked.meaning[s],
+            speaker: ranked.speaker[s],
+            date: ranked.date[s],
+            nearby: ranked.nearby[s],
+            conversation: shared(s),
+        };
+        let mut order = Vec::new();
+        ranked.active.visit(|s| {
+            let loc = ranked.local(s);
+            if loc > 0.0 && selection.accepts(&self.slots[s]) {
+                order.push((loc + shared(s), s));
+            }
+        });
+        let cost = |s: usize| self.slot_bytes[s] as usize + 1;
+        let tie = |a: usize, b: usize| self.cmp_slot_order(a, b);
+        let mut seen = HashSet::new();
+        let picked = pick_by(order, tie, cost, max_messages, max_bytes, depth, |s| {
+            selection == EvidenceSelection::All || seen.insert(self.slots[s].digest.as_bytes())
+        });
+        let mut extras = HashMap::new();
+        if !extra_keys.is_empty() {
+            let picked_set: HashSet<usize> = picked.iter().copied().collect();
+            for &key in extra_keys {
+                if let Some(&s) = self.key_to_slot.get(key) {
+                    if !picked_set.contains(&s)
+                        && selection.accepts(&self.slots[s])
+                        && ranked.local(s) > 0.0
+                    {
+                        extras.insert(self.slots[s].key.to_string(), make_match(s));
+                    }
+                }
+            }
+        }
+        Ok((picked.into_iter().map(make_match).collect(), extras))
     }
 
     /// Rank whole conversations by their combined text and best message.
@@ -734,21 +1811,30 @@ impl ConversationIndex {
         query: &str,
         limit: usize,
     ) -> anyhow::Result<Vec<ConversationRank<'_>>> {
-        let Some(ranked) = self.rank(query, false, false)? else {
+        let Some(ranked) = self.rank(
+            &ConversationQuery::new(query),
+            false,
+            false,
+            false,
+            self.similarity(query)?,
+        )?
+        else {
             return Ok(Vec::new());
         };
-        let mut best = vec![0.0_f64; self.conversations.len()];
-        for (i, message) in self.messages.iter().enumerate() {
-            best[message.conversation] = best[message.conversation].max(ranked.local(i));
-        }
+        let mut best = vec![0.0_f64; self.convs.len()];
+        ranked.active.visit(|s| {
+            let c = self.slot_conv[s] as usize;
+            best[c] = best[c].max(ranked.local(s));
+        });
         let mut order: Vec<_> = self
-            .conversations
+            .convs
             .iter()
             .zip(best.iter().zip(&ranked.conversations))
-            .filter_map(|(id, (best, whole))| {
+            .filter_map(|(conv, (best, whole))| {
+                let id = conv.id.as_deref()?;
                 let score = best + whole;
                 (score > 0.0).then_some(ConversationRank {
-                    conversation: id.as_deref()?,
+                    conversation: id,
                     score,
                 })
             })
@@ -761,82 +1847,1986 @@ impl ConversationIndex {
         Ok(order)
     }
 
-    fn rank(&self, query: &str, speakers: bool, dates: bool) -> anyhow::Result<Option<Ranked>> {
-        let content = content_words(query);
-        let (n, c) = (self.messages.len(), self.conversations.len());
+    /// Borrow the canonical key already owned by the visible, current index.
+    pub fn indexed_key(&self, key: &str) -> Option<&str> {
+        self.key_to_slot.get_key_value(key).map(|(k, _)| k.as_ref())
+    }
+
+    /// Whether `key` contains every content word of the query, by the same
+    /// stems as the direct search. False if the query has none. A word no
+    /// visible record contains makes it false for every key.
+    pub fn has_every_word(
+        &self,
+        prepared: &ConversationQuery<'_>,
+        key: &str,
+    ) -> anyhow::Result<bool> {
+        let Some(&slot) = self.key_to_slot.get(key) else {
+            return Ok(false);
+        };
+        let terms = &prepared.tokens()?.terms;
+        Ok(!terms.is_empty()
+            && terms.iter().all(|(stem, _)| {
+                self.words.get(stem.as_str()).is_some_and(|list| {
+                    list.binary_search_by_key(&(slot as u32), |p| p.slot)
+                        .is_ok()
+                })
+            }))
+    }
+
+    /// Eligible identity for a second pass after other channels nominate
+    /// candidates. This borrows only the visibility-scoped index.
+    pub fn evidence_digest(&self, key: &str, selection: EvidenceSelection) -> Option<&[u8; 32]> {
+        let slot = &self.slots[*self.key_to_slot.get(key)?];
+        selection.accepts(slot).then_some(slot.digest.as_bytes())
+    }
+
+    /// UTF-8 byte cost (`bytes + 1`) used by conversation delivery budgets.
+    pub fn byte_cost(&self, key: &str) -> Option<usize> {
+        let &s = self.key_to_slot.get(key)?;
+        Some(self.slot_bytes[s] as usize + 1)
+    }
+
+    /// Precomputed compact cognitive profile for `key` (O(1), zero text read).
+    pub fn slot_profile(&self, key: &str) -> Option<CognitiveProfile> {
+        let &s = self.key_to_slot.get(key)?;
+        Some(self.slots[s].profile)
+    }
+
+    /// Rank across the complete scoped history before selecting a prefix.
+    /// Profiles were computed on ingest. A fresh store read verifies the
+    /// selected versions and supplies the evidence.
+    pub(crate) fn analogy_candidates(
+        &self,
+        target: &CognitiveProfile,
+        observed: blake3::Hash,
+        before: DateTime<Utc>,
+        active_session: Option<&str>,
+        linked: &HashSet<String>,
+        limit: usize,
+    ) -> Vec<(&str, blake3::Hash, f64)> {
+        let mut scored: Vec<_> = self
+            .slots
+            .iter()
+            .filter_map(|slot| {
+                let profile = &slot.profile;
+                if profile.action_type != target.action_type
+                    || profile.assertiveness < 0.4
+                    || slot.at? >= before
+                    || slot.digest == observed
+                    || (active_session.is_some()
+                        && self.convs[slot.conv].id.as_deref() == active_session)
+                    || (!linked.is_empty() && linked.contains(slot.key.as_ref()))
+                {
+                    return None;
+                }
+                let similarity = target.structural_similarity(profile);
+                (similarity >= 0.72).then_some((slot.key.as_ref(), slot.digest, similarity))
+            })
+            .collect();
+        let rank = |a: &(&str, blake3::Hash, f64), b: &(&str, blake3::Hash, f64)| {
+            b.2.total_cmp(&a.2).then_with(|| a.0.cmp(b.0))
+        };
+        if scored.len() > limit {
+            scored.select_nth_unstable_by(limit, rank);
+            scored.truncate(limit);
+        }
+        scored.sort_unstable_by(rank);
+        scored
+    }
+
+    /// O(1) lookup of the immediate next turn (`pos + 1`) in the same named
+    /// conversation, returning `(next_key, next_profile, unambiguously_follows)`.
+    /// Used for Cognitive Q->A Resonance Transfer and ACR reply handoffs.
+    pub fn next_in_conversation(&self, key: &str) -> Option<(&str, CognitiveProfile, bool)> {
+        let &s = self.key_to_slot.get(key)?;
+        let c = self.slot_conv[s] as usize;
+        let conv = &self.convs[c];
+        if conv.id.is_none() || (self.isolate_notes && conv.labeled_count == 0) {
+            return None;
+        }
+        let next_pos = self.slots[s].pos + 1;
+        let &ns = conv.slots.get(next_pos)?;
+        let next_slot = &self.slots[ns as usize];
+        if next_slot.at.is_none() {
+            return None;
+        }
+        Some((next_slot.key.as_ref(), next_slot.profile, next_slot.follows))
+    }
+
+    /// Conversation slot index and whether it belongs to a named conversation
+    /// (excluding unlabeled isolated notes) for soft submodular episode diversity.
+    pub fn slot_episode_group(&self, key: &str) -> Option<usize> {
+        let &s = self.key_to_slot.get(key)?;
+        let c = self.slot_conv[s] as usize;
+        let conv = &self.convs[c];
+        if conv.id.is_none() || (self.isolate_notes && conv.labeled_count == 0) {
+            return None;
+        }
+        Some(c)
+    }
+
+    /// Observation timestamp for `key`, if recorded.
+    pub fn slot_observed_at(&self, key: &str) -> Option<DateTime<Utc>> {
+        let &s = self.key_to_slot.get(key)?;
+        self.slots[s].at
+    }
+
+    /// Interned speaker ID for `key`, if labeled.
+    pub fn slot_speaker_id(&self, key: &str) -> Option<usize> {
+        let &s = self.key_to_slot.get(key)?;
+        self.slots[s].speaker
+    }
+
+    /// Whether each key's speaker matches (`Some(true)`), opposes (`Some(false)`),
+    /// or is neutral (`None`) with respect to the query's target speaker — honoring
+    /// both named speakers and `User`/`Assistant` role polarity.
+    pub fn speaker_alignment_for_keys(&self, query: &str, keys: &[&str]) -> Vec<Option<bool>> {
+        let align = self.speaker_alignment(query);
+        keys.iter().copied().map(align).collect()
+    }
+
+    /// Resolve the speaker once, including for individual reply probes.
+    /// The closure borrows this index so a speaker ID cannot cross scopes.
+    pub fn speaker_alignment(&self, query: &str) -> impl Fn(&str) -> Option<bool> + '_ {
+        let ctx = self.speaker_cue.then(|| self.speaker_context(query));
+        move |key| {
+            let ctx = ctx.as_ref()?;
+            self.slot_speaker_alignment(*self.key_to_slot.get(key)?, ctx)
+        }
+    }
+
+    /// Indices within `keys` whose text *explicitly mentions* a calendar period
+    /// (or relative date resolved against observation day) matching a date
+    /// period named in `query`. Returns empty immediately when `query` names no
+    /// calendar period.
+    pub fn mentioned_date_matches(&self, query: &str, keys: &[&str]) -> HashSet<usize> {
+        self.mentioned_date_matches_prepared(&ConversationQuery::new(query), keys)
+    }
+
+    pub fn mentioned_date_matches_prepared(
+        &self,
+        query: &ConversationQuery<'_>,
+        keys: &[&str],
+    ) -> HashSet<usize> {
+        let named = query.named();
+        if named.is_empty() {
+            return HashSet::new();
+        }
+        let mut matched = HashSet::new();
+        for (i, &key) in keys.iter().enumerate() {
+            if let Some(&s) = self.key_to_slot.get(key) {
+                if slot_mentions_period(&self.slots[s], named) {
+                    matched.insert(i);
+                }
+            }
+        }
+        matched
+    }
+
+    /// Indices within `keys` whose observation day (`slot.day`) falls inside a
+    /// calendar period named in `query`. Returns empty when `query` names no
+    /// calendar period or when the corpus spans fewer than two distinct months.
+    pub fn observed_date_matches(&self, query: &str, keys: &[&str]) -> HashSet<usize> {
+        self.observed_date_matches_prepared(&ConversationQuery::new(query), keys)
+    }
+
+    pub fn observed_date_matches_prepared(
+        &self,
+        query: &ConversationQuery<'_>,
+        keys: &[&str],
+    ) -> HashSet<usize> {
+        let named = query.named();
+        if named.is_empty() {
+            return HashSet::new();
+        }
+        let multi_month = match (self.obs_days.first_key_value(), self.obs_days.last_key_value()) {
+            (Some((first, _)), Some((last, _))) => {
+                (first.year(), first.month()) != (last.year(), last.month())
+            }
+            _ => false,
+        };
+        if !multi_month {
+            return HashSet::new();
+        }
+        let mut matched = HashSet::new();
+        for (i, &key) in keys.iter().enumerate() {
+            if let Some(&s) = self.key_to_slot.get(key) {
+                if let Some(obs) = self.slots[s].day {
+                    let obs_p = (obs.month(), Some(obs.day()), Some(obs.year()));
+                    if named.iter().any(|&qp| period_matches(obs_p, qp, Some(obs))) {
+                        matched.insert(i);
+                    }
+                }
+            }
+        }
+        matched
+    }
+
+    /// Relative temporal-window resonance in `[0.0, 1.0]` for each candidate key,
+    /// resolving explicit relative query windows (`"in the past two weeks"`,
+    /// `"a month ago"`, `"last week"`, `"recently"`) strictly against `now` and
+    /// the corpus's actual observation span.
+    ///
+    /// Returns all zeros when the query expresses no relative temporal window or
+    /// when the corpus does not span wider than the requested window.
+    pub fn relative_time_window_scores(
+        &self,
+        query: &str,
+        now: DateTime<Utc>,
+        keys: &[&str],
+    ) -> Vec<f64> {
+        self.relative_time_window_scores_prepared(&ConversationQuery::new(query), now, keys)
+    }
+
+    pub fn relative_time_window_scores_prepared(
+        &self,
+        query: &ConversationQuery<'_>,
+        now: DateTime<Utc>,
+        keys: &[&str],
+    ) -> Vec<f64> {
+        let mut out = vec![0.0_f64; keys.len()];
+        if keys.is_empty() || self.slots.is_empty() {
+            return out;
+        }
+        let Some(cue) = parse_relative_time_cue(query.text) else {
+            return out;
+        };
+
+        let (Some((&min_day, _)), Some((&max_day, _))) =
+            (self.obs_days.first_key_value(), self.obs_days.last_key_value())
+        else {
+            return out;
+        };
+        let span_days = (max_day - min_day).num_days() as f64;
+        if span_days <= 0.0 {
+            return out;
+        }
+        let now_day = now.date_naive();
+        let now_gap_days = (now_day - max_day).num_days() as f64;
+
+        match cue {
+            RelativeTimeCue::LookbackDays(w) => {
+                if now_gap_days < -1.0 || now_gap_days > 30.0 || span_days < w * 1.20 {
+                    return out;
+                }
+                let hard_end = w + 1.5;
+                let fade_end = w * 1.35 + 3.0;
+                for (i, &key) in keys.iter().enumerate() {
+                    if let Some(&s) = self.key_to_slot.get(key) {
+                        if let Some(at) = self.slots[s].at {
+                            let age = (now - at).num_seconds() as f64 / 86_400.0;
+                            if age >= -0.5 && age <= hard_end {
+                                out[i] = 1.0;
+                            } else if age > hard_end && age < fade_end {
+                                out[i] = ((fade_end - age) / (fade_end - hard_end)).clamp(0.0, 1.0);
+                            }
+                        }
+                    }
+                }
+            }
+            RelativeTimeCue::PointAgoDays(target) => {
+                if now_gap_days < -1.0 || now_gap_days > 30.0 || span_days < target * 1.20 {
+                    return out;
+                }
+                let tol = (target * 0.55).max(4.5);
+                for (i, &key) in keys.iter().enumerate() {
+                    if let Some(&s) = self.key_to_slot.get(key) {
+                        if let Some(at) = self.slots[s].at {
+                            let age = (now - at).num_seconds() as f64 / 86_400.0;
+                            if age >= -0.5 {
+                                let diff = (age - target).abs();
+                                if diff < tol {
+                                    out[i] = (1.0 - diff / tol).clamp(0.0, 1.0);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            RelativeTimeCue::QualitativeRecent => {
+                if span_days < 14.0 || !query.named().is_empty() {
+                    return out;
+                }
+                for (i, &key) in keys.iter().enumerate() {
+                    if let Some(&s) = self.key_to_slot.get(key) {
+                        if let Some(day) = self.slots[s].day {
+                            let rel = ((day - min_day).num_days() as f64 / span_days).clamp(0.0, 1.0);
+                            out[i] = 0.55 * rel * rel;
+                        }
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// Compute distinctive query content facets (up to 8 highest-IDF non-stopword,
+    /// non-speaker stems) and per-candidate coverage bitmasks across `keys`, optionally
+    /// folding in bridged query terms (e.g., from `concept_bridge_probe`).
+    pub fn query_facet_coverage(
+        &self,
+        query: &str,
+        keys: &[&str],
+        extra_concept_terms: &[(usize, &str)],
+    ) -> anyhow::Result<QueryFacetCoverage> {
+        self.query_facet_coverage_prepared(
+            &ConversationQuery::new(query),
+            keys,
+            extra_concept_terms,
+        )
+    }
+
+    /// Like [`Self::query_facet_coverage`], sharing query analysis with other probes.
+    pub fn query_facet_coverage_prepared(
+        &self,
+        prepared: &ConversationQuery<'_>,
+        keys: &[&str],
+        extra_concept_terms: &[(usize, &str)],
+    ) -> anyhow::Result<QueryFacetCoverage> {
+        let n = self.slots.len();
+        if n == 0 || keys.is_empty() {
+            return Ok(QueryFacetCoverage::default());
+        }
+        let raw_terms = &prepared.tokens()?.terms;
+        let min_idf = if n >= 100 {
+            3.30
+        } else if n >= 40 {
+            2.40
+        } else {
+            0.05
+        };
+        let mut facets: Vec<(&str, f64, &[Posting])> = Vec::new();
+        for (stem, _) in raw_terms {
+            if stem.len() < 3 || ROLES.contains(&stem.as_str()) || self.speaker_terms.contains(stem)
+            {
+                continue;
+            }
+            let Some(list) = self.words.get(stem.as_str()) else {
+                continue;
+            };
+            if list.is_empty() {
+                continue;
+            }
+            let w = idf(n as f64, list.len());
+            if w < min_idf {
+                continue;
+            }
+            facets.push((stem, w, list.as_slice()));
+        }
+        if facets.len() < 2 {
+            return Ok(QueryFacetCoverage::default());
+        }
+        facets.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(b.0)));
+        facets.truncate(8);
+
+        let mut slot_to_cand: HashMap<u32, usize> = HashMap::with_capacity(keys.len());
+        let mut cand_slots: Vec<(usize, u32)> = Vec::with_capacity(keys.len());
+        for (ci, &k) in keys.iter().enumerate() {
+            if let Some(&s) = self.key_to_slot.get(k) {
+                let s32 = s as u32;
+                slot_to_cand.insert(s32, ci);
+                cand_slots.push((ci, s32));
+            }
+        }
+
+        let mut candidate_masks = vec![0u32; keys.len()];
+        let mut stem_to_bit: HashMap<&str, u32> = HashMap::with_capacity(facets.len());
+        for (fi, (stem, _, postings)) in facets.iter().enumerate() {
+            let bit = 1u32 << fi;
+            stem_to_bit.insert(stem, bit);
+            if postings.len() <= cand_slots.len().saturating_mul(4) {
+                for p in *postings {
+                    if let Some(&ci) = slot_to_cand.get(&p.slot) {
+                        candidate_masks[ci] |= bit;
+                    }
+                }
+            } else {
+                for &(ci, s32) in &cand_slots {
+                    if postings.binary_search_by_key(&s32, |p| p.slot).is_ok() {
+                        candidate_masks[ci] |= bit;
+                    }
+                }
+            }
+        }
+
+        if !extra_concept_terms.is_empty() {
+            if let Ok(stem_map) = lexicon_stem_cache() {
+                for &(ci, raw_q_term) in extra_concept_terms {
+                    if ci >= candidate_masks.len() {
+                        continue;
+                    }
+                    let low = raw_q_term.to_ascii_lowercase();
+                    if let Some(stem) = stem_map.get(low.as_str()) {
+                        if let Some(&bit) = stem_to_bit.get(stem.as_str()) {
+                            candidate_masks[ci] |= bit;
+                        }
+                    } else if let Some(&bit) = stem_to_bit.get(low.as_str()) {
+                        candidate_masks[ci] |= bit;
+                    }
+                }
+            }
+        }
+
+        Ok(QueryFacetCoverage {
+            facet_idfs: facets.into_iter().map(|(_, w, _)| w).collect(),
+            candidate_masks,
+        })
+    }
+
+    /// Deterministic, zero-LLM, zero-neural irregular-morphology and directional
+    /// concept-lattice probe over the already-scoped inverted index.
+    ///
+    /// Strictly speaker-gated when the query names a person, IDF-weighted,
+    /// declarative-only (never rescues pure questions), and excludes terms
+    /// already matched verbatim in the query so exact lexical hits stay primary.
+    pub fn concept_bridge_probe(
+        &self,
+        query: &str,
+        max_results: usize,
+    ) -> anyhow::Result<Vec<ConceptBridgeHit>> {
+        self.concept_bridge_probe_prepared(&ConversationQuery::new(query), max_results)
+    }
+
+    /// Like [`Self::concept_bridge_probe`], sharing query analysis with other probes.
+    pub fn concept_bridge_probe_prepared(
+        &self,
+        prepared: &ConversationQuery<'_>,
+        max_results: usize,
+    ) -> anyhow::Result<Vec<ConceptBridgeHit>> {
+        let query = prepared.text;
+        let n = self.slots.len();
+        if n == 0 || max_results == 0 {
+            return Ok(Vec::new());
+        }
+        let expansions = expand_query_terms(query);
+        if expansions.is_empty() {
+            return Ok(Vec::new());
+        }
+        let raw_q_terms = prepared.tokens()?;
+        let stem_map = lexicon_stem_cache()?;
+
+        let morph_df_cap = ((n as f64 * 0.14) as usize).max(16);
+        let concept_df_cap = ((n as f64 * 0.08) as usize).max(14);
+        let min_concept_idf = if n >= 40 { 2.35 } else { 0.05 };
+        let min_morph_idf = if n >= 40 { 1.40 } else { 0.05 };
+
+        // Visit stems in a fixed order. This fixes both floating-point addition
+        // order and the winning witness when two contributions tie.
+        let mut targets: BTreeMap<String, (f64, String, bool, &[Posting])> = BTreeMap::new();
+        for exp in expansions {
+            let Some(stem) = stem_map.get(exp.target_term).cloned() else {
+                continue;
+            };
+            if stem.len() < 3
+                || raw_q_terms.contains(&stem)
+                || ROLES.contains(&stem.as_str())
+                || self.speaker_terms.contains(&stem)
+            {
+                continue;
+            }
+            let Some(list) = self.words.get(stem.as_str()) else {
+                continue;
+            };
+            let is_morph = exp.kind == ExpansionKind::Morphology;
+            let df_cap = if is_morph {
+                morph_df_cap
+            } else {
+                concept_df_cap
+            };
+            if list.is_empty() || list.len() > df_cap {
+                continue;
+            }
+            let w = idf(n as f64, list.len());
+            if w < if is_morph { min_morph_idf } else { min_concept_idf } {
+                continue;
+            }
+            let eff_w = w * exp.weight;
+            match targets.get_mut(&stem) {
+                Some(prev) if eff_w > prev.0 => {
+                    *prev = (eff_w, exp.source_term, is_morph, list.as_slice());
+                }
+                Some(_) => {}
+                None => {
+                    targets.insert(stem, (eff_w, exp.source_term, is_morph, list.as_slice()));
+                }
+            }
+        }
+        if targets.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let msg_word_mean = (self.total_words as f64).max(1.0) / n as f64;
+        let speaker_ctx = self.speaker_cue.then(|| self.speaker_context(query));
+
+        // slot -> (total_score, best_contrib, hit_count, best_query_term, best_stem, any_morph)
+        let mut acc: HashMap<usize, (f64, f64, usize, String, String, bool)> = HashMap::new();
+        for (stem, (eff_w, q_term, is_morph, list)) in targets {
+            for p in list {
+                let s = p.slot as usize;
+                let slot = &self.slots[s];
+                if slot.profile.is_question || slot.profile.assertiveness < 0.45 {
+                    continue;
+                }
+                let spk_mult = match &speaker_ctx {
+                    Some(ctx) => match self.slot_speaker_alignment(s, ctx) {
+                        Some(true) => 1.25,
+                        Some(false) => 0.25,
+                        None if ctx.anyone => 0.65,
+                        None => 1.0,
+                    },
+                    None => 1.0,
+                };
+                let contrib = eff_w
+                    * spk_mult
+                    * bm25(p.count as usize, f64::from(self.slot_words[s]) / msg_word_mean);
+                let entry = acc.entry(s).or_insert_with(|| {
+                    (0.0, 0.0, 0, q_term.clone(), stem.clone(), is_morph)
+                });
+                entry.0 += contrib;
+                entry.2 += 1;
+                entry.5 |= is_morph;
+                if contrib > entry.1 {
+                    entry.1 = contrib;
+                    entry.3 = q_term.clone();
+                    entry.4 = stem.clone();
+                }
+            }
+        }
+        if acc.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let max_idf = idf(n as f64, 1).max(0.5);
+        let min_conf = if n >= 40 { 0.18 } else { 0.05 };
+        let mut ranked: Vec<(usize, f64, String, String, bool)> = acc
+            .into_iter()
+            .filter_map(|(s, (total, best, count, q_term, stem, any_morph))| {
+                // Sublinear multi-target combination + mild multi-concept boost.
+                let sub = best + 0.40 * (total - best);
+                let multi_mult = if count >= 2 { 1.15 } else { 1.0 };
+                let scale = if any_morph {
+                    max_idf * 1.45
+                } else {
+                    max_idf * 1.85
+                };
+                let eff = sub * multi_mult;
+                let conf = (eff / (eff + scale)).clamp(0.0, 1.0);
+                (conf >= min_conf).then_some((s, conf, q_term, stem, any_morph))
+            })
+            .collect();
+        ranked.sort_unstable_by(|a, b| {
+            b.1.total_cmp(&a.1)
+                .then_with(|| self.cmp_slot_order(a.0, b.0))
+        });
+        ranked.truncate(max_results);
+
+        Ok(ranked
+            .into_iter()
+            .map(|(s, score, query_term, matched_term, is_morphology)| ConceptBridgeHit {
+                key: self.slots[s].key.to_string(),
+                score,
+                query_term,
+                matched_term,
+                is_morphology,
+            })
+            .collect())
+    }
+
+    /// Resolve blake3 content digests (e.g. from knowledge-graph `DocumentNode`
+    /// provenance) to indexed memory keys in this visibility-scoped index.
+    pub fn keys_for_digests(&self, digests: &[[u8; 32]]) -> Vec<String> {
+        if digests.is_empty() {
+            return Vec::new();
+        }
+        let postings = self
+            .digest_slots
+            .get_or_init(|| DigestSlots::build(&self.slots));
+        let mut found = Vec::new();
+        for digest in digests.iter().collect::<HashSet<_>>() {
+            if let Some(&head) = postings.heads.get(digest) {
+                let mut id = head;
+                while id != u32::MAX {
+                    found.push(id);
+                    id = postings.previous[id as usize];
+                }
+            }
+        }
+        // Match the original slot scan, independent of graph traversal order.
+        found.sort_unstable();
+        found
+            .into_iter()
+            .map(|s| self.slots[s as usize].key.to_string())
+            .collect()
+    }
+
+    fn ordered_span(&self, group: usize, from: usize, to: usize) -> bool {
+        let slots = &self.convs[group].slots;
+        (from + 1..=to).all(|i| self.slot_follows[slots[i] as usize])
+    }
+
+    /// Generate Shazam-style query landmark hashes for persisted SQLite
+    /// constellation lookup over rare content terms in `query`.
+    pub fn query_landmark_hashes(&self, query: &str) -> anyhow::Result<Vec<String>> {
+        self.query_landmark_hashes_prepared(&ConversationQuery::new(query))
+    }
+
+    /// Like [`Self::query_landmark_hashes`], sharing query analysis with other probes.
+    pub fn query_landmark_hashes_prepared(
+        &self,
+        prepared: &ConversationQuery<'_>,
+    ) -> anyhow::Result<Vec<String>> {
+        let mut hashes = Vec::new();
+        self.visit_query_landmarks(prepared, |hash, _, _, _| hashes.push(hash))?;
+        Ok(hashes)
+    }
+
+    fn visit_query_landmarks<'a>(
+        &self,
+        prepared: &'a ConversationQuery<'_>,
+        mut visit: impl FnMut(String, &'a str, &'a str, &'static str),
+    ) -> anyhow::Result<()> {
+        let n = self.slots.len();
+        if n < 2 {
+            return Ok(());
+        }
+        let df_cap = ((n as f64 * 0.10) as usize).max(12);
+        let min_idf = if n >= 40 { 2.2 } else { 0.05 };
+        let raw_terms = &prepared.tokens()?.terms;
+        let mut terms: Vec<&str> = Vec::new();
+        for (term, _) in raw_terms {
+            if terms.len() >= 10
+                || term.len() < 3
+                || ROLES.contains(&term.as_str())
+                || self.speaker_terms.contains(term)
+            {
+                continue;
+            }
+            if let Some(list) = self.words.get(term.as_str()) {
+                if !list.is_empty() && list.len() <= df_cap && idf(n as f64, list.len()) >= min_idf
+                {
+                    terms.push(term);
+                }
+            }
+        }
+        if terms.len() < 2 {
+            return Ok(());
+        }
+        for i in 0..terms.len() {
+            for j in (i + 1)..terms.len() {
+                for bucket in ["near", "mid", "wide", "cross"] {
+                    let hash = crate::fingerprint::make_landmark_constellation_hash(
+                        terms[i], terms[j], bucket,
+                    );
+                    visit(hash, terms[i], terms[j], bucket);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// A stored hash is only a nomination. Recover its two actual terms and
+    /// recheck the positions, order, gap, isolation and split evidence now.
+    pub(crate) fn persisted_landmark_hits(
+        &self,
+        prepared: &ConversationQuery<'_>,
+        max_gap: usize,
+        limit: usize,
+        load: impl FnOnce(&[String]) -> anyhow::Result<Vec<(String, String, String)>>,
+    ) -> anyhow::Result<Vec<ConstellationHit>> {
+        let mut hashes = Vec::new();
+        let mut terms = HashMap::new();
+        self.visit_query_landmarks(prepared, |hash, left, right, bucket| {
+            hashes.push(hash.clone());
+            terms.insert(hash, (left, right, bucket));
+        })?;
+        if hashes.is_empty() {
+            return Ok(Vec::new());
+        }
+        let has = |word: &str, slot: usize| {
+            self.words[word]
+                .binary_search_by_key(&(slot as u32), |p| p.slot)
+                .is_ok()
+        };
+        let mut shared = HashMap::new();
+        let mut hits = HashMap::<usize, (usize, ConstellationHit)>::new();
+        for (ka, kb, hash) in load(&hashes)? {
+            let Some(&(left, right, bucket)) = terms.get(&hash) else {
+                continue;
+            };
+            let (Some(&a), Some(&b)) = (
+                self.key_to_slot.get(ka.as_str()),
+                self.key_to_slot.get(kb.as_str()),
+            ) else {
+                continue;
+            };
+            let Some(group) = self.slot_episode_group(&ka) else {
+                continue;
+            };
+            let start = self.slots[a].pos;
+            let end = self.slots[b].pos;
+            let gap = end.saturating_sub(start);
+            if self.slots[b].conv != group
+                || gap == 0
+                || gap > max_gap
+                || crate::fingerprint::landmark_gap_bucket(gap) != bucket
+                || !self.ordered_span(group, start, end)
+            {
+                continue;
+            }
+            let (ta, tb) = if has(left, a) && has(right, b) {
+                (left, right)
+            } else if has(right, a) && has(left, b) {
+                (right, left)
+            } else {
+                continue;
+            };
+            // A single current message containing both terms supersedes
+            // this split nomination, just as in the live probe.
+            if *shared
+                .entry((left, right))
+                .or_insert_with(|| self.words[left].iter().any(|p| has(right, p.slot as usize)))
+            {
+                continue;
+            }
+            for (me, partner, anchor, target) in [(a, b, ta, tb), (b, a, tb, ta)] {
+                let partner_key = self.slots[partner].key.as_ref();
+                let make = || ConstellationHit {
+                    key: self.slots[me].key.to_string(),
+                    score: 0.0,
+                    anchor_term: anchor.to_owned(),
+                    target_term: target.to_owned(),
+                    partner_key: partner_key.to_owned(),
+                    turn_gap: gap,
+                    same_episode: true,
+                };
+                let (count, hit) = hits.entry(me).or_insert_with(|| (0, make()));
+                *count += 1;
+                if (gap, partner_key, anchor, target)
+                    < (
+                        hit.turn_gap,
+                        hit.partner_key.as_str(),
+                        hit.anchor_term.as_str(),
+                        hit.target_term.as_str(),
+                    )
+                {
+                    *hit = make();
+                }
+            }
+        }
+        let mut matches: Vec<_> = hits
+            .into_values()
+            .map(|(count, mut hit)| {
+                hit.score = 0.85 * (count as f64 / (count as f64 + 1.5));
+                hit
+            })
+            .collect();
+        matches.sort_unstable_by(|a, b| b.score.total_cmp(&a.score).then(a.key.cmp(&b.key)));
+        matches.truncate(limit);
+        Ok(matches)
+    }
+
+    /// Extract durable Shazam-style landmark constellation rows
+    /// `(anchor_key, target_key, hash, gap_bucket)` across indexed episodes for
+    /// persistent SQLite storage.
+    pub fn extract_landmark_constellations(
+        &self,
+        max_turn_gap: usize,
+        max_pairs_per_conv: usize,
+    ) -> Vec<(String, String, String, &'static str)> {
+        let n = self.slots.len();
+        if n < 2 || max_turn_gap == 0 || max_pairs_per_conv == 0 {
+            return Vec::new();
+        }
+        let df_cap = ((n as f64 * 0.08) as usize).max(10);
+        let min_idf = if n >= 40 { 2.5 } else { 0.05 };
+        // Only the strongest term and one alternative can enter a pair.
+        // Borrow each word from the postings, even in very long transcripts.
+        let mut top = vec![[("", 0.0_f64); 2]; n];
+        let beats = |a: (&str, f64), b: (&str, f64)| a.1 > b.1 || (a.1 == b.1 && a.0 < b.0);
+        for (term, list) in &self.words {
+            if term.len() < 3
+                || list.is_empty()
+                || list.len() > df_cap
+                || ROLES.contains(&term.as_str())
+                || self.speaker_terms.contains(term)
+            {
+                continue;
+            }
+            let weight = idf(n as f64, list.len());
+            if weight < min_idf {
+                continue;
+            }
+            let candidate = (term.as_str(), weight);
+            for p in list {
+                let best = &mut top[p.slot as usize];
+                if beats(candidate, best[0]) {
+                    best[1] = best[0];
+                    best[0] = candidate;
+                } else if beats(candidate, best[1]) {
+                    best[1] = candidate;
+                }
+            }
+        }
+
+        let mut out = Vec::new();
+        let mut pairs = Vec::<(f64, usize, usize)>::new();
+        let first = |a: &(f64, usize, usize), b: &(f64, usize, usize)| {
+            b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2))
+        };
+        let batch = max_pairs_per_conv.saturating_mul(2).max(128);
+        for conv in &self.convs {
+            if conv.id.is_none()
+                || conv.slots.len() < 2
+                || (self.isolate_notes && conv.labeled_count == 0)
+            {
+                continue;
+            }
+            pairs.clear();
+            for (i, &anchor) in conv.slots.iter().enumerate() {
+                let (ta, wa) = top[anchor as usize][0];
+                if ta.is_empty() {
+                    continue;
+                }
+                let end = (i + 1).saturating_add(max_turn_gap).min(conv.slots.len());
+                for j in (i + 1)..end {
+                    let target = conv.slots[j] as usize;
+                    if !self.slot_follows[target] {
+                        break;
+                    }
+                    let (tb, wb) = top[target][usize::from(top[target][0].0 == ta)];
+                    if tb.is_empty() {
+                        continue;
+                    }
+                    let score = (wa * wb) / (1.0 + ((j - i) as f64).log2());
+                    pairs.push((score, i, j));
+                    if pairs.len() >= batch {
+                        pairs.select_nth_unstable_by(max_pairs_per_conv - 1, first);
+                        pairs.truncate(max_pairs_per_conv);
+                    }
+                }
+            }
+            if pairs.len() > max_pairs_per_conv {
+                pairs.select_nth_unstable_by(max_pairs_per_conv - 1, first);
+                pairs.truncate(max_pairs_per_conv);
+            }
+            pairs.sort_unstable_by(first);
+            // Allocate strings and hash only retained pairs.
+            for &(_, i, j) in &pairs {
+                let a = conv.slots[i] as usize;
+                let b = conv.slots[j] as usize;
+                let ta = top[a][0].0;
+                let tb = top[b][usize::from(top[b][0].0 == ta)].0;
+                let bucket = crate::fingerprint::landmark_gap_bucket(j - i);
+                out.push((
+                    self.slots[a].key.to_string(),
+                    self.slots[b].key.to_string(),
+                    crate::fingerprint::make_landmark_constellation_hash(ta, tb, bucket),
+                    bucket,
+                ));
+            }
+        }
+        out
+    }
+
+    /// Return the top `pool_limit` lexical+speaker+nearby+conversation candidates
+    /// without truncating to a tight byte cap, allowing downstream multi-channel
+    /// fusion (Spectrography, Constellation, ACR) to promote deep evidence.
+    pub fn lexical_pool(
+        &self,
+        query: &str,
+        pool_limit: usize,
+    ) -> anyhow::Result<Vec<ConversationMatch>> {
+        self.search(query, pool_limit, usize::MAX)
+    }
+
+    /// Shazam-style cross-memory temporal landmark constellation probe over the
+    /// already-scoped inverted word index. Finds pairs of distinct turns within
+    /// the same conversation (`1 <= turn_gap <= max_turn_gap`) carrying distinct
+    /// query landmarks (`q_u` on turn A, `q_v` on turn B) that do NOT already
+    /// co-occur on any single turn in the index, scoring them with sublinear
+    /// multi-pair accumulation and gentle length normalization.
+    pub fn constellation_probe(
+        &self,
+        query: &str,
+        max_turn_gap: usize,
+        max_results: usize,
+    ) -> anyhow::Result<Vec<ConstellationHit>> {
+        self.constellation_probe_prepared(&ConversationQuery::new(query), max_turn_gap, max_results)
+    }
+
+    /// Like [`Self::constellation_probe`], sharing query analysis with other probes.
+    pub fn constellation_probe_prepared(
+        &self,
+        prepared: &ConversationQuery<'_>,
+        max_turn_gap: usize,
+        max_results: usize,
+    ) -> anyhow::Result<Vec<ConstellationHit>> {
+        let query = prepared.text;
+        let n = self.slots.len();
+        if n < 2 || max_turn_gap == 0 || max_results == 0 {
+            return Ok(Vec::new());
+        }
+        let msg_word_mean = (self.total_words as f64).max(1.0) / n as f64;
+        let speaker_terms = &self.speaker_terms;
+        let raw_terms = &prepared.tokens()?.terms;
+        // Only pair genuine rare content landmarks (skip high-DF chatter words and speaker names).
+        let df_cap = ((n as f64 * 0.10) as usize).max(12);
+        let min_idf = if n >= 40 { 2.2 } else { 0.05 };
+        let mut terms: Vec<(String, f64, &[Posting])> = Vec::new();
+        let mut seen_terms: HashSet<String> = HashSet::new();
+        for (term, _) in raw_terms {
+            if terms.len() >= 64
+                || term.len() < 3
+                || ROLES.contains(&term.as_str())
+                || speaker_terms.contains(term)
+            {
+                continue;
+            }
+            if let Some(list) = self.words.get(term.as_str()) {
+                if !list.is_empty() && list.len() <= df_cap {
+                    let w = idf(n as f64, list.len());
+                    if w >= min_idf && seen_terms.insert(term.clone()) {
+                        terms.push((term.clone(), w, list.as_slice()));
+                    }
+                }
+            }
+        }
+        // Irregular-morphology landmark rescue for Constellation: when a query
+        // carries an irregular form (e.g. "bought", "children", "competitions")
+        // whose exact stem is absent or rare, include its exact morphological
+        // peers ("buy", "kids", "contest") so split-evidence pairs still lock.
+        let mut morph_candidates: Vec<&'static str> = Vec::new();
+        for raw_w in query.split(|c: char| !c.is_alphanumeric()) {
+            let lw = raw_w.to_lowercase();
+            if lw.len() >= 3 {
+                for &v in morphology_variants(&lw) {
+                    if !morph_candidates.contains(&v) {
+                        morph_candidates.push(v);
+                    }
+                }
+            }
+        }
+        if !morph_candidates.is_empty() && terms.len() < 64 {
+            let stem_map = lexicon_stem_cache()?;
+            for v in morph_candidates {
+                let Some(stem) = stem_map.get(v) else {
+                    continue;
+                };
+                if terms.len() >= 64
+                    || stem.len() < 3
+                    || ROLES.contains(&stem.as_str())
+                    || speaker_terms.contains(stem)
+                    || seen_terms.contains(stem)
+                {
+                    continue;
+                }
+                if let Some(list) = self.words.get(stem.as_str()) {
+                    if !list.is_empty() && list.len() <= df_cap {
+                        let w = idf(n as f64, list.len()) * 0.90;
+                        if w >= min_idf && seen_terms.insert(stem.clone()) {
+                            terms.push((stem.clone(), w, list.as_slice()));
+                        }
+                    }
+                }
+            }
+        }
+        if terms.len() < 2 {
+            return Ok(Vec::new());
+        }
+
+        // Collect hits per eligible conversation and record which query terms each
+        // slot carries so we only reward genuine split-evidence pairs.
+        let mut slot_mask: HashMap<usize, u64> = HashMap::new();
+        let mut per_conv: HashMap<usize, Vec<(usize, usize, usize, f64)>> = HashMap::new();
+        for (ti, (_, w, list)) in terms.iter().enumerate() {
+            let bit = 1u64 << ti;
+            for p in *list {
+                let s = p.slot as usize;
+                let c = self.slot_conv[s] as usize;
+                *slot_mask.entry(s).or_insert(0) |= bit;
+                let conv = &self.convs[c];
+                if conv.id.is_none()
+                    || conv.slots.len() < 2
+                    || (self.isolate_notes && conv.labeled_count == 0)
+                    || self.slots[s].at.is_none()
+                {
+                    continue;
+                }
+                per_conv
+                    .entry(c)
+                    .or_default()
+                    .push((self.slots[s].pos, s, ti, *w));
+            }
+        }
+
+        // Record which query landmark pairs ALREADY co-occur on at least one single
+        // turn anywhere in the scoped index. When (ta, tb) already co-occurs on one
+        // turn, a split-turn pair is not missing single-turn evidence and must not
+        // invert single-hop rankings.
+        let mut cooccur_mask = vec![0u64; terms.len()];
+        for &mask in slot_mask.values() {
+            if mask.count_ones() >= 2 {
+                let mut m = mask;
+                while m != 0 {
+                    let ti = m.trailing_zeros() as usize;
+                    cooccur_mask[ti] |= mask;
+                    m &= m - 1;
+                }
+            }
+        }
+
+        // slot -> (total_score, best_pair_score, anchor_ti, target_ti, partner_slot, best_gap)
+        let mut acc: HashMap<usize, (f64, f64, usize, usize, usize, usize)> = HashMap::new();
+        for (group, mut hits) in per_conv {
+            if hits.len() < 2 {
+                continue;
+            }
+            hits.sort_unstable_by_key(|&(pos, s, ti, _)| (pos, s, ti));
+            for i in 0..hits.len() {
+                let (pos_a, sa, ta, wa) = hits[i];
+                let mask_a = slot_mask[&sa];
+                let mut through = pos_a;
+                for j in (i + 1)..hits.len() {
+                    let (pos_b, sb, tb, wb) = hits[j];
+                    let gap = pos_b - pos_a;
+                    if gap == 0 {
+                        continue;
+                    }
+                    if gap > max_turn_gap {
+                        break;
+                    }
+                    // A tie or missing time anywhere on this span rules
+                    // out all longer pairs with this anchor.
+                    if !self.ordered_span(group, through, pos_b) {
+                        break;
+                    }
+                    through = pos_b;
+                    if sa == sb || ta == tb {
+                        continue;
+                    }
+                    let mask_b = slot_mask[&sb];
+                    // Genuine split evidence: neither turn holds both, AND no single
+                    // turn in the corpus already unifies this exact landmark pair.
+                    if (mask_a & (1u64 << tb)) != 0
+                        || (mask_b & (1u64 << ta)) != 0
+                        || (cooccur_mask[ta] & (1u64 << tb)) != 0
+                    {
+                        continue;
+                    }
+                    // Complementary to ±2 `nearby`: give full weight to mid-range gaps >= 3
+                    // and gentle weight to gaps 1..=2 already covered by `nearby`.
+                    let gap_mult = if gap >= 3 { 1.0 } else { 0.30 };
+                    let pair_score = gap_mult * (wa * wb) / (1.0 + (gap as f64).log2());
+                    for (me, other, my_t, other_t) in [(sa, sb, ta, tb), (sb, sa, tb, ta)] {
+                        let entry = acc
+                            .entry(me)
+                            .or_insert((0.0, 0.0, my_t, other_t, other, gap));
+                        entry.0 += pair_score;
+                        if pair_score > entry.1 {
+                            entry.1 = pair_score;
+                            entry.2 = my_t;
+                            entry.3 = other_t;
+                            entry.4 = other;
+                            entry.5 = gap;
+                        }
+                    }
+                }
+            }
+        }
+
+        if acc.is_empty() {
+            return Ok(Vec::new());
+        }
+        // Sublinear multi-pair accumulation + gentle turn-length normalization +
+        // unified speaker-polarity alignment so target-speaker split-evidence
+        // pairs outrank verbose off-speaker chatter.
+        let speaker_ctx = self.speaker_cue.then(|| self.speaker_context(query));
+        let max_idf = idf(n as f64, 1).max(0.5);
+        let scale = (max_idf * 1.15).max(0.5);
+        let min_conf = if n >= 40 { 0.18 } else { 0.05 };
+        let mut ranked: Vec<(usize, f64, usize, usize, usize, usize)> = acc
+            .into_iter()
+            .map(|(s, (total, best, anchor_t, target_t, partner, gap))| {
+                let sublinear = best + 0.45 * (total - best);
+                let excess_len = (f64::from(self.slot_words[s]) / msg_word_mean - 1.0).max(0.0);
+                let len_norm = 1.0 / (1.0 + 0.12 * excess_len);
+                let spk_mult = match &speaker_ctx {
+                    Some(ctx) => match self.slot_speaker_alignment(s, ctx) {
+                        Some(true) => 1.12,
+                        Some(false) => 0.62,
+                        None => 1.0,
+                    },
+                    None => 1.0,
+                };
+                let eff = sublinear * len_norm * spk_mult;
+                let conf = (eff / (eff + scale)).clamp(0.0, 1.0);
+                (s, conf, anchor_t, target_t, partner, gap)
+            })
+            .filter(|v| v.1 >= min_conf)
+            .collect();
+        ranked.sort_unstable_by(|a, b| {
+            b.1.total_cmp(&a.1)
+                .then_with(|| self.cmp_slot_order(a.0, b.0))
+        });
+        ranked.truncate(max_results);
+
+        Ok(ranked
+            .into_iter()
+            .map(|(s, score, anchor_t, target_t, partner, gap)| ConstellationHit {
+                key: self.slots[s].key.to_string(),
+                score,
+                anchor_term: terms[anchor_t].0.clone(),
+                target_term: terms[target_t].0.clone(),
+                partner_key: self.slots[partner].key.to_string(),
+                turn_gap: gap,
+                same_episode: true,
+            })
+            .collect())
+    }
+
+    /// Resonance-Gated ACR structural probe:
+    /// 1. Extracts ultra-rare bridging landmarks from top lexical `seed_texts`
+    ///    (excluding query terms, stopwords, speaker labels, and high-DF words)
+    ///    to discover turns in OTHER conversations sharing those rare entities/concepts.
+    /// 2. Collects mid-range same-episode neighbors (`3..=max_episode_gap`) of
+    ///    the top two seeds so downstream Spectrography v2 can cherry-pick
+    ///    declarative answers sitting beyond ±2 `nearby`.
+    pub fn acr_bridge_probe(
+        &self,
+        query: &str,
+        seed_texts: &[(&str, &str)],
+        max_bridges: usize,
+        max_cross_results: usize,
+        max_episode_gap: usize,
+    ) -> anyhow::Result<Vec<AcrBridgeHit>> {
+        self.acr_bridge_probe_prepared(
+            &ConversationQuery::new(query),
+            seed_texts,
+            max_bridges,
+            max_cross_results,
+            max_episode_gap,
+        )
+    }
+
+    /// Like [`Self::acr_bridge_probe`], sharing query analysis with other probes.
+    pub fn acr_bridge_probe_prepared(
+        &self,
+        prepared: &ConversationQuery<'_>,
+        seed_texts: &[(&str, &str)],
+        max_bridges: usize,
+        max_cross_results: usize,
+        max_episode_gap: usize,
+    ) -> anyhow::Result<Vec<AcrBridgeHit>> {
+        if self.slots.len() < 2 || seed_texts.is_empty() {
+            return Ok(Vec::new());
+        }
+        let keys: Vec<_> = seed_texts.iter().map(|(key, _)| *key).collect();
+        let seeds = prepare_bridge_seeds(seed_texts.iter().map(|(_, text)| *text))?;
+        self.bridge_hits(
+            prepared,
+            &keys,
+            &seeds,
+            max_bridges,
+            max_cross_results,
+            max_episode_gap,
+        )
+    }
+
+    /// Read only uncached, version-checked seeds from an authorized snapshot.
+    /// The loader is called at most once, with distinct bodies in seed order.
+    /// No lock is held while reading the store or tokenizing.
+    pub fn acr_from_index(
+        &self,
+        prepared: &ConversationQuery<'_>,
+        keys: &[&str],
+        max_bridges: usize,
+        max_cross_results: usize,
+        max_episode_gap: usize,
+        load: impl FnOnce(&[&str]) -> anyhow::Result<Vec<String>>,
+    ) -> anyhow::Result<Vec<AcrBridgeHit>> {
+        if self.slots.len() < 2 || keys.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut digests = Vec::with_capacity(keys.len());
+        for &key in keys {
+            digests.push(
+                *self
+                    .evidence_digest(key, EvidenceSelection::All)
+                    .ok_or_else(|| anyhow::anyhow!("unknown bridge seed"))?,
+            );
+        }
+        let mut seeds: Vec<_> = {
+            let cache = self.seed_cache.0.lock().unwrap_or_else(|e| e.into_inner());
+            digests
+                .iter()
+                .map(|d| cache.by_digest.get(d).cloned())
+                .collect()
+        };
+        if seeds.iter().any(Option::is_none) {
+            let mut missing = Vec::new();
+            let mut unique = HashMap::new();
+            for (i, seed) in seeds.iter().enumerate() {
+                if seed.is_none() {
+                    unique.entry(digests[i]).or_insert_with(|| {
+                        missing.push(keys[i]);
+                        missing.len() - 1
+                    });
+                }
+            }
+            let texts = load(&missing)?;
+            anyhow::ensure!(texts.len() == missing.len(), "incomplete bridge snapshot");
+            for (digest, &i) in &unique {
+                anyhow::ensure!(
+                    blake3::hash(texts[i].as_bytes()).as_bytes() == digest,
+                    "changed bridge seed"
+                );
+            }
+            let fresh = prepare_bridge_seeds(texts.iter().map(String::as_str))?;
+            let mut cache = self.seed_cache.0.lock().unwrap_or_else(|e| e.into_inner());
+            for (seed, &digest) in seeds.iter_mut().zip(&digests) {
+                if seed.is_none() {
+                    let entry = &fresh[unique[&digest]];
+                    cache.insert(digest, Arc::clone(entry));
+                    *seed = Some(Arc::clone(entry));
+                }
+            }
+        }
+        let seeds: Vec<_> = seeds
+            .into_iter()
+            .map(|s| s.expect("all seeds loaded"))
+            .collect();
+        self.bridge_hits(
+            prepared,
+            keys,
+            &seeds,
+            max_bridges,
+            max_cross_results,
+            max_episode_gap,
+        )
+    }
+
+    fn bridge_hits(
+        &self,
+        prepared: &ConversationQuery<'_>,
+        keys: &[&str],
+        seeds: &[Arc<BridgeSeed>],
+        max_bridges: usize,
+        max_cross_results: usize,
+        max_episode_gap: usize,
+    ) -> anyhow::Result<Vec<AcrBridgeHit>> {
+        let query = prepared.text;
+        let n = self.slots.len();
+        let msg_word_mean = (self.total_words as f64).max(1.0) / n as f64;
+        let speaker_terms = &self.speaker_terms;
+        let speaker_ctx = self.speaker_cue.then(|| self.speaker_context(query));
+        let query_set = prepared.tokens()?;
+        let df_max = ((n as f64 * 0.035) as usize).max(12).min(80);
+        let min_bridge_idf = if n >= 40 { 3.0 } else { 0.05 };
+        let ultra_rare_idf = if n >= 40 { 4.2 } else { 0.05 };
+
+        // term -> (seed_count, is_proper, best_seed_key, seed_convs)
+        let mut bridge_meta: HashMap<String, (usize, bool, String, HashSet<usize>)> =
+            HashMap::new();
+        // Bigram cross-session candidates: (t_a, t_b) -> (best_seed_key, seed_convs)
+        let mut bigram_meta: HashMap<(String, String), (String, HashSet<usize>)> = HashMap::new();
+        // Brain-local episodic PMI co-occurrence counts across all passed seeds:
+        // term -> (seed_turn_count, best_seed_key, seed_convs)
+        let mut pmi_meta: HashMap<String, (usize, String, HashSet<usize>)> = HashMap::new();
+        let mut seed_slots: Vec<(usize, &str)> = Vec::new();
+        let mut seed_slot_set: HashSet<usize> = HashSet::new();
+
+        let pmi_df_cap = ((n as f64 * 0.08) as usize).max(16).min(160);
+        let bigram_single_cap = ((n as f64 * 0.12) as usize).max(40).min(500);
+
+        for (seed_pos, (&seed_key, seed)) in keys.iter().zip(seeds).enumerate() {
+            let Some(&s_idx) = self.key_to_slot.get(seed_key) else {
+                continue;
+            };
+            let s_conv = self.slot_conv[s_idx] as usize;
+            seed_slots.push((s_idx, seed_key));
+            if seed_pos < 3 {
+                seed_slot_set.insert(s_idx);
+            }
+
+            let proper_raw = &seed.proper;
+            let content_seq: Vec<_> = seed
+                .terms
+                .iter()
+                .filter(|term| !speaker_terms.contains(*term))
+                .collect();
+
+            // 1. Rare unigram cross-session bridges (from top 5 seeds to stay crisp)
+            //    + Brain-local PMI co-occurrence accumulation across ALL seeds.
+            let mut seen_in_seed = HashSet::new();
+            for &term in &content_seq {
+                if query_set.contains(term) || !seen_in_seed.insert(term) {
+                    continue;
+                }
+                let Some(list) = self.words.get(term.as_str()) else {
+                    continue;
+                };
+                if list.len() >= 2 && list.len() <= pmi_df_cap {
+                    let pentry = pmi_meta.entry(term.clone()).or_insert_with(|| {
+                        (0, seed_key.to_owned(), HashSet::new())
+                    });
+                    pentry.0 += 1;
+                    pentry.2.insert(s_conv);
+                }
+                if seed_pos >= 5 || list.len() < 2 || list.len() > df_max {
+                    continue;
+                }
+                // Must bridge into at least one DIFFERENT conversation.
+                let crosses = list
+                    .iter()
+                    .any(|p| self.slot_conv[p.slot as usize] as usize != s_conv);
+                if !crosses {
+                    continue;
+                }
+                let is_proper = proper_raw
+                    .iter()
+                    .any(|raw| raw == term || raw.starts_with(term.as_str()));
+                let entry = bridge_meta.entry(term.clone()).or_insert_with(|| {
+                    (0, false, seed_key.to_owned(), HashSet::new())
+                });
+                entry.0 += 1;
+                entry.1 |= is_proper;
+                entry.3.insert(s_conv);
+            }
+
+            // 2. Rare adjacent content-bigram bridges (from top 5 seeds): catches
+            //    multi-word concepts like "home country" or "mental health" even when
+            //    each individual word is too frequent for unigram ACR.
+            if seed_pos < 5 && content_seq.len() >= 2 {
+                let mut seed_bigrams = 0usize;
+                for win in content_seq.windows(2) {
+                    if seed_bigrams >= 16 {
+                        break;
+                    }
+                    let (a, b) = (win[0], win[1]);
+                    if a == b || (query_set.contains(a) && query_set.contains(b)) {
+                        continue;
+                    }
+                    let (Some(la), Some(lb)) = (self.words.get(a.as_str()), self.words.get(b.as_str())) else {
+                        continue;
+                    };
+                    if la.len() < 2
+                        || lb.len() < 2
+                        || la.len() > bigram_single_cap
+                        || lb.len() > bigram_single_cap
+                    {
+                        continue;
+                    }
+                    let pair = if a <= b {
+                        (a.clone(), b.clone())
+                    } else {
+                        (b.clone(), a.clone())
+                    };
+                    let entry = bigram_meta
+                        .entry(pair)
+                        .or_insert_with(|| (seed_key.to_owned(), HashSet::new()));
+                    entry.1.insert(s_conv);
+                    seed_bigrams += 1;
+                }
+            }
+        }
+
+        let mut bridge_terms: Vec<(String, f64, String, HashSet<usize>)> = bridge_meta
+            .into_iter()
+            .filter_map(|(term, (count, is_proper, seed_key, convs))| {
+                let df = self.words.get(term.as_str())?.len();
+                let base_idf = idf(n as f64, df);
+                if base_idf < min_bridge_idf {
+                    return None;
+                }
+                // Require genuine bridge evidence: proper noun, multi-seed consensus,
+                // or ultra-rare landmark.
+                if !is_proper && count < 2 && base_idf < ultra_rare_idf {
+                    return None;
+                }
+                let consensus = 1.0 + 0.65 * (count.saturating_sub(1) as f64);
+                let proper_mult = if is_proper { 1.45 } else { 1.0 };
+                Some((term, base_idf * consensus * proper_mult, seed_key, convs))
+            })
+            .collect();
+        bridge_terms.sort_unstable_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        bridge_terms.truncate(max_bridges);
+
+        // Score cross-session turns containing those rare bridging landmarks.
+        // slot -> (score, terms, strongest_term_score, seed_key)
+        let mut cross_acc: HashMap<usize, (f64, Vec<String>, f64, String)> = HashMap::new();
+        for (term, weight, seed_key, seed_convs) in &bridge_terms {
+            if let Some(list) = self.words.get(term.as_str()) {
+                for p in list {
+                    let s = p.slot as usize;
+                    let c = self.slot_conv[s] as usize;
+                    if seed_convs.len() == 1 && seed_convs.contains(&c) {
+                        continue;
+                    }
+                    let spk_mult = match &speaker_ctx {
+                        Some(ctx) => match self.slot_speaker_alignment(s, ctx) {
+                            Some(true) => 1.15,
+                            Some(false) => 0.55,
+                            None if ctx.anyone => 0.90,
+                            None => 1.0,
+                        },
+                        None => 1.0,
+                    };
+                    let contrib = weight
+                        * spk_mult
+                        * bm25(p.count as usize, f64::from(self.slot_words[s]) / msg_word_mean);
+                    let entry = cross_acc
+                        .entry(s)
+                        .or_insert_with(|| (0.0, Vec::new(), 0.0, seed_key.clone()));
+                    entry.0 += contrib;
+                    if !entry.1.contains(term) {
+                        entry.1.push(term.clone());
+                    }
+                    if contrib > entry.2 {
+                        entry.2 = contrib;
+                        entry.3 = seed_key.clone();
+                    }
+                }
+            }
+        }
+
+        // Merge rare cross-session bigram bridges (exact two-pointer sorted slot intersection).
+        let mut scored_bigrams: Vec<(String, f64, Vec<usize>, String, HashSet<usize>)> = Vec::new();
+        for ((a, b), (seed_key, seed_convs)) in bigram_meta {
+            let (Some(la), Some(lb)) = (self.words.get(a.as_str()), self.words.get(b.as_str()))
+            else {
+                continue;
+            };
+            let shared = intersect_posting_slots(la, lb);
+            if shared.len() < 2 || shared.len() > 18 {
+                continue;
+            }
+            let crosses = shared
+                .iter()
+                .any(|&s| !seed_convs.contains(&(self.slot_conv[s] as usize)));
+            if !crosses {
+                continue;
+            }
+            let pair_idf = idf(n as f64, shared.len());
+            if n >= 40 && pair_idf < 3.6 {
+                continue;
+            }
+            let consensus = 1.0 + 0.45 * (seed_convs.len().saturating_sub(1) as f64);
+            let weight = pair_idf * 1.35 * consensus;
+            scored_bigrams.push((format!("{a}+{b}"), weight, shared, seed_key, seed_convs));
+        }
+        scored_bigrams.sort_unstable_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        scored_bigrams.truncate(max_bridges);
+        for (label, weight, shared, seed_key, seed_convs) in scored_bigrams {
+            for s in shared {
+                let c = self.slot_conv[s] as usize;
+                if seed_convs.len() == 1 && seed_convs.contains(&c) {
+                    continue;
+                }
+                let spk_mult = match &speaker_ctx {
+                    Some(ctx) => match self.slot_speaker_alignment(s, ctx) {
+                        Some(true) => 1.20,
+                        Some(false) => 0.50,
+                        None if ctx.anyone => 0.90,
+                        None => 1.0,
+                    },
+                    None => 1.0,
+                };
+                let contrib = weight
+                    * spk_mult
+                    * bm25(1, f64::from(self.slot_words[s]) / msg_word_mean);
+                let entry = cross_acc
+                    .entry(s)
+                    .or_insert_with(|| (0.0, Vec::new(), 0.0, seed_key.clone()));
+                entry.0 += contrib;
+                if !entry.1.contains(&label) {
+                    entry.1.push(label.clone());
+                }
+                if contrib > entry.2 {
+                    entry.2 = contrib;
+                    entry.3 = seed_key.clone();
+                }
+            }
+        }
+
+        let mut out: Vec<AcrBridgeHit> = Vec::new();
+        let mut cross_emitted_slots: HashSet<usize> = HashSet::new();
+        if !cross_acc.is_empty() && max_cross_results > 0 {
+            // Self-scaling sigmoid saturation calibrated to the corpus's own peak IDF.
+            let max_idf = idf(n as f64, 1).max(0.5);
+            let scale = (max_idf * 1.6).max(0.5);
+            let min_conf = if n >= 40 { 0.20 } else { 0.05 };
+            let mut ranked: Vec<(usize, f64, Vec<String>, String)> = cross_acc
+                .into_iter()
+                .map(|(s, (sc, terms, _, seed))| {
+                    let conf = (sc / (sc + scale)).clamp(0.0, 1.0);
+                    (s, conf, terms, seed)
+                })
+                .filter(|v| v.1 >= min_conf)
+                .collect();
+            ranked.sort_unstable_by(|a, b| {
+                b.1.total_cmp(&a.1)
+                    .then_with(|| self.cmp_slot_order(a.0, b.0))
+            });
+            ranked.truncate(max_cross_results);
+            cross_emitted_slots = ranked.iter().map(|v| v.0).collect();
+            let mut reply_handoffs: Vec<AcrBridgeHit> = Vec::new();
+            for (s, score, terms, seed_key) in ranked {
+                // Complete two-turn cross-session dialogue hops: when a strong bridge
+                // lands on a turn (especially a question or prompt), also emit its
+                // immediate declarative follow-up in that same conversation.
+                if score >= 0.40 {
+                    let c = self.slot_conv[s] as usize;
+                    let conv = &self.convs[c];
+                    if conv.id.is_some() && !(self.isolate_notes && conv.labeled_count == 0) {
+                        let next_pos = self.slots[s].pos + 1;
+                        if let Some(&ns_u32) = conv.slots.get(next_pos) {
+                            let ns = ns_u32 as usize;
+                            let next_slot = &self.slots[ns];
+                            if next_slot.follows
+                                && next_slot.at.is_some()
+                                && !next_slot.profile.is_question
+                                && next_slot.profile.assertiveness >= 0.55
+                                && cross_emitted_slots.insert(ns)
+                            {
+                                let mult = if self.slots[s].profile.is_question {
+                                    0.72
+                                } else {
+                                    0.55
+                                };
+                                reply_handoffs.push(AcrBridgeHit {
+                                    key: next_slot.key.to_string(),
+                                    score: score * mult,
+                                    bridge_terms: terms.clone(),
+                                    seed_key: seed_key.clone(),
+                                    via_key: Some(self.slots[s].key.to_string()),
+                                    kind: AcrBridgeKind::CrossSessionBridge,
+                                });
+                            }
+                        }
+                    }
+                }
+                out.push(AcrBridgeHit {
+                    key: self.slots[s].key.to_string(),
+                    score,
+                    bridge_terms: terms,
+                    seed_key,
+                    via_key: None,
+                    kind: AcrBridgeKind::CrossSessionBridge,
+                });
+            }
+            out.extend(reply_handoffs);
+        }
+
+        // 3. Brain-Local Episodic PMI Co-Occurrence Bridging (Distributional ACR v4):
+        //    learns terms that strongly co-occur across the query's top lexical seeds
+        //    relative to their background rate in THIS visible brain (zero external model).
+        let n_seeds = seed_slots.len();
+        if n_seeds >= 3 && max_cross_results > 0 {
+            let mut pmi_terms: Vec<(String, f64, String)> = pmi_meta
+                .into_iter()
+                .filter_map(|(term, (seed_df, seed_key, seed_convs))| {
+                    if seed_df < 2 || (n >= 40 && seed_convs.len() < 2) {
+                        return None;
+                    }
+                    let df = self.words.get(term.as_str())?.len();
+                    if df <= seed_df || df > pmi_df_cap {
+                        return None;
+                    }
+                    let p_cond = seed_df as f64 / n_seeds as f64;
+                    let p_bg = df as f64 / n as f64;
+                    let pmi = (p_cond / p_bg).ln();
+                    let min_pmi = if n >= 40 { 2.15 } else { 0.80 };
+                    if pmi < min_pmi {
+                        return None;
+                    }
+                    let score = pmi * (seed_df as f64).ln_1p();
+                    Some((term, score, seed_key))
+                })
+                .collect();
+            pmi_terms.sort_unstable_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+            pmi_terms.truncate(5);
+
+            if !pmi_terms.is_empty() {
+                let mut pmi_acc: HashMap<usize, (f64, Vec<String>, f64, String)> = HashMap::new();
+                for (term, weight, seed_key) in &pmi_terms {
+                    let Some(list) = self.words.get(term.as_str()) else {
+                        continue;
+                    };
+                    let tag = format!("pmi:{term}");
+                    for p in list {
+                        let s = p.slot as usize;
+                        if seed_slot_set.contains(&s) || cross_emitted_slots.contains(&s) {
+                            continue;
+                        }
+                        let slot = &self.slots[s];
+                        if slot.profile.is_question || slot.profile.assertiveness < 0.45 {
+                            continue;
+                        }
+                        let spk_mult = match &speaker_ctx {
+                            Some(ctx) => match self.slot_speaker_alignment(s, ctx) {
+                                Some(true) => 1.25,
+                                Some(false) => 0.30,
+                                None if ctx.anyone => 0.70,
+                                None => 1.0,
+                            },
+                            None => 1.0,
+                        };
+                        let contrib = weight
+                            * spk_mult
+                            * bm25(p.count as usize, f64::from(self.slot_words[s]) / msg_word_mean);
+                        let entry = pmi_acc
+                            .entry(s)
+                            .or_insert_with(|| (0.0, Vec::new(), 0.0, seed_key.clone()));
+                        entry.0 += contrib;
+                        if !entry.1.contains(&tag) {
+                            entry.1.push(tag.clone());
+                        }
+                        if contrib > entry.2 {
+                            entry.2 = contrib;
+                            entry.3 = seed_key.clone();
+                        }
+                    }
+                }
+                if !pmi_acc.is_empty() {
+                    let max_idf = idf(n as f64, 1).max(0.5);
+                    let scale = (max_idf * 2.1).max(0.5);
+                    let min_conf = if n >= 40 { 0.22 } else { 0.08 };
+                    let mut pmi_ranked: Vec<(usize, f64, Vec<String>, String)> = pmi_acc
+                        .into_iter()
+                        .filter_map(|(s, (sc, terms, _, seed))| {
+                            let multi_mult = if terms.len() >= 2 { 1.22 } else { 1.0 };
+                            let eff = sc * multi_mult;
+                            let conf = (eff / (eff + scale)).clamp(0.0, 1.0);
+                            (conf >= min_conf).then_some((s, conf, terms, seed))
+                        })
+                        .collect();
+                    pmi_ranked.sort_unstable_by(|a, b| {
+                        b.1.total_cmp(&a.1)
+                            .then_with(|| self.cmp_slot_order(a.0, b.0))
+                    });
+                    pmi_ranked.truncate(max_cross_results.min(12));
+                    for (s, score, terms, seed_key) in pmi_ranked {
+                        out.push(AcrBridgeHit {
+                            key: self.slots[s].key.to_string(),
+                            score,
+                            bridge_terms: terms,
+                            seed_key,
+                            via_key: None,
+                            kind: AcrBridgeKind::DistributionalPmi,
+                        });
+                    }
+                }
+            }
+        }
+
+        // Collect mid-range same-episode neighbors (3..=max_episode_gap) of top 2 seeds.
+        if max_episode_gap >= 3 {
+            let mut ep_seen: HashSet<usize> = HashSet::new();
+            for &(seed_idx, _) in &seed_slots {
+                ep_seen.insert(seed_idx);
+            }
+            for &(seed_idx, seed_key) in seed_slots.iter().take(2) {
+                let c = self.slot_conv[seed_idx] as usize;
+                let conv = &self.convs[c];
+                if conv.id.is_none() || (self.isolate_notes && conv.labeled_count == 0) {
+                    continue;
+                }
+                let pos = self.slots[seed_idx].pos;
+                let left = pos.saturating_sub(max_episode_gap);
+                let right = pos
+                    .saturating_add(max_episode_gap)
+                    .min(conv.slots.len() - 1);
+                let lo = (left + 1..=pos)
+                    .rev()
+                    .find(|&i| !self.slot_follows[conv.slots[i] as usize])
+                    .unwrap_or(left);
+                let hi = (pos + 1..=right)
+                    .find(|&i| !self.slot_follows[conv.slots[i] as usize])
+                    .map_or(right, |i| i - 1);
+                for gap in 3..=(pos - lo).max(hi - pos) {
+                    for cand_pos in [pos.checked_sub(gap), pos.checked_add(gap)]
+                        .into_iter()
+                        .flatten()
+                        .filter(|p| (lo..=hi).contains(p))
+                    {
+                        let cs = conv.slots[cand_pos] as usize;
+                        if ep_seen.insert(cs) {
+                            out.push(AcrBridgeHit {
+                                key: self.slots[cs].key.to_string(),
+                                score: 2.0 / (gap as f64),
+                                bridge_terms: Vec::new(),
+                                seed_key: seed_key.to_owned(),
+                                via_key: None,
+                                kind: AcrBridgeKind::EpisodeMidRange { turn_gap: gap },
+                            });
+                        }
+                    }
+                }
+            }
+        }
+
+        Ok(out)
+    }
+
+    fn rank(
+        &self,
+        prepared: &ConversationQuery<'_>,
+        speakers: bool,
+        dates: bool,
+        event_dates: bool,
+        dots: Option<Vec<f64>>,
+    ) -> anyhow::Result<Option<Ranked>> {
+        let n = self.slots.len();
+        let c = self.convs.len();
+        if n == 0 {
+            return Ok(None);
+        }
+        let msg_word_mean = (self.total_words as f64).max(1.0) / n as f64;
+        let msg_gram_mean = (self.total_grams as f64).max(1.0) / n as f64;
+        let conv_word_mean = (self.total_words as f64).max(1.0) / self.active_convs.max(1) as f64;
+        let conv_gram_mean = (self.total_grams as f64).max(1.0) / self.active_convs.max(1) as f64;
+
+        let query = prepared.text;
+        let tokens = prepared.tokens()?;
+        let word_lists: Vec<_> = tokens
+            .terms
+            .iter()
+            .filter_map(|(term, count)| {
+                self.words
+                    .get(term.as_str())
+                    .map(|l| (l.as_slice(), *count))
+            })
+            .collect();
+        let mut asked = BTreeMap::new();
+        grams(&tokens.content, |g| *asked.entry(g).or_default() += 1);
+        let gram_lists: Vec<_> = asked
+            .into_iter()
+            .filter_map(|(g, count)| self.grams.get(&g).map(|l| (l.as_slice(), count)))
+            .collect();
+        if self.embedder.is_none() && word_lists.is_empty() && gram_lists.is_empty() {
+            return Ok(None);
+        }
+
+        // A non-lexical vector match can start anywhere. Without vectors, only
+        // direct postings and their immediate neighborhood can contribute to
+        // a local score. Conversation support alone never creates a match.
+        let lists = word_lists.iter().chain(&gram_lists);
+        let count: usize = lists.clone().map(|(list, _)| list.len()).sum();
+        let (active, groups) = if self.embedder.is_none() && n >= 256 && count <= n / 16 {
+            let mut slots = Vec::with_capacity(count);
+            let mut groups = Vec::with_capacity(count);
+            for &(list, _) in lists {
+                for posting in list {
+                    let s = posting.slot as usize;
+                    let group = self.slot_conv[s] as usize;
+                    let conv = &self.convs[group];
+                    groups.push(group);
+                    if prepared.direct_only
+                        || conv.id.is_none()
+                        || (self.isolate_notes && conv.labeled_count == 0)
+                    {
+                        slots.push(s);
+                    } else {
+                        let pos = self.slots[s].pos;
+                        let lo = pos.saturating_sub(NEARBY.len());
+                        let hi = (pos + 1 + NEARBY.len()).min(conv.slots.len());
+                        slots.extend(conv.slots[lo..hi].iter().map(|&i| i as usize));
+                    }
+                }
+            }
+            slots.sort_unstable();
+            slots.dedup();
+            groups.sort_unstable();
+            groups.dedup();
+            (ScoringRows::Selected(slots), ScoringRows::Selected(groups))
+        } else {
+            (ScoringRows::All(n), ScoringRows::All(c))
+        };
         let mut words = Scores::new(n, c);
         let mut fragments = Scores::new(n, c);
-        for (term, asked) in query_terms(&content)? {
-            if let Some(list) = self.words.get(term.as_str()) {
-                words.add(self, list, &self.word_lengths, asked);
-            }
+        for (list, times) in word_lists {
+            words.add(
+                &self.slot_words,
+                &self.slot_conv,
+                &self.conv_words,
+                self.active_convs,
+                list,
+                msg_word_mean,
+                conv_word_mean,
+                times,
+            );
         }
-        let mut asked = BTreeMap::new();
-        grams(&content, |g| *asked.entry(g).or_default() += 1);
-        for (g, times) in asked {
-            if let Some(list) = self.grams.get(&g) {
-                fragments.add(self, list, &self.gram_lengths, times);
-            }
+        for (list, times) in gram_lists {
+            fragments.add(
+                &self.slot_grams,
+                &self.slot_conv,
+                &self.conv_grams,
+                self.active_convs,
+                list,
+                msg_gram_mean,
+                conv_gram_mean,
+                times,
+            );
         }
-        words.normalize();
-        fragments.normalize();
-        let sum = |a: Vec<f64>, b: Vec<f64>| -> Vec<f64> {
-            a.into_iter().zip(b).map(|(a, b)| a + b).collect()
-        };
-        let mut own = sum(words.messages, fragments.messages);
-        let mut conversations = sum(words.conversations, fragments.conversations);
-        let mut meaning = self.similarity(query)?;
-        normalize(&mut conversations);
-        let total = own.iter().zip(&meaning).map(|(a, b)| a + b);
-        let mut local: Vec<f64> = total.collect();
-        let mut date = match dates.then(|| self.within(query)).flatten() {
-            Some(within) => local
-                .iter()
-                .zip(within)
-                .map(|(local, inside)| if inside { local * DATE } else { 0.0 })
-                .collect(),
+        words.normalize(&active, &groups);
+        fragments.normalize(&active, &groups);
+
+        let mut own = words.messages;
+        active.visit(|s| own[s] += fragments.messages[s]);
+        let mut conversations = words.conversations;
+        groups.visit(|g| conversations[g] += fragments.conversations[g]);
+        groups.normalize(&mut conversations);
+
+        let mut meaning = match dots {
+            Some(mut m) => {
+                normalize(&mut m);
+                m
+            }
             None => vec![0.0; n],
         };
+        let mut local: Vec<f64> = if self.embedder.is_some() {
+            own.iter().zip(&meaning).map(|(a, b)| a + b).collect()
+        } else if let ScoringRows::Selected(ids) = &active {
+            let mut local = vec![0.0; n];
+            for &s in ids {
+                local[s] = own[s];
+            }
+            local
+        } else {
+            own.clone()
+        };
+        let query_named = (dates || event_dates)
+            .then(|| prepared.named())
+            .filter(|v| !v.is_empty());
+        let periods = dates
+            .then(|| query_named.map(|named| self.expand_date_periods(named)))
+            .flatten();
+        let any_date_cue = periods.is_some() || (event_dates && query_named.is_some());
+        let mut date = vec![0.0; n];
+        if any_date_cue {
+            let qn = query_named.unwrap_or(&[]);
+            active.visit(|s| {
+                if local[s] > 0.0 {
+                    let by_obs = periods.as_deref().is_some_and(|p| {
+                        self.slots[s].day.is_some_and(|d| inside_periods(d, p))
+                    });
+                    let by_event = event_dates && slot_mentions_period(&self.slots[s], qn);
+                    if by_obs || by_event {
+                        date[s] = local[s] * DATE;
+                    }
+                }
+            });
+        }
         let mut speaker = vec![0.0; n];
         if speakers {
-            let raised = self.raised(query);
-            for ((local, speaker), raised) in local.iter_mut().zip(&mut speaker).zip(raised) {
-                *speaker = *local * raised;
-                *local += *speaker;
-            }
-        }
-        // Only where it adds something, so a question that names no period
-        // scores exactly as it would without the date cue.
-        for (local, date) in local.iter_mut().zip(&date) {
-            if *date > 0.0 {
-                *local += date;
-            }
-        }
-        let mut nearby = vec![0.0; n];
-        for i in 1..n {
-            for (d, weight) in NEARBY.iter().enumerate() {
-                if i <= d || !self.messages[i - d].follows {
-                    break;
+            let ctx = self.speaker_context(query);
+            active.visit(|s| {
+                let loc = local[s];
+                if loc > 0.0 {
+                    let sval = loc * self.raised_for_slot(s, &ctx, msg_word_mean);
+                    speaker[s] = sval;
+                    local[s] = loc + sval;
                 }
-                nearby[i] += weight * local[i - d - 1];
-                nearby[i - d - 1] += weight * local[i];
+            });
+        }
+        if any_date_cue {
+            active.visit(|s| {
+                if date[s] > 0.0 {
+                    local[s] += date[s];
+                }
+            });
+        }
+
+        // Propagate neighbor scores sequentially within each conversation, matching
+        // the exact original forward-pass summation order.
+        let mut nearby = vec![0.0; n];
+        if !prepared.direct_only {
+            if let ScoringRows::Selected(ids) = &active {
+                // A single match in a book-length episode should touch only
+                // its neighborhood. Each destination sees the same contributions
+                // as the sequential pass below, in exactly the same order.
+                for &s in ids {
+                    let slot = &self.slots[s];
+                    let conv = &self.convs[slot.conv];
+                    if conv.id.is_none() || (self.isolate_notes && conv.labeled_count == 0) {
+                        continue;
+                    }
+                    let j = slot.pos;
+                    let slots = &conv.slots;
+                    if self.slot_follows[s] {
+                        let prev = slots[j - 1] as usize;
+                        nearby[s] += NEARBY[0] * local[prev];
+                        if self.slot_follows[prev] {
+                            nearby[s] += NEARBY[1] * local[slots[j - 2] as usize];
+                        }
+                    }
+                    if let Some(&next) =
+                        slots.get(j + 1).filter(|&&p| self.slot_follows[p as usize])
+                    {
+                        nearby[s] += NEARBY[0] * local[next as usize];
+                        if let Some(&next2) =
+                            slots.get(j + 2).filter(|&&p| self.slot_follows[p as usize])
+                        {
+                            nearby[s] += NEARBY[1] * local[next2 as usize];
+                        }
+                    }
+                }
+            } else {
+                groups.visit(|g| {
+                    let conv = &self.convs[g];
+                    let cslots = &conv.slots;
+                    let len = cslots.len();
+                    if len < 2
+                        || conv.id.is_none()
+                        || (self.isolate_notes && conv.labeled_count == 0)
+                    {
+                        return;
+                    }
+                    for j in 1..len {
+                        let sj = cslots[j] as usize;
+                        if !self.slot_follows[sj] {
+                            continue;
+                        }
+                        let p1 = cslots[j - 1] as usize;
+                        nearby[sj] += NEARBY[0] * local[p1];
+                        nearby[p1] += NEARBY[0] * local[sj];
+                        if j >= 2 && self.slot_follows[p1] {
+                            let p2 = cslots[j - 2] as usize;
+                            nearby[sj] += NEARBY[1] * local[p2];
+                            nearby[p2] += NEARBY[1] * local[sj];
+                        }
+                    }
+                });
             }
         }
-        for (near, message) in nearby.iter_mut().zip(&self.messages) {
-            *near /= 1.0 + ((message.bytes + 1) as f64 / SELF_CONTAINED).powi(2);
-        }
-        let best = local
-            .iter()
-            .zip(&nearby)
-            .map(|(a, b)| a + b)
-            .fold(0.0, f64::max);
+        let mut best = 0.0_f64;
+        active.visit(|s| {
+            if nearby[s] > 0.0 {
+                nearby[s] /= 1.0 + ((self.slot_bytes[s] as usize + 1) as f64 / SELF_CONTAINED).powi(2);
+            }
+            let total = local[s] + nearby[s];
+            if total > best {
+                best = total;
+            }
+        });
         if best == 0.0 {
             return Ok(None);
         }
-        for part in [&mut own, &mut meaning, &mut speaker, &mut date, &mut nearby] {
-            part.iter_mut().for_each(|score| *score /= best);
-        }
+        active.visit(|s| {
+            own[s] /= best;
+            nearby[s] /= best;
+            if self.embedder.is_some() {
+                meaning[s] /= best;
+            }
+            if speakers {
+                speaker[s] /= best;
+            }
+            if any_date_cue {
+                date[s] /= best;
+            }
+        });
         Ok(Some(Ranked {
+            active,
             own,
             meaning,
             speaker,
@@ -846,24 +3836,16 @@ impl ConversationIndex {
         }))
     }
 
-    /// Whether each message was saved within a period the question names,
-    /// or nothing if it names none.
-    fn within(&self, query: &str) -> Option<Vec<bool>> {
-        let named = named_periods(query);
-        if named.is_empty() {
-            return None;
-        }
-        let held: BTreeSet<i32> = self
-            .messages
-            .iter()
-            .filter_map(|m| m.day)
-            .map(|d| d.year())
-            .collect();
+    /// Date ranges for periods the question names.
+    fn expand_date_periods(
+        &self,
+        named: &[(u32, Option<u32>, Option<i32>)],
+    ) -> Vec<(NaiveDate, NaiveDate)> {
         let mut periods = Vec::new();
-        for (month, day, year) in named {
-            let years = match year {
+        for &(month, day, year) in named {
+            let years: Vec<i32> = match year {
                 Some(year) => vec![year],
-                None => held.iter().copied().collect(),
+                None => self.years.keys().copied().collect(),
             };
             for year in years {
                 let Some(start) = NaiveDate::from_ymd_opt(year, month, day.unwrap_or(1)) else {
@@ -877,71 +3859,105 @@ impl ConversationIndex {
                 periods.extend(end.map(|end| (start, end)));
             }
         }
-        let inside = |day: NaiveDate| {
-            periods
-                .iter()
-                .any(|&(start, end)| start <= day && day < end)
-        };
-        Some(
-            self.messages
-                .iter()
-                .map(|m| m.day.is_some_and(inside))
-                .collect(),
-        )
+        periods
     }
 
-    /// Cosine similarity to each message, divided by the best. Zero without
-    /// an embedder.
-    fn similarity(&self, query: &str) -> anyhow::Result<Vec<f64>> {
-        let mut scores = vec![0.0; self.messages.len()];
-        let Some(embedder) = self.embedder.as_ref().filter(|_| !scores.is_empty()) else {
-            return Ok(scores);
+    /// Positive cosine similarity to each message before normalization.
+    /// An exchange uses only eligible rows, independently of all others.
+    fn similarity(&self, query: &str) -> anyhow::Result<Option<Vec<f64>>> {
+        let Some(embedder) = self.embedder.as_ref().filter(|_| !self.slots.is_empty()) else {
+            return Ok(None);
         };
         let mut query = embedder.embed_query(query)?;
-        unit(&mut query, self.slots[0].vector.len())?;
-        for (score, message) in scores.iter_mut().zip(&self.messages) {
-            let vector = &self.slots[message.slot].vector;
-            let dot: f32 = vector.iter().zip(&query).map(|(a, b)| a * b).sum();
-            *score = f64::from(dot).max(0.0);
-        }
-        normalize(&mut scores);
-        Ok(scores)
+        unit(
+            &mut query,
+            self.vectors.width().expect("vectors for every slot"),
+        )?;
+        Ok(Some(self.vectors.positive_dots(&query)))
     }
 
-    /// How much to raise each message for who said it, from 0 to 2. Most
-    /// questions are about someone: a speaker they name, the other side if
-    /// they say "you", or else the user. That speaker's messages gain 1.
-    /// Speaking in the first person gains up to 1 more, unless the speaker
-    /// is known to be someone else.
-    fn raised(&self, query: &str) -> Vec<f64> {
+    /// Like [`Self::similarity`], returning both the unit query vector and
+    /// signed raw dot products in one embedding pass for opt-in snapshot
+    /// anisotropy debiasing.
+    fn similarity_raw(&self, query: &str) -> anyhow::Result<Option<(Vec<f32>, Vec<f64>)>> {
+        let Some(embedder) = self.embedder.as_ref().filter(|_| !self.slots.is_empty()) else {
+            return Ok(None);
+        };
+        let mut query = embedder.embed_query(query)?;
+        unit(
+            &mut query,
+            self.vectors.width().expect("vectors for every slot"),
+        )?;
+        let raw = self.vectors.raw_dots(&query);
+        Ok(Some((query, raw)))
+    }
+
+    fn speaker_context(&self, query: &str) -> SpeakerContext {
         let asked: Vec<_> = lowercase_words(query).collect();
         let addressed = addresses_reader(&asked);
         let name = |w: &String| !ROLES.contains(&&**w) && asked.contains(w);
-        let names = |label: &Vec<String>| label.iter().any(name);
-        let named: Vec<_> = self.speakers.iter().map(names).collect();
+        let named: Vec<bool> = self
+            .speakers
+            .iter()
+            .zip(&self.speaker_counts)
+            .map(|(label, &count)| count > 0 && label.iter().any(name))
+            .collect();
         let anyone = named.contains(&true);
-        let raised = self.messages.iter().zip(&self.word_lengths.messages);
-        raised
-            .map(|(message, length)| {
-                let about = message.speaker.and_then(|speaker| {
-                    if anyone {
-                        Some(named[speaker])
-                    } else if self.with_user[message.conversation] {
-                        Some(is_user(&self.speakers[speaker]) != addressed)
-                    } else {
-                        None
-                    }
-                });
-                let said = self.slots[message.slot].first_person;
-                let first_person = bm25(said, *length) / BM25_LIMIT;
-                match about {
-                    Some(true) => 1.0 + first_person,
-                    None if !addressed => first_person,
-                    _ => 0.0,
-                }
-            })
-            .collect()
+        SpeakerContext {
+            addressed,
+            named,
+            anyone,
+        }
     }
+
+    /// Whether `s`'s speaker matches (`Some(true)`), opposes (`Some(false)`),
+    /// or is neutral (`None`) for `ctx` — handling both named speakers and
+    /// `User`/`Assistant` role chats identically to `raised_for_slot`.
+    #[inline]
+    fn slot_speaker_alignment(&self, s: usize, ctx: &SpeakerContext) -> Option<bool> {
+        let slot = &self.slots[s];
+        slot.speaker.and_then(|speaker| {
+            if ctx.anyone {
+                Some(ctx.named[speaker])
+            } else if self.convs[slot.conv].user_count > 0 {
+                Some(is_user(&self.speakers[speaker]) != ctx.addressed)
+            } else {
+                None
+            }
+        })
+    }
+
+    /// How much to raise one message for who said it, from 0 to 2.
+    fn raised_for_slot(&self, s: usize, ctx: &SpeakerContext, msg_word_mean: f64) -> f64 {
+        let slot = &self.slots[s];
+        let about = slot.speaker.and_then(|speaker| {
+            if ctx.anyone {
+                Some(ctx.named[speaker])
+            } else if self.convs[slot.conv].user_count > 0 {
+                Some(is_user(&self.speakers[speaker]) != ctx.addressed)
+            } else {
+                None
+            }
+        });
+        let first_person = bm25(slot.first_person, slot.words as f64 / msg_word_mean) / BM25_LIMIT;
+        match about {
+            Some(true) => 1.0 + first_person,
+            None if !ctx.addressed => first_person,
+            _ => 0.0,
+        }
+    }
+}
+
+struct SpeakerContext {
+    addressed: bool,
+    named: Vec<bool>,
+    anyone: bool,
+}
+
+fn inside_periods(day: NaiveDate, periods: &[(NaiveDate, NaiveDate)]) -> bool {
+    periods
+        .iter()
+        .any(|&(start, end)| start <= day && day < end)
 }
 
 /// Scale to length one. All zeros stay as they are and match nothing.
@@ -994,6 +4010,186 @@ fn label(text: &str) -> Vec<String> {
         .collect()
 }
 
+fn strip_leading_speaker(text: &str) -> &str {
+    let Some((prefix, rest)) = text.split_once(": ") else {
+        return text;
+    };
+    let role = ROLES.contains(&prefix.to_ascii_lowercase().as_str());
+    let named = prefix.starts_with(char::is_uppercase)
+        && prefix.chars().count() <= 31
+        && prefix
+            .chars()
+            .all(|c| c.is_alphanumeric() || " .'-_".contains(c));
+    if role || named {
+        rest
+    } else {
+        text
+    }
+}
+
+/// Pre-stem all static lexicon target words once per process using the exact
+/// same SQLite FTS5 Porter tokenizer as `self.words` (O(1) per query).
+fn lexicon_stem_cache() -> anyhow::Result<&'static HashMap<&'static str, String>> {
+    static CACHE: OnceLock<HashMap<&'static str, String>> = OnceLock::new();
+    if let Some(m) = CACHE.get() {
+        return Ok(m);
+    }
+    let words = all_target_terms();
+    let stems = stem_batch(words.iter().copied())?;
+    let mut map = HashMap::with_capacity(words.len());
+    for (w, opt) in words.into_iter().zip(stems) {
+        if let Some(s) = opt {
+            map.insert(w, s);
+        }
+    }
+    let _ = CACHE.set(map);
+    Ok(CACHE.get().expect("initialized"))
+}
+
+fn truncate_utf8_prefix(s: &str, max_bytes: usize) -> &str {
+    if s.len() <= max_bytes {
+        return s;
+    }
+    let mut end = max_bytes;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    &s[..end]
+}
+
+/// Fast O(|a| + |b|) sorted-slot intersection of two ascending posting lists.
+fn intersect_posting_slots(a: &[Posting], b: &[Posting]) -> Vec<usize> {
+    let mut out = Vec::new();
+    let (mut i, mut j) = (0usize, 0usize);
+    while i < a.len() && j < b.len() {
+        let sa = a[i].slot;
+        let sb = b[j].slot;
+        match sa.cmp(&sb) {
+            std::cmp::Ordering::Less => i += 1,
+            std::cmp::Ordering::Greater => j += 1,
+            std::cmp::Ordering::Equal => {
+                out.push(sa as usize);
+                i += 1;
+                j += 1;
+            }
+        }
+    }
+    out
+}
+
+fn extract_mid_sentence_proper_lowercase(body: &str) -> HashSet<String> {
+    let mut out = HashSet::new();
+    let mut sentence_start = true;
+    for raw in body.split_whitespace() {
+        let trimmed = raw.trim_matches(|c: char| !c.is_alphanumeric() && c != '\'');
+        if !trimmed.is_empty()
+            && !sentence_start
+            && trimmed.len() >= 3
+            && trimmed != "I"
+            && !trimmed.starts_with("I'")
+            && trimmed.chars().next().is_some_and(char::is_uppercase)
+        {
+            out.insert(trimmed.to_lowercase());
+        }
+        sentence_start = raw.ends_with(['.', '!', '?']);
+    }
+    out
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum RelativeTimeCue {
+    /// Lookback window covering `[now - w, now]` (e.g., `"in the past two weeks"`).
+    LookbackDays(f64),
+    /// Point-in-time target centered at `now - t` (e.g., `"two weeks ago"`).
+    PointAgoDays(f64),
+    /// Qualitative recency (`"recently"`, `"lately"`, `"most recent"`).
+    QualitativeRecent,
+}
+
+fn parse_small_num(tok: &str) -> Option<f64> {
+    if let Ok(v) = tok.parse::<u32>() {
+        if (1..=24).contains(&v) {
+            return Some(v as f64);
+        }
+    }
+    match tok {
+        "a" | "an" | "one" => Some(1.0),
+        "two" | "couple" => Some(2.0),
+        "three" | "few" => Some(3.0),
+        "four" => Some(4.0),
+        "five" => Some(5.0),
+        "six" => Some(6.0),
+        "seven" => Some(7.0),
+        "eight" => Some(8.0),
+        "nine" => Some(9.0),
+        "ten" => Some(10.0),
+        "twelve" => Some(12.0),
+        _ => None,
+    }
+}
+
+fn unit_days(unit: &str) -> f64 {
+    if unit.starts_with("day") {
+        1.0
+    } else if unit.starts_with("week") {
+        7.0
+    } else {
+        31.0
+    }
+}
+
+fn parse_relative_time_cue(query: &str) -> Option<RelativeTimeCue> {
+    static LOOKBACK: OnceLock<regex::Regex> = OnceLock::new();
+    static AGO: OnceLock<regex::Regex> = OnceLock::new();
+    let lower = query.to_ascii_lowercase();
+
+    let lookback = LOOKBACK.get_or_init(|| {
+        regex::Regex::new(
+            r"\b(?:past|last)\s+(?:(?:(a|an|one|two|three|four|five|six|seven|eight|nine|ten|twelve|couple|few|[0-9]{1,2})\s+(?:of\s+)?))?(days?|weeks?|months?)\b",
+        )
+        .expect("valid lookback regex")
+    });
+    if let Some(caps) = lookback.captures(&lower) {
+        let count = caps
+            .get(1)
+            .and_then(|m| parse_small_num(m.as_str()))
+            .unwrap_or(1.0);
+        let unit = caps.get(2).map_or("day", |m| m.as_str());
+        let days = count * unit_days(unit);
+        if days >= 1.0 && days <= 366.0 {
+            return Some(RelativeTimeCue::LookbackDays(days));
+        }
+    }
+
+    let ago = AGO.get_or_init(|| {
+        regex::Regex::new(
+            r"\b(a|an|one|two|three|four|five|six|seven|eight|nine|ten|twelve|couple|few|[0-9]{1,2})\s+(?:of\s+)?(days?|weeks?|months?)\s+ago\b",
+        )
+        .expect("valid ago regex")
+    });
+    if let Some(caps) = ago.captures(&lower) {
+        if let Some(count) = caps.get(1).and_then(|m| parse_small_num(m.as_str())) {
+            let unit = caps.get(2).map_or("day", |m| m.as_str());
+            let days = count * unit_days(unit);
+            if days >= 1.0 && days <= 366.0 {
+                return Some(RelativeTimeCue::PointAgoDays(days));
+            }
+        }
+    }
+
+    if lower.contains("yesterday") {
+        return Some(RelativeTimeCue::PointAgoDays(1.0));
+    }
+    if lower.contains("recently")
+        || lower.contains("lately")
+        || lower.contains("most recent")
+        || lower.contains("last time")
+    {
+        return Some(RelativeTimeCue::QualitativeRecent);
+    }
+    None
+}
+
 /// The months and days a question names, as month, day and year. "May"
 /// counts only with a day, a year or a word such as "in" before it, so
 /// "May I ask" names nothing.
@@ -1031,6 +4227,137 @@ fn named_periods(query: &str) -> Vec<(u32, Option<u32>, Option<i32>)> {
         periods.push((month as u32 + 1, day, year));
     }
     periods
+}
+
+/// Fast single-pass scan of message text for explicit mentioned date periods
+/// and relative day/month references ("yesterday", "tomorrow", "last month",
+/// "next month"). Avoids regex work on messages that mention no month name.
+fn extract_event_dates(text: &str) -> (Vec<(u32, Option<u32>, Option<i32>)>, u8) {
+    let mut has_month = false;
+    let mut rel_flags: u8 = 0;
+    let mut prev_last = false;
+    let mut prev_next = false;
+    for w in text.split(|c: char| !c.is_alphanumeric()) {
+        if w.is_empty() {
+            continue;
+        }
+        if w.is_ascii() {
+            let len = w.len();
+            if len == 9 && w.eq_ignore_ascii_case("yesterday") {
+                rel_flags |= REL_YESTERDAY;
+            } else if len == 8 && w.eq_ignore_ascii_case("tomorrow") {
+                rel_flags |= REL_TOMORROW;
+            } else if len == 5 && w.eq_ignore_ascii_case("month") {
+                if prev_last {
+                    rel_flags |= REL_LAST_MONTH;
+                } else if prev_next {
+                    rel_flags |= REL_NEXT_MONTH;
+                }
+            } else if !has_month
+                && (3..=9).contains(&len)
+                && MONTHS.iter().any(|m| w.eq_ignore_ascii_case(m))
+            {
+                has_month = true;
+            }
+            prev_last = len == 4 && w.eq_ignore_ascii_case("last");
+            prev_next = len == 4 && w.eq_ignore_ascii_case("next");
+        } else {
+            prev_last = false;
+            prev_next = false;
+        }
+    }
+    let mentioned = if has_month {
+        named_periods(text)
+    } else {
+        Vec::new()
+    };
+    (mentioned, rel_flags)
+}
+
+fn period_matches(
+    (m, d, y): (u32, Option<u32>, Option<i32>),
+    (qm, qd, qy): (u32, Option<u32>, Option<i32>),
+    obs_day: Option<NaiveDate>,
+) -> bool {
+    if m != qm {
+        return false;
+    }
+    if let Some(qday) = qd {
+        if d != Some(qday) {
+            return false;
+        }
+    }
+    if let Some(qyear) = qy {
+        match y {
+            Some(myear) => {
+                if myear != qyear {
+                    return false;
+                }
+            }
+            None => {
+                if let Some(obs) = obs_day {
+                    if (obs.year() - qyear).abs() > 1 {
+                        return false;
+                    }
+                }
+            }
+        }
+    }
+    true
+}
+
+fn slot_mentions_period(slot: &Slot, query_named: &[(u32, Option<u32>, Option<i32>)]) -> bool {
+    if slot.mentioned_periods.is_empty() && slot.relative_dates == 0 {
+        return false;
+    }
+    for &qp in query_named {
+        if slot
+            .mentioned_periods
+            .iter()
+            .any(|&mp| period_matches(mp, qp, slot.day))
+        {
+            return true;
+        }
+        if slot.relative_dates != 0 {
+            if let Some(obs) = slot.day {
+                if (slot.relative_dates & REL_YESTERDAY) != 0 {
+                    if let Some(d) = obs.pred_opt() {
+                        if period_matches((d.month(), Some(d.day()), Some(d.year())), qp, slot.day) {
+                            return true;
+                        }
+                    }
+                }
+                if (slot.relative_dates & REL_TOMORROW) != 0 {
+                    if let Some(d) = obs.succ_opt() {
+                        if period_matches((d.month(), Some(d.day()), Some(d.year())), qp, slot.day) {
+                            return true;
+                        }
+                    }
+                }
+                if (slot.relative_dates & REL_LAST_MONTH) != 0 {
+                    let (ym, yy) = if obs.month() == 1 {
+                        (12, obs.year() - 1)
+                    } else {
+                        (obs.month() - 1, obs.year())
+                    };
+                    if period_matches((ym, None, Some(yy)), qp, slot.day) {
+                        return true;
+                    }
+                }
+                if (slot.relative_dates & REL_NEXT_MONTH) != 0 {
+                    let (ym, yy) = if obs.month() == 12 {
+                        (1, obs.year() + 1)
+                    } else {
+                        (obs.month() + 1, obs.year())
+                    };
+                    if period_matches((ym, None, Some(yy)), qp, slot.day) {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+    false
 }
 
 fn is_user(label: &[String]) -> bool {
@@ -1072,34 +4399,110 @@ fn renumber(list: &mut Vec<Posting>, moved: &[Option<usize>]) -> bool {
 /// The places of the best candidates that fit, best first. Each candidate is
 /// a score and a place, and `cost` gives the bytes a place takes. Walks down
 /// the ranking, skipping what no longer fits, until `max_messages` are taken.
+#[cfg(test)]
 fn pick(
-    mut order: Vec<(f64, usize)>,
+    order: Vec<(f64, usize)>,
     cost: impl Fn(usize) -> usize,
     max_messages: usize,
     max_bytes: usize,
 ) -> Vec<usize> {
-    let before = |a: &(f64, usize), b: &(f64, usize)| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1));
+    pick_by(
+        order,
+        |a, b| a.cmp(&b),
+        cost,
+        max_messages,
+        max_bytes,
+        0,
+        |_| true,
+    )
+}
+
+fn pick_by(
+    order: Vec<(f64, usize)>,
+    tie: impl Fn(usize, usize) -> std::cmp::Ordering,
+    cost: impl Fn(usize) -> usize,
+    max_messages: usize,
+    max_bytes: usize,
+    depth: usize,
+    eligible: impl FnMut(usize) -> bool,
+) -> Vec<usize> {
+    pick_ranked(
+        order,
+        tie,
+        cost,
+        (max_messages, max_bytes),
+        depth,
+        eligible,
+        None::<fn(usize, f64) -> f64>,
+    )
+}
+
+/// An order entry can be an exact score or an upper bound. If a
+/// refinement callback is supplied, call it only on competitive blocks.
+/// It must return the exact score, including for an entry refined before.
+/// Never test eligibility (which can itself claim a duplicate) until all
+/// unexamined upper bounds fall behind the entry, including the tie rule.
+fn pick_ranked(
+    mut order: Vec<(f64, usize)>,
+    tie: impl Fn(usize, usize) -> std::cmp::Ordering,
+    cost: impl Fn(usize) -> usize,
+    (max_messages, max_bytes): (usize, usize),
+    depth: usize,
+    mut eligible: impl FnMut(usize) -> bool,
+    mut refine: Option<impl FnMut(usize, f64) -> f64>,
+) -> Vec<usize> {
+    let before = |a: &(f64, usize), b: &(f64, usize)| b.0.total_cmp(&a.0).then_with(|| tie(a.1, b.1));
     let mut room = max_bytes;
     let mut picked = Vec::new();
+    let mut placed = 0;
     // No two candidates share a place, so the order is total: sorting the
     // best few, then the next few as needed, gives what one sort would.
     let mut rest = &mut order[..];
-    let mut size = max_messages.saturating_mul(4).max(64);
-    while !rest.is_empty() && picked.len() < max_messages && room > 0 {
+    let mut size = max_messages.max(depth).saturating_mul(4).max(64);
+    while !rest.is_empty() && (picked.len() < depth || (placed < max_messages && room > 0)) {
         let n = size.min(rest.len());
-        if n < rest.len() {
-            rest.select_nth_unstable_by(n - 1, before);
+        // For bounded scores, the first unexamined item is the
+        // strongest possible competitor to any item in the block.
+        let next = if n < rest.len() {
+            if refine.is_some() {
+                Some(*rest.select_nth_unstable_by(n, before).1)
+            } else {
+                rest.select_nth_unstable_by(n - 1, before);
+                None
+            }
+        } else {
+            None
+        };
+        let block = &mut rest[..n];
+        if let Some(exact) = &mut refine {
+            for (score, i) in block.iter_mut() {
+                let value = exact(*i, *score);
+                debug_assert!(value <= *score);
+                *score = value;
+            }
         }
-        let (best, after) = std::mem::take(&mut rest).split_at_mut(n);
-        best.sort_unstable_by(before);
+        block.sort_unstable_by(before);
+        // The unresolved suffix rejoins the next, larger block. If no
+        // entry was settled, geometric growth still guarantees progress.
+        let take = next.map_or(n, |bound| {
+            block.partition_point(|row| before(row, &bound).is_lt())
+        });
+        let (best, after) = std::mem::take(&mut rest).split_at_mut(take);
         for &(_, i) in &*best {
+            if !eligible(i) {
+                continue;
+            }
             let cost = cost(i);
-            if cost <= room {
+            let fits = placed < max_messages && cost <= room;
+            if fits {
                 room -= cost;
+                placed += 1;
+            }
+            if picked.len() < depth || fits {
                 picked.push(i);
-                if picked.len() == max_messages {
-                    break;
-                }
+            }
+            if picked.len() >= depth && (placed == max_messages || room == 0) {
+                break;
             }
         }
         rest = after;
@@ -1118,65 +4521,17 @@ fn word_postings<'a>(
     texts: impl Iterator<Item = &'a str>,
 ) -> anyhow::Result<HashMap<String, Vec<Posting>>> {
     let mut words = HashMap::<String, Vec<Posting>>::new();
-    let mut texts = texts.peekable();
-    if texts.peek().is_none() {
-        return Ok(words);
-    }
-    with_tokenizer(|db| {
-        {
-            let mut add = db.prepare_cached("INSERT INTO tokens(text) VALUES(?1)")?;
-            for text in texts {
-                add.execute([text])?;
-            }
-        }
-        // Ordering by term alone needs no sort: FTS5 yields terms in order, and
-        // each term's occurrences by row. A list that arrives out of order is
-        // sorted, so the postings never depend on that.
-        let mut stmt = db.prepare_cached(VOCABULARY)?;
-        let mut cursor = stmt.query([])?;
-        let mut word = String::new();
-        let mut list = Vec::new();
-        let mut ordered = true;
-        while let Some(row) = cursor.next()? {
-            let term = row.get_ref(0)?.as_str()?;
-            let i = row.get::<_, usize>(1)? - 1;
-            if term != word {
-                file(&mut words, &mut word, &mut list, ordered);
-                ordered = true;
-                word.push_str(term);
-            }
-            ordered &= list.last().is_none_or(|p: &Posting| p.slot as usize <= i);
+    let items = texts.collect::<Vec<_>>();
+    super::visit_terms(&items, |i, term| {
+        if let Some(list) = words.get_mut(term) {
+            count(list, i);
+        } else {
+            let mut list = Vec::new();
             count(&mut list, i);
+            words.insert(term.to_owned(), list);
         }
-        file(&mut words, &mut word, &mut list, ordered);
-        Ok(words)
-    })
-}
-
-/// Add one word's postings, one per slot in slot order.
-fn file(
-    words: &mut HashMap<String, Vec<Posting>>,
-    word: &mut String,
-    list: &mut Vec<Posting>,
-    ordered: bool,
-) {
-    if list.is_empty() {
-        word.clear();
-        return;
-    }
-    let entry = words.entry(std::mem::take(word)).or_default();
-    let tidy = !ordered || !entry.is_empty();
-    entry.append(list);
-    if tidy {
-        entry.sort_by_key(|p| p.slot);
-        entry.dedup_by(|later, kept| {
-            let same = later.slot == kept.slot;
-            if same {
-                kept.count += later.count;
-            }
-            same
-        });
-    }
+    })?;
+    Ok(words)
 }
 
 /// Drop function words unless the question has nothing else.
@@ -1231,6 +4586,244 @@ mod tests {
     fn part(index: &ConversationIndex, query: &str, key: &str) -> Option<ConversationMatch> {
         let found = index.search(query, usize::MAX, usize::MAX).unwrap();
         found.into_iter().find(|m| m.key == key)
+    }
+
+    #[test]
+    fn cached_bridge_terms_track_text_and_recompute_after_speaker_changes() -> anyhow::Result<()> {
+        let seed = "User: We saved the logs under Ledger.";
+        let target = "Tool: Ledger returned three rows.";
+        let q = ConversationQuery::new("saved logs");
+        let keys = ["k1", "k2"];
+        let direct = |idx: &ConversationIndex| {
+            idx.acr_bridge_probe_prepared(&q, &[("k1", seed), ("k2", seed)], 4, 10, 8)
+        };
+        let rows = || {
+            vec![
+                row("k1", "a", 1, seed),
+                row("k2", "b", 2, seed),
+                row("other", "c", 3, target),
+            ]
+        };
+        let mut index = build(rows());
+        let err = index.acr_from_index(&q, &keys, 4, 10, 8, |_| Ok(vec!["changed".into()]));
+        assert!(err.is_err());
+        let first = index.acr_from_index(&q, &keys, 4, 10, 8, |wanted| {
+            assert_eq!(wanted, ["k1"]);
+            Ok(vec![seed.into()])
+        })?;
+        assert_eq!(first, direct(&index)?);
+        assert!(first.iter().any(|x| x.key == "other"));
+        let warm = |idx: &ConversationIndex| {
+            idx.acr_from_index(&q, &keys, 4, 10, 8, |_| panic!("unexpected source read"))
+        };
+        assert_eq!(warm(&index)?, first);
+        let mut more = rows();
+        more.push(row("new", "b", 4, "Ledger: I came back."));
+        index.update(more)?;
+        let updated = warm(&index)?;
+        assert_eq!(updated, direct(&index)?);
+        assert_ne!(updated, first);
+        index.update(vec![
+            row("k1", "a", 1, "edited"),
+            row("other", "c", 3, target),
+        ])?;
+        assert!(index.seed_cache.0.lock().unwrap().by_digest.is_empty());
+        assert!(index
+            .acr_from_index(&q, &keys, 4, 10, 8, |_| panic!("missing seed"))
+            .is_err());
+        index.acr_from_index(&q, &["k1"], 4, 10, 8, |wanted| {
+            assert_eq!(wanted, ["k1"]);
+            Ok(vec!["edited".into()])
+        })?;
+        Ok(())
+    }
+
+    #[test]
+    fn bridge_cache_bounds_history_and_evicts_in_read_order() -> anyhow::Result<()> {
+        let mut cache = SeedEntries::default();
+        let parsed = prepare_bridge_seeds(["User: entry"].into_iter())?.remove(0);
+        let digest = |i: u32| *blake3::hash(&i.to_le_bytes()).as_bytes();
+        for i in 0..514 {
+            cache.insert(digest(i), Arc::clone(&parsed));
+            cache.insert(digest(i), Arc::clone(&parsed));
+        }
+        assert_eq!(cache.by_digest.len(), 512);
+        assert_eq!(cache.fifo.len(), 512);
+        assert!(!cache.by_digest.contains_key(&digest(1)));
+        assert!(cache.by_digest.contains_key(&digest(2)));
+        Ok(())
+    }
+
+    #[test]
+    fn temporal_layers_do_not_bridge_unknown_order_and_accept_unlimited_gaps() -> anyhow::Result<()>
+    {
+        for tied in [true, false] {
+            let idx = build(vec![
+                row("a", "ep", 0, "Ana: cobalt"),
+                row("b", "ep", 1, "Ben: waiting"),
+                row("c", "ep", if tied { 1 } else { 2 }, "Ana: loading"),
+                row("d", "ep", 3, "Ben: quartz"),
+            ]);
+            let saved = idx.extract_landmark_constellations(usize::MAX, usize::MAX);
+            assert_eq!(saved.len(), if tied { 0 } else { 6 });
+            let live = idx.constellation_probe("quartz cobalt", usize::MAX, 12)?;
+            assert_eq!(live.len(), if tied { 0 } else { 2 });
+            let acr = idx.acr_bridge_probe("cobalt", &[("a", "Ana: cobalt")], 2, 2, usize::MAX)?;
+            assert_eq!(acr.iter().any(|hit| hit.key == "d"), !tied);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn bounded_landmark_generation_matches_the_full_sort_and_is_reproducible() {
+        let keys: Vec<_> = (0..100).map(|i| format!("key{i}")).collect();
+        let texts: Vec<_> = (0..100)
+            .map(|i| format!("Ana: word{i} unique{i} extra{i}"))
+            .collect();
+        let make = || {
+            build(
+                (0..100)
+                    .map(|i| row(&keys[i], "ep", i as i64, &texts[i]))
+                    .collect(),
+            )
+        };
+        let pairs = make().extract_landmark_constellations(30, usize::MAX);
+        assert!(pairs.len() > 2000);
+        for limit in [1, 7, 66, 125, 256, 1000] {
+            assert_eq!(
+                make().extract_landmark_constellations(30, limit),
+                pairs[..limit]
+            );
+        }
+    }
+
+    #[test]
+    fn graph_provenance_tracks_copies_across_appends_compaction_and_full_refresh() {
+        let mut idx = build(vec![
+            row("a", "one", 1, "same"),
+            row("b", "two", 2, "other"),
+        ]);
+        let same = *blake3::hash(b"same").as_bytes();
+        let other = *blake3::hash(b"other").as_bytes();
+        assert!(idx.digest_slots.get().is_none());
+        assert!(idx.keys_for_digests(&[]).is_empty());
+        assert!(idx.digest_slots.get().is_none());
+        assert_eq!(idx.keys_for_digests(&[other, same, same]), ["a", "b"]);
+        let previous = idx.clone();
+        let new = KnownRow {
+            key: "c",
+            conversation: Some("one"),
+            at: at(3),
+            digest: blake3::hash(b"same"),
+            text: Some("same"),
+            vector: None,
+        };
+        idx.apply_changes(&HashMap::new(), vec![new]).unwrap();
+        assert_eq!(idx.keys_for_digests(&[same, same]), ["a", "c"]);
+        let remove = idx.held(&HashSet::from(["a"]));
+        idx.apply_changes(&remove, vec![]).unwrap();
+        assert_eq!(idx.keys_for_digests(&[same, other]), ["b", "c"]);
+        assert_eq!(idx.keys_for_digests(&[same]), ["c"]);
+        idx.update(vec![row("c", "two", 5, "other")]).unwrap();
+        assert!(idx.keys_for_digests(&[same]).is_empty());
+        assert_eq!(idx.keys_for_digests(&[other]), ["c"]);
+        assert_eq!(previous.keys_for_digests(&[other, same]), ["a", "b"]);
+    }
+
+    #[test]
+    fn joined_rows_share_one_conversation_and_unnamed_notes_stay_separate() {
+        let mut idx = build(vec![
+            row("a", "chat", 1, "Cobalt ferry"),
+            row("b", "chat", 2, "Harbor"),
+            row("c", "other", 3, "Cobalt island"),
+            row("d", "", 4, "Schedule"),
+            row("e", "", 5, "Tickets"),
+        ]);
+        assert_eq!(idx.active_convs, 4);
+        assert_eq!(idx.slot_episode_group("a"), idx.slot_episode_group("b"));
+        assert_ne!(idx.slot_episode_group("a"), idx.slot_episode_group("c"));
+        assert_eq!(idx.slot_episode_group("d"), None);
+        idx.update(vec![
+            row("c", "chat", 3, "Cobalt island"),
+            row("a", "chat", 1, "Cobalt ferry"),
+            row("b", "chat", 2, "Harbor"),
+        ])
+        .unwrap();
+        assert_eq!(idx.active_convs, 1);
+        assert_eq!(idx.slot_episode_group("a"), idx.slot_episode_group("c"));
+        idx.update(vec![]).unwrap();
+        assert_eq!(idx.active_convs, 0);
+    }
+
+    #[test]
+    fn prepared_probes_share_only_the_question() -> anyhow::Result<()> {
+        let idx = build(vec![
+            row(
+                "a",
+                "chat",
+                1,
+                "Ana: I picked lemon and lime for the picnic.",
+            ),
+            row("b", "chat", 2, "Ben: I packed a blanket."),
+            row("c", "other", 3, "Ben: I left a picnic basket by the river."),
+        ]);
+        let query = "What citrus did Ana pick for the picnic picnic? café 東京";
+        let prepared = ConversationQuery::new(query);
+        let seeds = [("a", "Ana: I picked lemon and lime for the picnic.")];
+        assert!(idx.search_prepared(&prepared, 0, 500)?.is_empty());
+        assert!(idx
+            .acr_bridge_probe_prepared(&prepared, &[], 5, 8, 6)?
+            .is_empty());
+        assert!(prepared.tokens.get().is_none());
+        assert_eq!(
+            idx.search_prepared(&prepared, 3, 500)?,
+            idx.search(query, 3, 500)?
+        );
+        let tokens = prepared.tokens.get().unwrap();
+        assert_eq!(tokens.terms, query_terms(&content_words(query))?);
+        assert!(tokens.terms.iter().all(|(t, _)| tokens.contains(t)));
+        assert!(tokens.terms.iter().any(|(_, count)| *count == 2));
+        assert!(!tokens.contains("elephant"));
+        assert_eq!(
+            idx.constellation_probe_prepared(&prepared, 12, 8)?,
+            idx.constellation_probe(query, 12, 8)?
+        );
+        assert_eq!(
+            idx.acr_bridge_probe_prepared(&prepared, &seeds, 5, 8, 6)?,
+            idx.acr_bridge_probe(query, &seeds, 5, 8, 6)?
+        );
+        assert_eq!(
+            idx.concept_bridge_probe_prepared(&prepared, 8)?,
+            idx.concept_bridge_probe(query, 8)?
+        );
+        assert_eq!(
+            idx.query_landmark_hashes_prepared(&prepared)?,
+            idx.query_landmark_hashes(query)?
+        );
+        assert_eq!(
+            idx.query_facet_coverage_prepared(&prepared, &["a", "c"], &[])?,
+            idx.query_facet_coverage(query, &["a", "c"], &[])?
+        );
+        let other = build(vec![row("d", "fresh", 1, "Picnic near the river.")]);
+        let found = other.search_prepared(&prepared, 3, 500)?;
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].key, "d");
+        Ok(())
+    }
+
+    #[test]
+    fn equal_concept_contributions_have_a_stable_witness() -> anyhow::Result<()> {
+        let idx = build(vec![
+            row("fruit", "a", 1, "I bought lemon and lime for my lunch."),
+            row("other", "b", 2, "I enjoyed walking along the river."),
+        ]);
+        let first = idx.concept_bridge_probe("citrus", 5)?;
+        assert_eq!(first[0].key, "fruit");
+        assert_eq!(first[0].matched_term, "lemon");
+        for _ in 0..16 {
+            assert_eq!(idx.concept_bridge_probe("citrus", 5)?, first);
+        }
+        Ok(())
     }
 
     #[test]
@@ -1301,6 +4894,57 @@ mod tests {
         let by_default: HashMap<Gram, usize> = fragments.iter().map(|(g, n)| (*g, *n)).collect();
         assert_eq!(by_default.len(), fragments.len());
         assert!(by_default.iter().all(|(g, n)| fragments.get(g) == Some(n)));
+    }
+
+    #[test]
+    fn budgeted_seeds_are_the_union_of_the_prefix_and_a_full_greedy_pack() {
+        let mut state = 1093_u64;
+        let mut next = |n: usize| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state as usize % n
+        };
+        for round in 0..250 {
+            let n = next(2000);
+            let lengths: Vec<_> = (0..n).map(|_| 1 + next(120)).collect();
+            let mut order: Vec<_> = (0..n).map(|i| (next(30) as f64, i)).collect();
+            let group_size = 1 + next(10);
+            let group = |i: usize| i / group_size;
+            let max = 1 + next(30);
+            let depth = if round % 2 == 0 { 0 } else { next(80) };
+            let bytes = 1 + next(1200);
+            let mut seen = HashSet::new();
+            let actual = pick_by(
+                order.clone(),
+                |i, j| j.cmp(&i),
+                |i| lengths[group(i)],
+                max,
+                bytes,
+                depth,
+                |i| seen.insert(group(i)),
+            );
+            order.sort_unstable_by(|a, b| b.0.total_cmp(&a.0).then(b.1.cmp(&a.1)));
+            seen.clear();
+            let mut expected = Vec::new();
+            let mut used = 0;
+            let mut count = 0;
+            for (rank, (_, i)) in order
+                .into_iter()
+                .filter(|&(_, i)| seen.insert(group(i)))
+                .enumerate()
+            {
+                let fits = count < max && used + lengths[group(i)] <= bytes;
+                if fits {
+                    used += lengths[group(i)];
+                    count += 1;
+                }
+                if rank < depth || fits {
+                    expected.push(i);
+                }
+            }
+            assert_eq!(actual, expected, "round {round}");
+        }
     }
 
     #[test]
@@ -1614,7 +5258,7 @@ mod tests {
     fn contents(index: &ConversationIndex) -> Contents {
         let name = |list: &Vec<Posting>| {
             assert!(list.windows(2).all(|p| p[0].slot < p[1].slot));
-            let key = |p: &Posting| index.messages[index.places[p.slot as usize]].key.clone();
+            let key = |p: &Posting| index.slots[p.slot as usize].key.to_string();
             let mut named: Vec<_> = list.iter().map(|p| (key(p), p.count)).collect();
             named.sort();
             named
@@ -1714,7 +5358,7 @@ mod tests {
                     });
                 rows.collect::<Vec<_>>()
             };
-            let before = index.messages.len();
+            let before = index.len();
             let changes = index.update(rows()).unwrap();
             assert_eq!(changes.kept + changes.added, live.len());
             assert_eq!(changes.kept + changes.removed, before);
@@ -1802,6 +5446,128 @@ mod tests {
         ] {
             let words: Vec<_> = lowercase_words(query).collect();
             assert_eq!(addresses_reader(&words), want, "{query}");
+        }
+    }
+
+    #[test]
+    fn sparse_neighbors_match_full_pass_in_a_long_edited_episode() {
+        let keys: Vec<_> = (0..1205).map(|i| format!("memo-{i}")).collect();
+        let mut texts = vec!["daily notes".to_string(); keys.len()];
+        for &i in &[0, 1, 119, 120, 121, 122, 477, 478, 805, 809, 1202, 1204] {
+            texts[i] = format!("User: xyzz {i}");
+        }
+        let mut sparse = ConversationIndex::empty(Visibility::Private, None);
+        // A zero-vector embedder forces the full visit, adding no evidence.
+        let mut full = ConversationIndex::empty(
+            Visibility::Private,
+            Some(Arc::new(|texts: &[&str]| Ok(vec![vec![0.0]; texts.len()]))),
+        );
+        for pass in 0..3 {
+            if pass == 1 {
+                texts[120] = "edited".into();
+                texts[446] = "xyzz".into();
+            }
+            let rows = || {
+                keys.iter()
+                    .enumerate()
+                    .map(|(i, key)| {
+                        let mut t = i as i64;
+                        if pass > 0 && [121, 479].contains(&i) {
+                            t -= 1;
+                        }
+                        let mut rec = row(key, "one long episode", t, &texts[i]);
+                        if pass > 0 && i == 1204 {
+                            rec.at = None;
+                        }
+                        if pass == 2 && i % 4 == 2 {
+                            rec.conversation = Some("split");
+                        }
+                        rec
+                    })
+                    .collect()
+            };
+            sparse.update(rows()).unwrap();
+            full.update(rows()).unwrap();
+            let prepared = ConversationQuery::new("xyzz");
+            let scored = sparse
+                .rank(&prepared, true, false, false, None)
+                .unwrap()
+                .unwrap();
+            assert!(matches!(scored.active, ScoringRows::Selected(_)));
+            for isolated in [false, true] {
+                sparse.set_isolate_notes(isolated);
+                full.set_isolate_notes(isolated);
+                for limit in [3, 128, usize::MAX] {
+                    assert_eq!(
+                        sparse.search("xyzz", limit, usize::MAX).unwrap(),
+                        full.search("xyzz", limit, usize::MAX).unwrap(),
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn mixed_vector_batches_keep_exact_rankings_after_edits_and_removals() {
+        fn model(texts: &[&str]) -> anyhow::Result<Vec<Vec<f32>>> {
+            Ok(texts
+                .iter()
+                .map(|text| {
+                    let digest = blake3::hash(text.as_bytes());
+                    digest
+                        .as_bytes()
+                        .iter()
+                        .map(|&b| f32::from(b) - 96.0)
+                        .collect()
+                })
+                .collect())
+        }
+        let mut index = ConversationIndex::empty(Visibility::Private, Some(Arc::new(model)));
+        let names: Vec<_> = (0..30).map(|i| format!("key-{i}")).collect();
+        let mut values: Vec<_> = (0..30).map(|i| format!("report {i}")).collect();
+        for (round, n) in [7, 8, 9, 16, 24, 19, 17, 10, 3, 25].into_iter().enumerate() {
+            values[1] = format!("revision {round}");
+            values[2] = values[1].clone(); // one explicit tie
+            let batch = || {
+                (0..n)
+                    .map(|i| row(&names[i], "", i as i64, &values[i]))
+                    .collect()
+            };
+            index.update(batch()).unwrap();
+            let mut fresh = ConversationIndex::empty(Visibility::Private, Some(Arc::new(model)));
+            fresh.update(batch()).unwrap();
+            let mut query = model(&["report"]).unwrap().pop().unwrap();
+            unit(&mut query, 32).unwrap();
+            let mut scalar: Vec<_> = index
+                .slots
+                .iter()
+                .map(|slot| {
+                    let id = slot
+                        .key
+                        .strip_prefix("key-")
+                        .unwrap()
+                        .parse::<usize>()
+                        .unwrap();
+                    let mut row = model(&[&values[id]]).unwrap().pop().unwrap();
+                    unit(&mut row, 32).unwrap();
+                    let score: f32 = row.iter().zip(&query).map(|(x, y)| x * y).sum();
+                    f64::from(score).max(0.0)
+                })
+                .collect();
+            let raw = index.similarity("report").unwrap().unwrap();
+            assert_eq!(raw, scalar);
+            // With words and neighboring cues absent, the final meaning
+            // component must still match the scalar normalization exactly.
+            let signal = normalize(&mut scalar);
+            let blank = ConversationQuery::new("").direct_only();
+            let ranked = index.rank(&blank, false, false, false, Some(raw)).unwrap();
+            assert_eq!(ranked.map(|r| r.meaning), (signal > 0.0).then_some(scalar));
+            for q in ["report", "revision", "unseen"] {
+                assert_eq!(
+                    index.search(q, n, usize::MAX).unwrap(),
+                    fresh.search(q, n, usize::MAX).unwrap()
+                );
+            }
         }
     }
 

@@ -70,6 +70,38 @@ cargo bench --bench vector_comparison  -p spectral   # vs BGE-small-en; download
 These measure *speed*, not answer quality — do not cite them as a memory-quality
 comparison. Full results: [benches/RESULTS.md](benches/RESULTS.md).
 
+### Offline Harmony latency and delivery checks
+
+Build the same runner on both revisions and save each executable under
+a different name. Use the same input file, build profile and budgets.
+The runner loads one LongMemEval shard at a time. Each question gets a
+fresh local brain with blinded session IDs and a fixed end-of-day clock.
+The first call includes index construction. Each repeat runs full Harmony
+on the kept index. Fixture ingestion, digest computation and rendering
+are outside the timer. No API key is needed.
+
+```bash
+cargo build --locked --release -p spectral-bench-accuracy --example harmony_latency
+# Before the change, save the executable as ./harmony-before.
+# After the change, save the rebuilt executable as ./harmony-after.
+SPECTRAL_HARMONY_BATCH=1 ./harmony-before --repeats 7 shard.json > before.jsonl
+SPECTRAL_HARMONY_BATCH=1 ./harmony-after  --repeats 7 shard.json > after.jsonl
+python3 scripts/compare_harmony_latency.py --before before.jsonl --after after.jsonl
+```
+
+The runner writes all rows, then exits with an error if a repeated trace
+changed. The comparison checks ordered memory keys and unrendered text
+separately from scores, witnesses and layer telemetry. It flags changed
+deliveries and unstable candidate traces. Inspect new traces even if
+delivery matches. The trace digest uses Rust debug formatting, so use
+the same result schema on both builds.
+
+Use separate comparisons for S and M because they share question IDs.
+The warm metric takes the median per history before comparing histories.
+The paired speedup is the median of the per-history before/after ratios.
+On a busy machine, alternate which build goes first on each history.
+See [the paired run](docs/HARMONY_PERFORMANCE.md) for the measurements.
+
 ## 3. Retrieval quality — the $0 oracle
 
 The Tier-0 oracle measures retrieval only (no LLM, no API key). Metrics:
@@ -183,14 +215,19 @@ found 95.06% session recall alongside 59.86% evidence-turn recall.
 
 ## 5. End-to-end accuracy (needs an actor API key)
 
-Retrieval recall is necessary but not sufficient; the arbiter is whether an actor
-answers correctly given the retrieved context. The accuracy harness runs an
-actor + judge (temp=0), excluding transport/auth failures.
+For the current [Harmony QA evaluation](docs/HARMONY_QA.md), set
+`ANTHROPIC_API_KEY` in the environment. The command below calls the reader and
+judge for the whole dataset and incurs API charges. It uses local retrieval
+with blinded session IDs. Start with the free `oracle` check in the linked
+protocol to inspect retrieval first.
 
 ```bash
-export SPECTRAL_ACTOR_API_KEY=...   # your provider key
-cargo run -p spectral-bench-accuracy --release -- <eval subcommand> \
-  --dataset path/to/dataset.json --actor <model-id> --judge <model-id>
+SPECTRAL_DATED_CONTEXT=1 SPECTRAL_HARMONY_BATCH=1 SPECTRAL_HARMONY_MAX_BYTES=200000 \
+  cargo run -p spectral-bench-accuracy --release --bin spectral-bench-accuracy -- run \
+  --dataset longmemeval_s_cleaned.json --actor-model claude-sonnet-4-6 \
+  --judge-model claude-sonnet-4-6 --retrieval-path harmony --no-expand-queries \
+  --ingest-strategy per_turn_labeled --max-results 40 --confirm-cost \
+  --work-dir bench-output/qa-s --output bench-output/qa-s.json
 ```
 
 Pin and report the **actor and judge model IDs** — accuracy is meaningless

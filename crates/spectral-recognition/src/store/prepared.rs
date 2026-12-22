@@ -1,14 +1,12 @@
 //! Reuse feature postings while a caller's visibility projection is current.
 //! Keep the ordinary scorer as the only authority for weights and verdicts.
 
-use super::{FeatureMatch, SqliteRecognitionStore};
-use crate::{
-    fingerprint_stimulus_with, minhash, score_candidates, MinHashMatch, RecognitionEngine,
-    RecognitionResult,
-};
+use super::SqliteRecognitionStore;
+use crate::score::{score_hits, weight, FeatureHit};
+use crate::{extract, RecognitionEngine, RecognitionResult};
 use anyhow::Result;
 use sha2::{Digest, Sha256};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Weak};
 
 /// A sorted set of eligible IDs for repeated SQLite queries. Update it when
@@ -69,8 +67,9 @@ enum Channel {
     Shingle,
 }
 
-// Cache only substantial lists. Entries contain positions, never memory
-// content, labels or verdicts. Cap both the list payload and entry count.
+// Sparse results (even misses) share the same budget as dense ones.
+// Entries contain positions, never memory content, labels or verdicts.
+// Only substantial lists survive an incremental update.
 const MAX_SLOTS: usize = 131_072;
 const MAX_LISTS: usize = 512;
 const MIN_LIST: usize = 16;
@@ -79,13 +78,17 @@ const MIN_LIST: usize = 16;
 // Weak handles prevent stale slot reuse even if two sets have the same size.
 const MAX_SCOPES: usize = 4;
 
+type CacheKey = (usize, Channel, u64);
+
 #[derive(Default)]
 pub(super) struct Postings {
     scopes: Vec<Weak<Vec<Arc<str>>>>,
     active: usize,
     evict: usize,
     revision: (u64, i64),
-    lists: HashMap<(usize, Channel, u64), Posting>,
+    lists: HashMap<CacheKey, Posting>,
+    sparse: VecDeque<CacheKey>,
+    dense: VecDeque<CacheKey>,
     slots: usize,
 }
 
@@ -93,9 +96,51 @@ struct Posting {
     label_digest: Option<[u8; 32]>,
     ids: Arc<[usize]>,
     staged: bool,
+    referenced: bool,
 }
 
 impl Postings {
+    // Give reused features one second chance. A new sparse result can
+    // displace another sparse one, never a more expensive dense lookup.
+    fn admit(&mut self, key: CacheKey, size: usize) -> bool {
+        if size > MAX_SLOTS {
+            return false;
+        }
+        while self.slots + size > MAX_SLOTS || self.lists.len() >= MAX_LISTS {
+            let queue = if !self.sparse.is_empty() {
+                &mut self.sparse
+            } else if size >= MIN_LIST {
+                &mut self.dense
+            } else {
+                return false;
+            };
+            let victim = queue.pop_front().expect("nonempty cache queue");
+            let entry = self.lists.get_mut(&victim).expect("active posting");
+            if std::mem::take(&mut entry.referenced) {
+                queue.push_back(victim);
+            } else {
+                self.slots -= entry.ids.len();
+                self.lists.remove(&victim);
+            }
+        }
+        if size < MIN_LIST {
+            self.sparse.push_back(key);
+        } else {
+            self.dense.push_back(key);
+        }
+        self.slots += size;
+        true
+    }
+
+    // A scope eviction or version change can remove entries in either
+    // queue. Each retained dense posting still has at least MIN_LIST IDs.
+    fn prune_queues(&mut self) {
+        if self.sparse.len() + self.dense.len() != self.lists.len() {
+            self.sparse.retain(|k| self.lists.contains_key(k));
+            self.dense.retain(|k| self.lists.contains_key(k));
+        }
+    }
+
     // Stage one bit per list after a successful commit, without retaining
     // stimulus text. A label collision invalidates the whole affected list.
     pub(super) fn stage(&mut self, before: u64, prints: &crate::StimulusPrints, shingles: &[u64]) {
@@ -103,6 +148,10 @@ impl Postings {
             return;
         }
         self.lists.retain(|&(_, channel, hash), posting| {
+            if posting.ids.len() < MIN_LIST {
+                self.slots -= posting.ids.len();
+                return false;
+            }
             let features = match channel {
                 Channel::Pair => &prints.pair_hashes,
                 Channel::Gram => &prints.gram_hashes,
@@ -124,6 +173,7 @@ impl Postings {
             }
             true
         });
+        self.prune_queues();
     }
 
     fn bind(&mut self, ids: &Arc<Vec<Arc<str>>>, revision: (u64, i64)) {
@@ -159,6 +209,7 @@ impl Postings {
             self.slots -= list.ids.len();
             false
         });
+        self.prune_queues();
         self.scopes[index] = scope;
         self.active = index;
     }
@@ -173,7 +224,8 @@ impl Postings {
     ) -> Result<Option<Arc<[usize]>>> {
         let cache_key = (self.active, key.0, key.1);
         let digest = || label.map(|s| <[u8; 32]>::from(Sha256::digest(s.as_bytes())));
-        if let Some(hit) = self.lists.get(&cache_key) {
+        if let Some(hit) = self.lists.get_mut(&cache_key) {
+            hit.referenced = true;
             return Ok((hit.label_digest == digest()).then(|| Arc::clone(&hit.ids)));
         }
         let mut ids = Vec::new();
@@ -223,18 +275,14 @@ impl Postings {
             ids.sort_unstable();
         }
         let ids: Arc<[usize]> = ids.into();
-        if (MIN_LIST..=MAX_SLOTS).contains(&ids.len()) {
-            if self.slots + ids.len() > MAX_SLOTS || self.lists.len() >= MAX_LISTS {
-                self.lists.clear();
-                self.slots = 0;
-            }
-            self.slots += ids.len();
+        if self.admit(cache_key, ids.len()) {
             self.lists.insert(
                 cache_key,
                 Posting {
                     label_digest: digest(),
                     ids: Arc::clone(&ids),
                     staged: false,
+                    referenced: false,
                 },
             );
         }
@@ -303,6 +351,7 @@ impl SqliteRecognitionStore {
             list.ids = ids.into();
             true
         });
+        postings.prune_queues();
         postings.slots = slots;
         postings.revision = after;
     }
@@ -497,13 +546,9 @@ impl RecognitionEngine<SqliteRecognitionStore> {
         layout: super::Layout,
     ) -> Result<RecognitionResult> {
         let scope = selected.scope;
-        let prints = fingerprint_stimulus_with(stimulus, &self.config, self.term_idf());
         let cfg = &self.config;
-        let probe = if cfg.minhash.weight > 0.0 {
-            minhash::shingle_set(stimulus, cfg.minhash.shingle)
-        } else {
-            Vec::new()
-        };
+        let (prints, set) = extract::channels(stimulus, cfg, self.term_idf());
+        let probe = set.unwrap_or_default();
         let text_follows = layout == super::Layout::Keyed && scope.1 > 0;
         let column = layout.column();
         let mut postings = self.store.postings.borrow_mut();
@@ -574,43 +619,50 @@ impl RecognitionEngine<SqliteRecognitionStore> {
             Some(membership) => membership[*slot] != 0,
             None => selected.includes(*slot),
         };
-        let mut postings = lists.iter();
-        let mut features = |hashes: &[(u64, String)]| {
-            let mut out = Vec::new();
-            for (hash, label) in hashes {
-                let list = postings.next().expect("one list per feature");
-                let doc_frequency = selected.frequency(list);
-                for slot in list.iter().copied().filter(retained) {
-                    out.push(FeatureMatch {
+        // Slot order is ID order. Borrow one label and compute one
+        // rarity weight per posting list, including excluded-session DF.
+        // Keep the original pair-then-gram accumulation order.
+        let pairs = prints.pair_hashes.len();
+        let (terms, shingles) = lists.split_at(pairs + prints.gram_hashes.len());
+        let features = prints
+            .pair_hashes
+            .iter()
+            .chain(&prints.gram_hashes)
+            .zip(terms)
+            .enumerate()
+            .flat_map(|(i, ((hash, label), list))| {
+                let gram = i >= pairs;
+                let w = weight(
+                    selected.documents,
+                    selected.frequency(list),
+                    gram,
+                    &cfg.score,
+                );
+                list.iter()
+                    .copied()
+                    .filter(retained)
+                    .map(move |id| FeatureHit {
+                        id,
                         hash: *hash,
-                        memory_id: scope.0[slot].to_string(),
-                        label: label.clone(),
-                        doc_frequency,
-                    });
-                }
-            }
-            out
-        };
-        let pairs = features(&prints.pair_hashes);
-        let grams = features(&prints.gram_hashes);
+                        gram,
+                        label,
+                        weight: w,
+                    })
+            });
         let mut overlap = HashMap::new();
-        for list in postings {
+        for list in shingles {
             for slot in list.iter().copied().filter(retained) {
                 *overlap.entry(slot).or_insert(0usize) += 1;
             }
         }
-        let shingles: Vec<_> = overlap
+        let similarities = overlap
             .into_iter()
-            .map(|(slot, hits)| MinHashMatch {
-                memory_id: scope.0[slot].to_string(),
-                similarity: hits as f64 / probe.len() as f64,
-            })
-            .collect();
-        Ok(score_candidates(
+            .map(|(slot, hits)| (slot, hits as f64 / probe.len() as f64));
+        Ok(score_hits(
             &prints,
-            &pairs,
-            &grams,
-            &shingles,
+            features,
+            similarities,
+            |slot| scope.0[slot].as_ref(),
             selected.documents,
             &cfg.score,
             cfg.minhash.weight,
@@ -756,5 +808,82 @@ mod tests {
         }
         assert!(b.store().keyed());
         assert_eq!(general(&b).unwrap(), expected);
+    }
+}
+
+#[cfg(test)]
+mod posting_budget_tests {
+    use super::*;
+    use rusqlite::{Connection, StatementStatus};
+
+    fn ids(prefix: &str) -> RecognitionScope {
+        (0..32).map(|i| format!("{prefix}{i:02}")).collect()
+    }
+
+    #[test]
+    fn repeat_rare_and_absent_cues_reuse_only_the_same_projection_and_revision() -> Result<()> {
+        let conn = Connection::open_in_memory()?;
+        let mut stmt = conn.prepare_cached("SELECT 'x00', 'only' WHERE ?1=1")?;
+        let mut cache = Postings::default();
+        let a = ids("x");
+        let b = ids("y");
+        for (scope, rev, reads) in [(&a, 0, 2), (&b, 0, 4), (&a, 0, 4), (&a, 1, 6)] {
+            cache.bind(&scope.0, (0, rev));
+            for _ in 0..3 {
+                for h in 1..=2 {
+                    let rows = cache
+                        .lookup(&mut stmt, &scope.0, false, (Channel::Pair, h), Some("only"))?
+                        .unwrap();
+                    let present = Arc::ptr_eq(&a.0, &scope.0) && h == 1;
+                    assert_eq!(rows.len(), usize::from(present));
+                    if present {
+                        assert_eq!(rows[0], 0);
+                        assert!(cache
+                            .lookup(
+                                &mut stmt,
+                                &scope.0,
+                                false,
+                                (Channel::Pair, h),
+                                Some("collision")
+                            )?
+                            .is_none());
+                    }
+                }
+            }
+            assert_eq!(stmt.get_status(StatementStatus::Run), reads);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn over_budget_evicts_one_list_without_flushing_the_recent_working_set() -> Result<()> {
+        let conn = Connection::open_in_memory()?;
+        let mut stmt = conn.prepare_cached(
+            "WITH RECURSIVE n(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM n WHERE i<31)
+             SELECT printf('x%02d',i), 'common' FROM n WHERE ?1>0 ORDER BY i",
+        )?;
+        let mut cache = Postings::default();
+        let scope = ids("x");
+        cache.bind(&scope.0, (0, 0));
+        let mut read = |hash| -> Result<()> {
+            let list = cache
+                .lookup(
+                    &mut stmt,
+                    &scope.0,
+                    false,
+                    (Channel::Gram, hash),
+                    Some("common"),
+                )?
+                .unwrap();
+            assert_eq!(list.len(), 32);
+            assert!(cache.lists.len() <= MAX_LISTS && cache.slots <= MAX_SLOTS);
+            Ok(())
+        };
+        for i in 1..=MAX_LISTS + 1 {
+            read(i as u64)?;
+        }
+        read(MAX_LISTS as u64)?;
+        assert_eq!(stmt.get_status(StatementStatus::Run), MAX_LISTS as i32 + 1);
+        Ok(())
     }
 }

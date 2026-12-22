@@ -19,6 +19,9 @@ to first. The agent can inspect the displaced manual, the notice and the
 episode that went differently. Only the checklist goes into its prompt.
 Replaying its use report still leaves two sessions of use after reopening.
 
+For a continuing operation, [resume a live run](LIVE_RUNS.md) with a frozen
+routine window and recorded workflow decisions alongside the same receipt.
+
 For a dated answer, [render the receipt as numbered sources](CALENDAR_ANSWERS.md).
 The agent can look up a citation by number and check whether it supports
 the answer before reporting use. Calendar hints are optional.
@@ -134,6 +137,7 @@ saved the incoming text. Otherwise a saved copy may look like a prior encounter.
 | `with_title_reviews_v2(&index, reviews, &model, k)` | [Scaled reviews](SCALED_REVIEWS.md) include the extra support in `ranks` before matching titles. | `title-reviews-v2` lets a weak direct match enter the first 100 on the strength of explicit reviews. A rejection or dispute vetoes both bonuses. |
 | `with_prepared_title_reviews_v2(&prepared, &model, k)` | `reused_reviews` reports whether the question index passed validation. | Same policy as the unprepared call. For version 1 use `with_prepared_title_reviews`. Both recheck the turn clock and situation. |
 | `with_history()` | `prior_outcomes` shows explicit reports from other sessions. `episodes()` compares the final cue and repeated sequence with earlier continuations. | Links this delivery for future reports. In reviewed search a rejected or contested source loses its review bonus and keeps its direct score. |
+| `with_pattern_history()` | Adds `pattern_episodes()` for [recurring observations with changed values](EPISODES.md#when-the-values-change). The evidence pack shows exact and structural histories separately and flags conflicting majorities. | Same delivery linkage as `with_history()`. Episode witnesses receive no use credit. |
 | `with_graph()` | `graph` contains visible facts up to two hops from entities in the query, plus linked documents. | Adds evidence separately. Without a query the lookup is skipped. |
 | `with_dialogue(turns, bytes)` | `dialogue` contains delivered anchors and nearby visible conversation records within both budgets. A neighbor's `via` identifies its anchor. | Uses the chosen hits without a second search. |
 | `with_passages(&model, packing)` | [Meeting passages](MEETING_PASSAGES.md) scores overlapping windows in the same visible episode. Each source keeps its own ID and any link to a direct hit. | Pair with dialogue delivery. The last reply or passage selector wins. Only direct hits can earn feedback. |

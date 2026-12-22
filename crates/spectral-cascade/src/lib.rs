@@ -17,3 +17,4 @@ pub mod context;
 pub mod result;
 
 pub use context::RecognitionContext;
+pub use spectral_ingest::document::OperationCue;

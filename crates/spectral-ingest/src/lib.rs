@@ -167,9 +167,10 @@ pub enum WriteOutcome {
     /// including `signal_score` and `last_reinforced_at`. **Nothing is
     /// reinforced**; see the type-level note.
     NoOp,
-    /// A row existed with different content. `content`, `content_hash` and
-    /// `updated_at` are replaced and fingerprints rewritten; `signal_score`,
-    /// `last_reinforced_at` and every other field are preserved.
+    /// A row existed with different content. Replace the content, version,
+    /// observation time, episode and derived fingerprints. Retire the old
+    /// description, profile, vectors and density. Preserve the original
+    /// visibility, creation time, signal score and reinforcement history.
     ContentUpdated,
 }
 
@@ -617,8 +618,9 @@ pub trait MemoryStore: Send + Sync {
         self.fingerprint_search_scoped(wing, hall, hashes, max_results, everyone)
     }
 
-    /// Fingerprint search restricted to labels admissible in `visibility`,
-    /// applied before the limit as in [`fts_search_scoped`](Self::fts_search_scoped).
+    /// Fingerprint search restricted to pairs with two admissible endpoints.
+    /// Exclude a pair with a hidden endpoint before counting either vote.
+    /// Enforce the audience before the limit as in [`fts_search_scoped`](Self::fts_search_scoped).
     fn fingerprint_search_scoped(
         &self,
         wing: &str,

@@ -49,6 +49,12 @@ pub struct SpectrogramAnalyzer {
     config: AnalyzerConfig,
 }
 
+struct Analysis {
+    fingerprint: SpectralFingerprint,
+    measurements: dimensions::Measurements,
+    ranked: [(&'static str, f64); 6],
+}
+
 impl SpectrogramAnalyzer {
     pub fn new(config: AnalyzerConfig) -> Self {
         Self { config }
@@ -56,41 +62,41 @@ impl SpectrogramAnalyzer {
 
     /// Analyze a memory and produce its spectral fingerprint.
     pub fn analyze(&self, memory: &Memory, context: &AnalysisContext) -> SpectralFingerprint {
-        let at = dimensions::action_type(&memory.content);
-        let ed = dimensions::entity_density(&memory.content);
-        let dp = dimensions::decision_polarity(&memory.content, at);
-        let cd = dimensions::causal_depth(&memory.content);
-        let ev = dimensions::emotional_valence(&memory.content);
-        let ts = dimensions::temporal_specificity(&memory.content);
-        let nv = dimensions::novelty(&memory.content, &context.wing_corpus);
+        self.measure(memory, context, false).fingerprint
+    }
 
-        // Pick peak dimensions by absolute magnitude
-        let mut dims: Vec<(&str, f64)> = vec![
-            ("entity_density", ed),
-            ("decision_polarity", dp.abs()),
-            ("causal_depth", cd),
-            ("emotional_valence", ev.abs()),
-            ("temporal_specificity", ts),
-            ("novelty", nv),
+    fn measure(&self, memory: &Memory, context: &AnalysisContext, explain: bool) -> Analysis {
+        let m = dimensions::Measurements::measure(&memory.content, &context.wing_corpus, explain);
+        let mut fp = SpectralFingerprint {
+            memory_id: memory.id.clone(),
+            entity_density: m.entity_density,
+            action_type: m.action,
+            decision_polarity: m.polarity.value(),
+            causal_depth: m.causal_depth(),
+            emotional_valence: m.emotional_valence(),
+            temporal_specificity: m.temporal_specificity(),
+            novelty: m.novelty.value(),
+            peak_dimensions: Vec::new(),
+            created_at: Utc::now(),
+        };
+        let mut ranked = [
+            ("entity_density", fp.entity_density),
+            ("decision_polarity", fp.decision_polarity.abs()),
+            ("causal_depth", fp.causal_depth),
+            ("emotional_valence", fp.emotional_valence.abs()),
+            ("temporal_specificity", fp.temporal_specificity),
+            ("novelty", fp.novelty),
         ];
-        dims.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
-        let peak_dimensions: Vec<String> = dims
+        ranked.sort_by(|a, b| b.1.total_cmp(&a.1));
+        fp.peak_dimensions = ranked
             .iter()
             .take(self.config.peak_dimension_count)
             .map(|(name, _)| name.to_string())
             .collect();
-
-        SpectralFingerprint {
-            memory_id: memory.id.clone(),
-            entity_density: ed,
-            action_type: at,
-            decision_polarity: dp,
-            causal_depth: cd,
-            emotional_valence: ev,
-            temporal_specificity: ts,
-            novelty: nv,
-            peak_dimensions,
-            created_at: Utc::now(),
+        Analysis {
+            fingerprint: fp,
+            measurements: m,
+            ranked,
         }
     }
 
@@ -101,162 +107,88 @@ impl SpectrogramAnalyzer {
         memory: &Memory,
         context: &AnalysisContext,
     ) -> (SpectralFingerprint, AnalysisIntrospection) {
-        let content = &memory.content;
-        let at = dimensions::action_type(content);
-        let ed = dimensions::entity_density(content);
-        let dp = dimensions::decision_polarity(content, at);
-        let cd = dimensions::causal_depth(content);
-        let ev = dimensions::emotional_valence(content);
-        let ts = dimensions::temporal_specificity(content);
-        let nv = dimensions::novelty(content, &context.wing_corpus);
-
-        // Action type rationale
-        let lower = content.to_lowercase();
-        let action_type_rationale = match at {
-            crate::ActionType::Decision => {
-                let keywords: Vec<&str> = ["decided", "chose", "going with", "locked in", "picked"]
-                    .iter()
-                    .filter(|k| lower.contains(**k))
-                    .copied()
-                    .collect();
-                format!("matched keyword(s): {}", keywords.join(", "))
-            }
-            crate::ActionType::Discovery => {
-                let keywords: Vec<&str> = [
-                    "found that",
-                    "noticed",
-                    "realized",
-                    "discovered",
-                    "learned that",
-                ]
-                .iter()
-                .filter(|k| lower.contains(**k))
-                .copied()
-                .collect();
-                format!("matched keyword(s): {}", keywords.join(", "))
-            }
-            crate::ActionType::Advice => {
-                let keywords: Vec<&str> = ["should", "recommend", "suggest", "advise"]
-                    .iter()
-                    .filter(|k| lower.contains(**k))
-                    .copied()
-                    .collect();
-                format!("matched keyword(s): {}", keywords.join(", "))
-            }
-            crate::ActionType::Reflection => {
-                let keywords: Vec<&str> =
-                    ["thinking about", "considering", "reflecting", "wondering"]
-                        .iter()
-                        .filter(|k| lower.contains(**k))
-                        .copied()
-                        .collect();
-                format!("matched keyword(s): {}", keywords.join(", "))
-            }
-            crate::ActionType::Task => {
-                let keywords: Vec<&str> = ["build", "implement", "fix", "deploy", "ship"]
-                    .iter()
-                    .filter(|k| lower.contains(**k))
-                    .copied()
-                    .collect();
-                format!("matched keyword(s): {}", keywords.join(", "))
-            }
-            crate::ActionType::Observation => "no keyword matched; defaulted to observation".into(),
+        let Analysis {
+            fingerprint: fp,
+            measurements: m,
+            ranked,
+        } = self.measure(memory, context, true);
+        let action_type_rationale = if m.keywords.is_empty() {
+            "No action keyword matched. Classified as observation.".to_string()
+        } else {
+            format!("Matched {}", m.keywords.join(", "))
         };
-
-        // Entity detection
-        let entities_detected: Vec<String> = content
-            .split_whitespace()
-            .filter(|w| {
-                let is_abbrev = w.len() >= 2
-                    && w.chars()
-                        .all(|c| c.is_ascii_uppercase() || matches!(c, '-'));
-                let is_capitalized = w.chars().next().is_some_and(|c| c.is_uppercase())
-                    && w.len() > 1
-                    && !w.ends_with('.');
-                is_abbrev || is_capitalized
-            })
-            .map(|s| s.to_string())
+        let entities_detected = dimensions::entities(&memory.content)
+            .map(str::to_owned)
             .collect();
-
-        // Dimension calculations
-        let mut dimension_calculations = HashMap::new();
-        dimension_calculations.insert(
-            "entity_density".into(),
-            format!(
-                "{ed:.3} ({} entities / sqrt({} chars))",
-                entities_detected.len(),
-                content.len()
+        let polarity = match (fp.action_type, m.polarity.veto) {
+            (crate::ActionType::Decision, Some(phrase)) => format!("negated by ‘{phrase}’"),
+            (crate::ActionType::Decision, None) => format!(
+                "{} affirmative, {} negative",
+                m.polarity.positive, m.polarity.negative
             ),
-        );
-        dimension_calculations.insert(
-            "decision_polarity".into(),
-            format!("{dp:.3} (action_type={at}, polarity scoring applied)"),
-        );
-        dimension_calculations.insert(
-            "causal_depth".into(),
-            format!("{cd:.3} (causal markers per sentence)"),
-        );
-        dimension_calculations.insert(
-            "emotional_valence".into(),
-            format!("{ev:.3} (positive - negative sentiment words)"),
-        );
-        dimension_calculations.insert(
-            "temporal_specificity".into(),
-            format!("{ts:.3} (time markers per sentence)"),
-        );
-        dimension_calculations.insert(
-            "novelty".into(),
+            _ => "only decisions receive polarity".to_owned(),
+        };
+        let per_sentence = |value: f64, count: usize| {
             format!(
-                "{nv:.3} (novel terms / total terms, corpus_len={})",
+                "{value:.3} ({count} markers in {} sentences, density / (density + 0.5))",
+                m.sentences
+            )
+        };
+        let novelty = if m.novelty.eligible == 0 {
+            "0.500 (no terms longer than three bytes)".to_owned()
+        } else {
+            format!(
+                "{:.3} ({} new / {} eligible terms in {} corpus bytes)",
+                fp.novelty,
+                m.novelty.new,
+                m.novelty.eligible,
                 context.wing_corpus.len()
-            ),
-        );
-
-        // Peak selection
-        let mut dims: Vec<(&str, f64)> = vec![
-            ("entity_density", ed),
-            ("decision_polarity", dp.abs()),
-            ("causal_depth", cd),
-            ("emotional_valence", ev.abs()),
-            ("temporal_specificity", ts),
-            ("novelty", nv),
-        ];
-        dims.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
-
-        let selected: Vec<String> = dims
-            .iter()
-            .take(self.config.peak_dimension_count)
-            .map(|(name, val)| format!("{name}={val:.3}"))
-            .collect();
-        let rejected: Vec<String> = dims
-            .iter()
-            .skip(self.config.peak_dimension_count)
-            .map(|(name, val)| format!("{name}={val:.3}"))
-            .collect();
-        let peak_selection_rationale = format!(
-            "selected [{}]; rejected [{}]",
-            selected.join(", "),
-            rejected.join(", ")
-        );
-
-        let peak_dimensions: Vec<String> = dims
-            .iter()
-            .take(self.config.peak_dimension_count)
-            .map(|(name, _)| name.to_string())
-            .collect();
-
-        let fp = SpectralFingerprint {
-            memory_id: memory.id.clone(),
-            entity_density: ed,
-            action_type: at,
-            decision_polarity: dp,
-            causal_depth: cd,
-            emotional_valence: ev,
-            temporal_specificity: ts,
-            novelty: nv,
-            peak_dimensions,
-            created_at: Utc::now(),
+            )
         };
+        let dimension_calculations = HashMap::from([
+            (
+                "entity_density".into(),
+                format!(
+                    "{:.3} ({} entities / sqrt({} bytes), capped at 1)",
+                    fp.entity_density,
+                    m.entity_count,
+                    memory.content.len().max(1)
+                ),
+            ),
+            (
+                "decision_polarity".into(),
+                format!("{:.3} ({polarity})", fp.decision_polarity),
+            ),
+            (
+                "causal_depth".into(),
+                per_sentence(fp.causal_depth, m.causal),
+            ),
+            (
+                "emotional_valence".into(),
+                format!(
+                    "{:.3} ({} positive, {} negative, balance over total)",
+                    fp.emotional_valence, m.positive, m.negative
+                ),
+            ),
+            (
+                "temporal_specificity".into(),
+                per_sentence(fp.temporal_specificity, m.temporal),
+            ),
+            ("novelty".into(), novelty),
+        ]);
+
+        let describe = |dims: &[(&str, f64)]| {
+            dims.iter()
+                .map(|(name, value)| format!("{name}={value:.3}"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        let (selected, rejected) = ranked.split_at(fp.peak_dimensions.len());
+        let peak_selection_rationale = format!(
+            "Selected [{}]. Rejected [{}].",
+            describe(selected),
+            describe(rejected)
+        );
 
         let introspection = AnalysisIntrospection {
             action_type_rationale,

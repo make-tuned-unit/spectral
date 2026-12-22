@@ -1,14 +1,43 @@
 //! Read-only access to encounter history. Only primary rows can prove
 //! byte equality or establish the order of events within an episode.
 
-mod continuations;
-pub use continuations::{
-    Continuation, ContinuationWitness, Continuations, EpisodeComparison, EpisodeIndex, FollowUp,
-    FollowUpBasis,
+pub mod template;
+pub use template::{
+    normalize_template, parameter_diffs, template_situation_hash, template_step_hash,
+    NormalizedObservation, StepVariation,
 };
 
+pub(crate) mod recall;
+pub use recall::RecallReader;
+
+mod graph_sources;
+pub(crate) use graph_sources::install_graph_sources;
+pub use graph_sources::GraphSource;
+
+mod continuations;
+mod revision;
+pub use revision::EvidenceRevision;
+mod workflow;
+pub use workflow::{
+    WorkflowBasis, WorkflowBranch, WorkflowComparison, WorkflowConfig, WorkflowCue, WorkflowCursor,
+    WorkflowEvent, WorkflowEvidence, WorkflowField, WorkflowIndex, WorkflowInfluence,
+    WorkflowRanking, WorkflowWitness,
+};
+mod pattern_postings;
+pub use continuations::{
+    Continuation, ContinuationWitness, Continuations, EpisodeComparison, EpisodeIndex,
+    EpisodeReplay, FollowUp, FollowUpBasis, ParameterRule, PatternContinuation,
+    PatternContinuations, PatternEnding, PatternEpisodeComparison, PatternFollowUp, PatternPath,
+    PatternReplay, PatternWitness, ReplayCheck, ReplayChoice, ReplayEnding, ReplayEpisode,
+    ReplayLocation, ReplayOutcome, ReplayPath, RoutineEpisodeStep, RoutineHistory,
+};
+pub(crate) use pattern_postings::PatternPostings;
+
 mod outcomes;
-pub use outcomes::{SituationKey, SituationOutcome, SituationVerdict, SituationWitnesses};
+pub use outcomes::{
+    LedgerOutcomeSummary, SituationHistory, SituationKey, SituationOutcome, SituationVerdict,
+    SituationWitnesses,
+};
 
 mod turn_sources;
 pub use turn_sources::{
@@ -19,8 +48,11 @@ pub(crate) use turn_sources::{DocumentStamp, DocumentTimes};
 mod dialogue;
 pub use dialogue::DialogueTurn;
 
+mod profiles;
+pub use profiles::StoredDimensions;
+
 mod conversation;
-pub use conversation::ConversationHits;
+pub use conversation::{ConversationHits, StructuralAnalogy};
 pub(crate) use conversation::{ConversationStamp, RowTimes};
 
 use super::{parse_store_time, visibility_rank, SqliteStore, VIS_RANK_SQL};
@@ -77,6 +109,61 @@ fn fields(at: &str) -> String {
     format!("m.id, m.key, m.content, {at}, m.source, m.visibility")
 }
 
+/// The intersection of strict observation time and current content validity.
+/// UTC nanoseconds preserve the inclusive validity start and exclusive end.
+#[derive(Clone, Copy)]
+pub struct PriorWindow {
+    pub observed: chrono::DateTime<chrono::Utc>,
+    pub start: chrono::DateTime<chrono::Utc>,
+    pub end: chrono::DateTime<chrono::Utc>,
+}
+
+impl PriorWindow {
+    pub fn contains(&self, now: chrono::DateTime<chrono::Utc>) -> bool {
+        self.start <= now && now < self.end
+    }
+}
+
+// The common case uses one timestamp for observation and validity and a
+// constant open end. Parse the timestamp once, including on cold index builds.
+fn prior_window(
+    row: &Row<'_>,
+    observed_at: usize,
+    bounds: usize,
+) -> rusqlite::Result<Option<PriorWindow>> {
+    let stamp = row.get_ref(observed_at)?.as_str_or_null()?;
+    let since = row.get_ref(bounds)?.as_str_or_null()?;
+    let until = row.get_ref(bounds + 1)?.as_str_or_null()?;
+    let Some(observed) = stamp.and_then(parse_store_time) else {
+        return Ok(None);
+    };
+    let Some(mut start) = observed.checked_add_signed(chrono::Duration::nanoseconds(1)) else {
+        return Ok(None);
+    };
+    if since != stamp {
+        let Some(from) = since.and_then(parse_store_time) else {
+            return Ok(None);
+        };
+        start = start.max(from);
+    }
+    let end = if until == Some(super::VALID_TO_SENTINEL) {
+        static SENTINEL: std::sync::OnceLock<chrono::DateTime<chrono::Utc>> =
+            std::sync::OnceLock::new();
+        *SENTINEL
+            .get_or_init(|| parse_store_time(super::VALID_TO_SENTINEL).expect("valid sentinel"))
+    } else {
+        let Some(end) = until.and_then(parse_store_time) else {
+            return Ok(None);
+        };
+        end
+    };
+    Ok((start < end).then_some(PriorWindow {
+        observed,
+        start,
+        end,
+    }))
+}
+
 fn stored_visibility(rank: i64) -> Visibility {
     match rank {
         3 => Visibility::Public,
@@ -107,16 +194,49 @@ impl SqliteStore {
     /// Never use the write counter as a count of committed records.
     pub fn recognition_read_state(&self) -> anyhow::Result<((u64, i64), u64)> {
         let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("lock: {e}"))?;
+        Ok((Self::connection_revision(&conn)?, conn.total_changes()))
+    }
+
+    fn connection_revision(conn: &rusqlite::Connection) -> anyhow::Result<(u64, i64)> {
+        let (local, external, _) = Self::projection_revision(conn)?;
+        Ok((local, external))
+    }
+
+    fn projection_revision(conn: &rusqlite::Connection) -> anyhow::Result<(u64, i64, u64)> {
         let external = conn
             .prepare_cached("PRAGMA data_version")?
             .query_row([], |r| r.get(0))?;
-        let local = if conn.is_readonly(rusqlite::MAIN_DB)? {
-            0
+        let (local, layout) = if conn.is_readonly(rusqlite::MAIN_DB)? {
+            (0, 0)
         } else {
-            conn.prepare_cached("SELECT n FROM temp.recognition_changes")?
-                .query_row([], |r| r.get(0))?
+            conn.prepare_cached("SELECT n, layout FROM temp.recognition_changes")?
+                .query_row([], |r| Ok((r.get(0)?, r.get(1)?)))?
         };
-        Ok(((local, external), conn.total_changes()))
+        Ok((local, external, layout))
+    }
+
+    /// A gap means a deletion or an expired entry. Neither projection may
+    /// infer that a missing change left its previous contents intact.
+    fn changed_keys(
+        conn: &rusqlite::Connection,
+        from: u64,
+        to: u64,
+    ) -> anyhow::Result<Option<Vec<String>>> {
+        if to <= from || to - from > super::CHANGE_LOG {
+            return Ok(None);
+        }
+        let mut read = conn.prepare_cached(
+            "SELECT key, old_key FROM temp.memory_changes WHERE n > ?1 AND n <= ?2",
+        )?;
+        let mut rows = read.query(params![from, to])?;
+        let mut keys = Vec::new();
+        let mut logged = 0;
+        while let Some(r) = rows.next()? {
+            logged += 1;
+            keys.push(r.get::<_, String>(0)?);
+            keys.extend(r.get::<_, Option<String>>(1)?);
+        }
+        Ok((logged == to - from).then_some(keys))
     }
 
     /// Stream primary metadata for the visibility projections. No memory
@@ -150,6 +270,52 @@ impl SqliteStore {
             );
         }
         Ok(())
+    }
+
+    /// Project the exact clock interval for every candidate before scoring.
+    /// Missing or invalid dates are retained as unavailable at every clock.
+    pub fn visit_prior_windows(
+        &self,
+        mut visit: impl FnMut(&str, Visibility, Option<&str>, Option<PriorWindow>),
+    ) -> anyhow::Result<()> {
+        let conn = self.read_conn();
+        let conn = conn.lock().map_err(|e| anyhow::anyhow!("lock: {e}"))?;
+        let observed = self.observation_time();
+        let mut stmt = conn.prepare_cached(&format!(
+            "SELECT m.id, {VIS_RANK_SQL}, m.content_hash, {observed},
+                    COALESCE(m.valid_from,m.created_at), m.valid_to FROM memories m"
+        ))?;
+        let mut rows = stmt.query([])?;
+        while let Some(r) = rows.next()? {
+            visit(
+                r.get_ref(0)?.as_str()?,
+                stored_visibility(r.get(1)?),
+                r.get_ref(2)?.as_str_or_null()?,
+                prior_window(r, 3, 4)?,
+            );
+        }
+        Ok(())
+    }
+
+    /// Refresh one version and its eligibility bounds under the same stamp.
+    pub fn changed_prior_window(
+        &self,
+        revision: u64,
+        id: &str,
+        hash: &str,
+    ) -> anyhow::Result<Option<(Visibility, Option<PriorWindow>)>> {
+        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("lock: {e}"))?;
+        let observed = self.observation_time();
+        let mut stmt = conn.prepare_cached(&format!(
+            "SELECT {VIS_RANK_SQL}, {observed}, COALESCE(m.valid_from,m.created_at), m.valid_to
+             FROM temp.recognition_changes c JOIN memories m ON m.id = c.last_id
+             WHERE c.n = ?1 AND m.id = ?2 AND m.content_hash = ?3"
+        ))?;
+        Ok(stmt
+            .query_row(params![revision, id, hash], |r| {
+                Ok((stored_visibility(r.get(0)?), prior_window(r, 1, 2)?))
+            })
+            .optional()?)
     }
 
     /// Validate that the latest local change at this revision was to the
@@ -204,6 +370,48 @@ impl SqliteStore {
         )?;
         let rows = stmt.query_map([session], |row| row.get(0))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Materialize a single read snapshot for a maintenance review. Select
+    /// only intrinsic spectrogram measurements, never cross-row novelty.
+    /// Apply scope and session in SQL, then the same exact validity window
+    /// as recognition before allocating or counting any source text.
+    pub fn review_snapshot(
+        &self,
+        visibility: Visibility,
+        now: chrono::DateTime<chrono::Utc>,
+        session: Option<&str>,
+    ) -> anyhow::Result<Vec<spectral_core::review::ReviewRecord>> {
+        let reader = self.read_conn();
+        let conn = reader.lock().map_err(|e| anyhow::anyhow!("lock: {e}"))?;
+        let observed = self.observation_time();
+        let mut stmt = conn.prepare_cached(&format!(
+            "SELECT m.key, m.content, m.wing, m.hall, m.visibility,
+                    s.decision_polarity, s.entity_density, s.temporal_specificity,
+                    {observed}, COALESCE(m.valid_from,m.created_at), m.valid_to
+             FROM memories m LEFT JOIN memory_spectrogram s ON s.memory_id=m.id
+             WHERE {VIS_RANK_SQL} >= ?1
+             AND (?2 IS NULL OR (m.episode_id IS NOT ?2 AND NOT EXISTS (
+                 SELECT 1 FROM memory_sessions ms WHERE ms.memory_id=m.id AND ms.session_id=?2
+             )))"
+        ))?;
+        let mut rows = stmt.query(params![visibility_rank(visibility), session])?;
+        let mut snapshot = Vec::new();
+        while let Some(row) = rows.next()? {
+            if prior_window(row, 8, 9)?.is_some_and(|w| w.contains(now)) {
+                snapshot.push(spectral_core::review::ReviewRecord {
+                    key: row.get(0)?,
+                    content: row.get(1)?,
+                    wing: row.get(2)?,
+                    hall: row.get(3)?,
+                    visibility: Visibility::from_content_label(row.get_ref(4)?.as_str()?),
+                    decision_polarity: row.get(5)?,
+                    entity_density: row.get(6)?,
+                    temporal_specificity: row.get(7)?,
+                });
+            }
+        }
+        Ok(snapshot)
     }
 
     /// Project only primary ids and revisions. Apply the same fail-closed
@@ -497,7 +705,8 @@ impl SqliteStore {
                 let mut probe = tx.prepare_cached(&format!(
                     "SELECT m.episode_id, {at}, (?4 IS NOT NULL AND EXISTS(
                         SELECT 1 FROM memory_sessions ms
-                        WHERE ms.memory_id=m.id AND ms.session_id=?4))
+                        WHERE ms.memory_id=m.id AND ms.session_id=?4)),
+                        COALESCE(m.valid_from,m.created_at), m.valid_to
                      FROM memories m
                      WHERE (m.content_hash = ?1 OR m.content_hash IS NULL)
                        AND m.content = ?2 COLLATE BINARY AND {VIS_RANK_SQL} >= ?3
@@ -521,12 +730,7 @@ impl SqliteStore {
                     if Some(ep) == active_session || row.get::<_, bool>(2)? {
                         continue;
                     }
-                    if row
-                        .get_ref(1)?
-                        .as_str_or_null()?
-                        .and_then(parse_store_time)
-                        .is_some_and(|t| t < before)
-                    {
+                    if prior_window(row, 1, 3)?.is_some_and(|w| w.contains(before)) {
                         eligible.insert(ep.to_owned());
                         if eligible.len() > MAX_EPISODES {
                             continue 'probe;
@@ -557,7 +761,8 @@ impl SqliteStore {
         let mut load = |id: &str| fetch.query_row([id], read_memory);
         let mut read = tx.prepare_cached(&format!(
             "SELECT m.id, {at}, m.content_hash, (?3 IS NOT NULL AND EXISTS(
-                SELECT 1 FROM memory_sessions ms WHERE ms.memory_id=m.id AND ms.session_id=?3))
+                SELECT 1 FROM memory_sessions ms WHERE ms.memory_id=m.id AND ms.session_id=?3)),
+                COALESCE(m.valid_from,m.created_at), m.valid_to
              FROM memories m WHERE m.episode_id=?1 AND {VIS_RANK_SQL} >= ?2"
         ))?;
         let mut remaining = MAX_ROWS;
@@ -580,17 +785,12 @@ impl SqliteStore {
                 if row.get::<_, bool>(3)? {
                     continue 'episode;
                 }
-                let Some(time) = row
-                    .get::<_, Option<String>>(1)?
-                    .as_deref()
-                    .and_then(parse_store_time)
-                    .filter(|t| *t < before)
-                else {
+                let Some(window) = prior_window(row, 1, 4)?.filter(|w| w.contains(before)) else {
                     continue 'episode;
                 };
                 timeline.push(Step {
                     id: row.get(0)?,
-                    time,
+                    time: window.observed,
                     hash: row.get(2)?,
                 });
             }
@@ -744,6 +944,85 @@ fn utc_sql(column: &str) -> String {
     )
 }
 
+// The same value for a query of this store alone. Each delivery of a source
+// is compared by several clocks, so a source with a long history would spend
+// nearly all its time in the expression above. The function converts the
+// forms this store writes. It returns NULL for any other, which then takes
+// the shared expression. Schema and triggers must not name the function:
+// other programs open the file without it.
+fn utc_read(column: &str) -> String {
+    format!("COALESCE(spectral_utc({column}), {})", utc_sql(column))
+}
+
+/// Every connection of the store needs this before its first ledger read.
+pub(super) fn register_utc(conn: &rusqlite::Connection) -> rusqlite::Result<()> {
+    use rusqlite::{functions::FunctionFlags, types::ValueRef};
+    conn.create_scalar_function(
+        "spectral_utc",
+        1,
+        FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC,
+        |ctx| {
+            Ok(match ctx.get_raw(0) {
+                ValueRef::Text(clock) => plain_utc(clock),
+                _ => None,
+            })
+        },
+    )
+}
+
+/// `YYYY-MM-DD[T ]HH:MM:SS[.digits][Z|+00:00]` with a real date, as
+/// `YYYY-MM-DD HH:MM:SS.nnnnnnnnn`. Anything else is not converted here.
+fn plain_utc(clock: &[u8]) -> Option<String> {
+    let number = |at: std::ops::Range<usize>| {
+        clock[at].iter().try_fold(0, |n: usize, c| {
+            c.is_ascii_digit().then(|| n * 10 + usize::from(c - b'0'))
+        })
+    };
+    if clock.len() < 19
+        || clock[4] != b'-'
+        || clock[7] != b'-'
+        || !matches!(clock[10], b'T' | b' ')
+        || clock[13] != b':'
+        || clock[16] != b':'
+    {
+        return None;
+    }
+    let (year, month, day) = (number(0..4)?, number(5..7)?, number(8..10)?);
+    let days = match month {
+        2 if year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) => 29,
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        _ => return None,
+    };
+    if day == 0
+        || day > days
+        || number(11..13)? > 23
+        || number(14..16)? > 59
+        || number(17..19)? > 59
+    {
+        return None;
+    }
+    let rest = &clock[19..];
+    let rest = rest
+        .strip_suffix(b"+00:00")
+        .or_else(|| rest.strip_suffix(b"Z"))
+        .unwrap_or(rest);
+    let digits = match rest {
+        [] => rest,
+        [b'.', digits @ ..] if !digits.is_empty() && digits.iter().all(u8::is_ascii_digit) => {
+            digits
+        }
+        _ => return None,
+    };
+    let mut out = *b"0000-00-00 00:00:00.000000000";
+    out[..10].copy_from_slice(&clock[..10]);
+    out[11..19].copy_from_slice(&clock[11..19]);
+    let kept = digits.len().min(9);
+    out[20..20 + kept].copy_from_slice(&digits[..kept]);
+    std::str::from_utf8(&out).ok().map(str::to_owned)
+}
+
 // Put the sortable commit time next to the memory ID. Keep the event's
 // timestamp authoritative even for imports and writers using the old schema.
 // No new membership, version or visibility evidence is inferred on upgrade.
@@ -765,12 +1044,15 @@ pub(super) fn install_use_clock(conn: &rusqlite::Connection) -> anyhow::Result<(
     }
     // Ascending times keep pages denser on chronological imports. SQLite
     // can traverse the matching memory's range backward for recent uses.
-    // No query reads members through the outcome index, yet every delivery
-    // and every reported outcome wrote to it. Drop it after the backfill
-    // above, which still uses it on an old file.
+    // The exchange ranker checks only disputed sources before computing
+    // its frequencies. Index rejections alone so ordinary deliveries and
+    // positive feedback stay out of this index.
     tx.execute_batch(&format!(
         "CREATE INDEX IF NOT EXISTS idx_turn_members_memory_time
              ON turn_members(memory_id,used_at_utc);
+         CREATE INDEX IF NOT EXISTS idx_turn_members_wrong
+             ON turn_members(memory_id,occurrence_id)
+             WHERE outcome='wrong';
          DROP INDEX IF EXISTS idx_turn_members_memory;
          DROP INDEX IF EXISTS idx_turn_members_outcome;
          CREATE TRIGGER IF NOT EXISTS turn_clock_commit AFTER UPDATE OF committed_at ON turn_events
@@ -805,6 +1087,18 @@ pub(super) fn install_use_clock(conn: &rusqlite::Connection) -> anyhow::Result<(
 // the conversation, version and visibility checks inside the limit. Unary
 // + prevents SQLite choosing the outcome index for either join.
 fn co_use_sql(indexed: bool) -> String {
+    // Both ends of a historical co-use must still be eligible at this
+    // decision. An old report is not authority to disclose an expired row
+    // or a memory attached to the current session.
+    let observed = dialogue::dialogue_start("COALESCE(m.content_observed_at,m.created_at)");
+    let since = dialogue::dialogue_start("COALESCE(m.valid_from,m.created_at)");
+    let until = dialogue::dialogue_end("m.valid_to");
+    let active_memory = format!(
+        "{VIS_RANK_SQL} >= ?2 AND {observed} < ?3 AND {since} <= ?3 AND ?3 < {until}
+         AND (?4 IS NULL OR (m.episode_id IS NOT ?4 AND NOT EXISTS (
+             SELECT 1 FROM memory_sessions ms WHERE ms.memory_id=m.id AND ms.session_id=?4
+         )))"
+    );
     let utc = if indexed {
         "t.used_at_utc".to_owned()
     } else {
@@ -816,7 +1110,7 @@ fn co_use_sql(indexed: bool) -> String {
              FROM turn_members t JOIN turn_events e USING (occurrence_id)
              JOIN memories m ON m.id=t.memory_id AND m.content_hash=t.delivered_hash
              WHERE t.memory_id=?1 AND +t.outcome='used' AND t.scope_rank >= ?2
-               AND {VIS_RANK_SQL} >= ?2 AND e.voided_at IS NULL AND e.committed_at IS NOT NULL
+               AND {active_memory} AND e.voided_at IS NULL AND e.committed_at IS NOT NULL
                AND {utc} <= ?3
                AND (?4 IS NULL OR e.session_id IS NOT ?4)
                AND (?5 IS NULL OR t.delivered_hash=?5)
@@ -826,7 +1120,7 @@ fn co_use_sql(indexed: bool) -> String {
          FROM recent r CROSS JOIN turn_members t USING (occurrence_id)
          JOIN memories m ON m.id=t.memory_id AND m.content_hash=t.delivered_hash
          WHERE t.memory_id<>?1 AND t.delivered_hash<>r.delivered_hash
-           AND +t.outcome='used' AND t.scope_rank >= ?2 AND {VIS_RANK_SQL} >= ?2"
+           AND +t.outcome='used' AND t.scope_rank >= ?2 AND {active_memory}"
     )
 }
 

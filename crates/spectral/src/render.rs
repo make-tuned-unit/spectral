@@ -29,8 +29,8 @@
 //!
 //! Pure string assembly over the hits given. No I/O, no clock, no randomness,
 //! no inference. Session ordering is by earliest `created_at` with the episode
-//! key as an implicit tiebreak (`BTreeMap` iteration order), and turns within a
-//! session order by `key`, which encodes turn sequence.
+//! key as an implicit tiebreak (`BTreeMap` iteration order). Structured turn
+//! keys use their numeric sequence. Other sessions retain lexical key order.
 
 use std::collections::BTreeMap;
 
@@ -274,13 +274,36 @@ fn role_of(hit: &MemoryHit) -> &'static str {
     }
 }
 
+// Decide once for the whole session. Falling back to lexical comparison
+// pairwise for mixed keys would make the comparator non-transitive.
+fn sort_session_turns(hits: &mut [&MemoryHit]) {
+    fn turn(key: &str) -> Option<(&str, usize)> {
+        let (session, rest) = key.rsplit_once(":turn:")?;
+        let (digits, role) = rest.split_once(':')?;
+        if role.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        Some((session, digits.parse().ok()?))
+    }
+
+    if hits.len() < 2 {
+        return;
+    }
+    let prefix = turn(&hits[0].key).map(|(session, _)| session);
+    if prefix.is_some() && hits.iter().all(|h| turn(&h.key).map(|t| t.0) == prefix) {
+        hits.sort_by_cached_key(|h| (turn(&h.key).map(|t| t.1), h.key.as_str()));
+    } else {
+        hits.sort_by(|a, b| a.key.cmp(&b.key));
+    }
+}
+
 /// Render hits grouped by session, chronologically ordered.
 ///
 /// This is the format behind the published LongMemEval-S result. Hits are
 /// grouped by `episode_id` (falling back to the session prefix of the key),
-/// sessions are ordered by their earliest `created_at`, and turns within a
-/// session are ordered by key — which encodes turn sequence, so the actor sees
-/// the conversation in the order it happened.
+/// sessions are ordered by their earliest `created_at`. Within a session,
+/// `<session>:turn:<number>:<role>` keys sort by turn number, then key.
+/// Mixed or opaque keys retain lexical order.
 ///
 /// ```text
 /// --- Session s1 (2023/02/15) ---
@@ -316,7 +339,7 @@ pub fn session_grouped(hits: &[MemoryHit], opts: &RenderOptions<'_>) -> Vec<Stri
     // conversation, and reading it out of sequence costs more than ranking
     // gains.
     for hits_in_ep in by_episode.values_mut() {
-        hits_in_ep.sort_by(|a, b| a.key.cmp(&b.key));
+        sort_session_turns(hits_in_ep);
     }
 
     let mut episodes: Vec<(String, Vec<&MemoryHit>)> = by_episode.into_iter().collect();
@@ -502,6 +525,44 @@ mod tests {
         assert_eq!(lines[0], "--- Session s1 (2023/02/01) ---");
         assert_eq!(lines[1], "[user] earlier session content here");
         assert_eq!(lines[2], "--- Session s2 (2023/05/01) ---");
+    }
+
+    #[test]
+    fn grouped_turns_use_numeric_sequence_in_both_session_orders() {
+        let hits = vec![
+            hit("s:turn:10:user", "third", "2023/02/03"),
+            hit("s:turn:2:user", "first", "2023/02/01"),
+            hit("s:turn:09:user", "second", "2023/02/02"),
+        ];
+        for opts in [
+            RenderOptions::published(),
+            RenderOptions::published().with_rank_ordering(),
+        ] {
+            let lines = session_grouped(&hits, &opts);
+            assert_eq!(
+                lines,
+                [
+                    "--- Session s (2023/02/01) ---",
+                    "[user] first",
+                    "[user] second",
+                    "[user] third",
+                ]
+            );
+        }
+    }
+
+    #[test]
+    fn mixed_keys_use_one_consistent_lexical_order() {
+        let hits = vec![
+            hit("s:turn:2:user", "third", "2023/02/01"),
+            hit("s:turn:1x:user", "second", "2023/02/01"),
+            hit("s:turn:10:user", "first", "2023/02/01"),
+        ];
+        let lines = session_grouped(&hits, &RenderOptions::published());
+        assert_eq!(
+            &lines[1..],
+            ["[user] first", "[user] second", "[user] third"]
+        );
     }
 
     #[test]

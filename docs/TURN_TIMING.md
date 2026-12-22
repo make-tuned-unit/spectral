@@ -158,6 +158,23 @@ not settle it, because the machine's load average was between 40 and 58.
 A longer interval would also widen the window in which a power failure can
 undo recent commits, including a `forget`. The interval is unchanged.
 
+**18 December 2026.** A quiet-machine rerun (load average 7.4–11.9, 3 alternating
+rounds of 400 operations on warmed copies of the 57,000-message brain) settled
+the `wal_autocheckpoint` question against the preregistered bar (mean wall time
+at least 10% lower in every round, quiet median not >5% worse, p99 not >25%
+worse):
+
+| Operation | Setting | Mean ms | Quiet median ms | p99 ms | Written KB/op | Result |
+|---|---|---:|---:|---:|---:|---|
+| `turnfb` | `memory.db = 1000` (default) | 4.33 | 3.23 | 15.66 | 1,108.2 | baseline |
+| `turnfb` | `memory.db = 4000` | 4.21 | 3.39 | 31.54 | 893.1 | FAIL (−2.7% mean, +101.4% p99) |
+| `turnfb` | `memory.db = 8000` | 4.52 | 3.21 | 6.49 | 751.6 | FAIL (+4.5% mean, 761.7 ms R3 stall) |
+| `save` | `recognition.db = 1000` (default) | 4.84 | 0.84 | 36.89 | 2,295.2 | baseline |
+| `save` | `recognition.db = 4000` | 3.82 | 0.87 | 87.83 | 2,166.6 | FAIL (+138.1% p99, not lower in R1) |
+
+All three candidates missed the bar. Both `memory.db` and `recognition.db`
+keep SQLite's default `wal_autocheckpoint = 1000`.
+
 ## Verification
 
 The checker compares all 5,883,456 delivered positions with the saved

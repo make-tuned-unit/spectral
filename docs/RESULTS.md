@@ -1,11 +1,15 @@
-# Spectral — Benchmark Results (LongMemEval-S, n=500)
+# Historical cascade results on LongMemEval-S
+
+For the current evaluation, see [Harmony with blinded session IDs](HARMONY_QA.md).
+The cascade figures below used a different configuration, reader context and
+denominator. They do not establish a paired comparison with Harmony.
 
 **Headline: 81.5% accuracy (401/492)** on LongMemEval-S, with a memory-layer
 retrieval overhead of **~169 tokens/query** and **~17 ms median retrieval
 latency** — no embedding model, no vector database, no LLM call in the recall
 path.
 
-This is the citable summary. Full method, integrity checks, and limitations
+The historical method, integrity checks and limitations
 are in [`internal/BENCH_METHODOLOGY.md`](internal/BENCH_METHODOLOGY.md).
 
 ---

@@ -2,6 +2,7 @@
 
 use chrono::{DateTime, Utc};
 use spectral_ingest::activity::ActivityEpisode;
+use spectral_ingest::document::OperationCue;
 
 /// Ambient state carried into retrieval pipeline re-ranking.
 ///
@@ -41,6 +42,9 @@ pub struct RecognitionContext {
     /// Optional session/conversation ID. Plumbed into retrieval event
     /// logging so events can be queried per-session.
     pub session_id: Option<String>,
+    /// Caller-selected operation for the exchange reader. Like the
+    /// session ID this alone does not enable ambient recency scoring.
+    pub operation: Option<OperationCue>,
 }
 
 impl RecognitionContext {
@@ -56,7 +60,15 @@ impl RecognitionContext {
             focus_wing: None,
             persona: None,
             session_id: None,
+            operation: None,
         }
+    }
+
+    /// Supply names for finding related recorded exchanges. This does
+    /// not execute an operation, supply any values or change clearance.
+    pub fn with_operation(mut self, operation: OperationCue) -> Self {
+        self.operation = Some(operation);
+        self
     }
 
     /// Builder: set session ID.
