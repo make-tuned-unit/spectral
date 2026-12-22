@@ -82,6 +82,13 @@ pub trait RecognitionStore {
             })
             .collect())
     }
+
+    /// The [`shingle_matches`](Self::shingle_matches) that the scorer counts
+    /// when it ignores containment under `floor`. A store that finds the rest
+    /// cheaply may return them too, as this default does.
+    fn shingle_matches_from(&self, probe: &[u64], _floor: f64) -> Result<Vec<crate::MinHashMatch>> {
+        self.shingle_matches(probe)
+    }
 }
 
 // ── In-memory implementation ────────────────────────────────────────
@@ -240,6 +247,8 @@ pub struct SqliteRecognitionStore {
     postings: std::cell::RefCell<prepared::Postings>,
     replacement: Option<Replacement>,
     layout: std::cell::Cell<Layout>,
+    /// Whether enrolments are known to carry a content hash.
+    versioned: std::cell::Cell<bool>,
     /// SQLite's `data_version` when `layout` was last read from the file.
     seen: std::cell::Cell<i64>,
     conn: rusqlite::Connection,
@@ -324,6 +333,12 @@ fn hex_key(id: &str) -> Option<i64> {
     Some((value ^ SIGN) as i64)
 }
 
+/// Whether a memory's shingles were written completely. Bands without their
+/// signature row do not vote.
+fn signed_sql(column: &str) -> String {
+    format!("SELECT EXISTS(SELECT 1 FROM recognition_minhash_sig WHERE {column}=?1)")
+}
+
 /// Read a stored ID in either layout. `buf` receives the text of a key.
 fn stored_id<'a>(
     value: rusqlite::types::ValueRef<'a>,
@@ -359,7 +374,6 @@ const SHARED_TABLES: &str = "
     PRAGMA journal_mode = WAL;
     PRAGMA synchronous  = NORMAL;
     PRAGMA temp_store   = MEMORY;
-    PRAGMA mmap_size    = 268435456;
     CREATE TABLE IF NOT EXISTS recognition_enrolled (
        memory_id TEXT PRIMARY KEY,
        enrolled_at TEXT NOT NULL DEFAULT (datetime('now'))
@@ -377,6 +391,15 @@ const SHARED_TABLES: &str = "
         memory_id TEXT PRIMARY KEY,
         failed_at TEXT NOT NULL
     );";
+
+/// How much of the file to map: a fifth more than its size at open, as the
+/// memory store does, between 256 MB and 1 GB. Lookups land all over a large
+/// index, and what lies past the map is read into a small page cache.
+fn map_pragma(path: &std::path::Path) -> String {
+    let size = std::fs::metadata(path).map_or(0, |m| m.len());
+    let map = (size + size / 5).clamp(256 << 20, 1 << 30);
+    format!("PRAGMA mmap_size = {map};")
+}
 
 /// Feature tables of files written before keys.
 const TEXT_TABLES: &str = "
@@ -462,6 +485,7 @@ impl SqliteRecognitionStore {
     pub fn open(path: &std::path::Path) -> Result<Self> {
         let conn = rusqlite::Connection::open(path)?;
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
+        conn.execute_batch(&map_pragma(path))?;
         conn.execute_batch(SHARED_TABLES)?;
         // Read the layout before creating anything, so a file written
         // before keys never gains a keyed table.
@@ -480,6 +504,7 @@ impl SqliteRecognitionStore {
             postings: Default::default(),
             replacement: None,
             layout: std::cell::Cell::new(layout),
+            versioned: Default::default(),
         })
     }
 
@@ -498,6 +523,7 @@ impl SqliteRecognitionStore {
             path,
             OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )?;
+        conn.execute_batch(&map_pragma(path))?;
         conn.execute_batch("PRAGMA query_only = ON;")?;
         let layout = Self::stored_layout(&conn)?.unwrap_or(Layout::Text);
         Ok(Self {
@@ -506,6 +532,7 @@ impl SqliteRecognitionStore {
             postings: Default::default(),
             replacement: None,
             layout: std::cell::Cell::new(layout),
+            versioned: Default::default(),
         })
     }
 
@@ -811,6 +838,15 @@ impl SqliteRecognitionStore {
             .then_some((&change.id, &change.hash))
     }
 
+    /// Another connection can add the column to an older file while this one
+    /// is open. Nothing removes it, so only a yes is remembered.
+    fn versioned(&self) -> Result<bool> {
+        if !self.versioned.get() {
+            self.versioned.set(Self::has_versions(&self.conn)?);
+        }
+        Ok(self.versioned.get())
+    }
+
     fn has_versions(conn: &rusqlite::Connection) -> Result<bool> {
         Ok(conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM pragma_table_info('recognition_enrolled')
@@ -833,7 +869,7 @@ impl SqliteRecognitionStore {
     /// Stream borrowed revisions to intersect with a primary projection
     /// without first allocating another full map of IDs and hashes.
     pub fn visit_enrolled_versions(&self, mut visit: impl FnMut(&str, Option<&str>)) -> Result<()> {
-        let sql = if Self::has_versions(&self.conn)? {
+        let sql = if self.versioned()? {
             "SELECT memory_id, content_hash FROM recognition_enrolled"
         } else {
             "SELECT memory_id, NULL FROM recognition_enrolled"
@@ -849,7 +885,7 @@ impl SqliteRecognitionStore {
     /// For the original unscoped API, keep legacy enrollments usable until
     /// they can be upgraded. A known revision must match the primary row.
     pub fn matches_version(&self, id: &str, hash: Option<&str>) -> Result<bool> {
-        if !Self::has_versions(&self.conn)? {
+        if !self.versioned()? {
             return self.is_enrolled(id);
         }
         Ok(self
@@ -886,8 +922,38 @@ impl SqliteRecognitionStore {
             .query_row(&sql, rusqlite::params![id, layout.key(id)], |r| r.get(0))?)
     }
 
+    /// Bytes of the file SQLite may map into memory. Chosen from the file
+    /// size at open.
+    pub fn memory_map(&self) -> Result<u64> {
+        use rusqlite::OptionalExtension;
+        let bytes: i64 = self
+            .conn
+            .query_row("PRAGMA mmap_size", [], |r| r.get(0))
+            .optional()?
+            .unwrap_or(0);
+        Ok(bytes as u64)
+    }
+
+    /// Map exactly this much instead. Zero turns the map off. Speed and
+    /// memory only: no answer depends on it.
+    pub fn set_memory_map(&self, bytes: u64) -> Result<()> {
+        self.conn
+            .execute_batch(&format!("PRAGMA mmap_size = {bytes};"))?;
+        Ok(())
+    }
+
+    /// One state of the file, and one lock on it, for several reads. `None`
+    /// if the caller already holds one.
+    fn snapshot(&self) -> Result<Option<rusqlite::Transaction<'_>>> {
+        Ok(match self.conn.is_autocommit() {
+            true => Some(self.conn.unchecked_transaction()?),
+            false => None,
+        })
+    }
+
     fn lookup_table(&self, table: &str, hashes: &[(u64, String)]) -> Result<Vec<FeatureMatch>> {
         let mut out = Vec::new();
+        let _snapshot = self.snapshot()?;
         // Count distinct ids once per hash. A correlated COUNT for every
         // matching row made a feature shared by n memories cost O(n²).
         let column = self.current_layout()?.column();
@@ -948,9 +1014,8 @@ impl RecognitionStore for SqliteRecognitionStore {
     fn enrolled_count(&self) -> Result<usize> {
         let n: i64 = self
             .conn
-            .query_row("SELECT COUNT(*) FROM recognition_enrolled", [], |r| {
-                r.get(0)
-            })?;
+            .prepare_cached("SELECT COUNT(*) FROM recognition_enrolled")?
+            .query_row([], |r| r.get(0))?;
         Ok(n as usize)
     }
 
@@ -1064,6 +1129,63 @@ impl RecognitionStore for SqliteRecognitionStore {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    // Common shingles reach thousands of memories that share too little to
+    // count. Tally their rows here and look up signatures only for the rest.
+    fn shingle_matches_from(&self, probe: &[u64], floor: f64) -> Result<Vec<crate::MinHashMatch>> {
+        let Some(fewest) = crate::minhash::fewest_shared(probe.len(), floor) else {
+            return Ok(Vec::new());
+        };
+        let _snapshot = self.snapshot()?;
+        let column = self.current_layout()?.column();
+        let mut stmt = self.conn.prepare_cached(&format!(
+            "SELECT {column} FROM recognition_minhash_bands WHERE band_hash=?1"
+        ))?;
+        let mut keys = Vec::new();
+        let mut texts: HashMap<String, usize> = HashMap::new();
+        for &hash in probe {
+            let mut rows = stmt.query([hash as i64])?;
+            while let Some(row) = rows.next()? {
+                match row.get_ref(0)? {
+                    rusqlite::types::ValueRef::Integer(key) => keys.push(key),
+                    value => {
+                        let id = value.as_str()?;
+                        match texts.get_mut(id) {
+                            Some(shared) => *shared += 1,
+                            None => {
+                                texts.insert(id.to_owned(), 1);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        keys.sort_unstable();
+        let mut texts: Vec<_> = texts.into_iter().collect();
+        texts.sort_unstable();
+        // Require the signature row so an incomplete channel cannot vote.
+        let mut signed = self.conn.prepare_cached(&signed_sql(column))?;
+        let mut out = Vec::new();
+        let mut buf = [0; 16];
+        let candidates = keys
+            .chunk_by(|a, b| a == b)
+            .map(|same| (Key::Int(same[0]), same.len()))
+            .chain(texts.iter().map(|(id, shared)| (Key::Text(id), *shared)));
+        for (key, shared) in candidates {
+            if shared < fewest || !signed.query_row([&key], |r| r.get::<_, bool>(0))? {
+                continue;
+            }
+            let id = match key {
+                Key::Int(key) => stored_id(rusqlite::types::ValueRef::Integer(key), &mut buf)?,
+                Key::Text(id) => id,
+            };
+            out.push(crate::MinHashMatch {
+                memory_id: id.to_owned(),
+                similarity: shared as f64 / probe.len() as f64,
+            });
+        }
+        Ok(out)
+    }
+
     fn lookup_minhash(&self, probe_bands: &[u64]) -> Result<Vec<(String, Vec<u64>)>> {
         if probe_bands.is_empty() {
             return Ok(Vec::new());
@@ -1102,6 +1224,62 @@ impl RecognitionStore for SqliteRecognitionStore {
 mod tests {
     use super::*;
     use crate::{fingerprint_stimulus, RecognitionConfig};
+
+    #[test]
+    fn the_memory_map_follows_the_file_on_both_kinds_of_handle() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("r.db");
+        drop(SqliteRecognitionStore::open(&path).unwrap());
+        // Growing the file leaves a hole that takes no room on disk. SQLite
+        // reads the page count from the header and ignores the rest.
+        for (size, expected) in [
+            (None, 256 << 20),
+            (Some(300 << 20), 360 << 20),
+            (Some(2 << 30), 1 << 30),
+        ] {
+            if let Some(size) = size {
+                let file = std::fs::OpenOptions::new().write(true).open(&path);
+                file.unwrap().set_len(size).unwrap();
+            }
+            let read_only = SqliteRecognitionStore::open_read_only(&path).unwrap();
+            assert_eq!(read_only.memory_map().unwrap(), expected);
+            drop(read_only);
+            let writable = SqliteRecognitionStore::open(&path).unwrap();
+            assert_eq!(writable.memory_map().unwrap(), expected);
+            writable.set_memory_map(0).unwrap();
+            assert_eq!(writable.memory_map().unwrap(), 0);
+        }
+    }
+
+    /// A reader opened before the upgrade must see content hashes after it.
+    #[test]
+    fn a_reader_notices_when_another_handle_adds_content_hashes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("r.db");
+        drop(SqliteRecognitionStore::open(&path).unwrap());
+        let raw = rusqlite::Connection::open(&path).unwrap();
+        raw.execute_batch(
+            "ALTER TABLE recognition_enrolled DROP COLUMN content_hash;
+             INSERT INTO recognition_enrolled (memory_id) VALUES ('m');",
+        )
+        .unwrap();
+        let reader = SqliteRecognitionStore::open_read_only(&path).unwrap();
+        for _ in 0..2 {
+            assert!(reader.matches_version("m", Some("new")).unwrap());
+            assert_eq!(reader.enrolled_versions().unwrap()["m"], None);
+        }
+        drop(SqliteRecognitionStore::open(&path).unwrap());
+        raw.execute("UPDATE recognition_enrolled SET content_hash = 'old'", [])
+            .unwrap();
+        for _ in 0..2 {
+            assert!(!reader.matches_version("m", Some("new")).unwrap());
+            assert!(reader.matches_version("m", Some("old")).unwrap());
+            assert_eq!(
+                reader.enrolled_versions().unwrap()["m"].as_deref(),
+                Some("old")
+            );
+        }
+    }
 
     #[test]
     fn the_pending_retry_queue_records_lists_and_clears() {

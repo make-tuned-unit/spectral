@@ -125,3 +125,25 @@ fn successful_writes_release_their_handles_without_an_extra_turn() -> anyhow::Re
     );
     Ok(())
 }
+
+/// The setting covers every file of the brain, on both kinds of handle.
+#[test]
+fn an_explicit_memory_map_reaches_the_recognition_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let ontology_path = dir.path().join("ontology.toml");
+    std::fs::write(&ontology_path, "version = 1\n").unwrap();
+    for read_only in [false, true] {
+        for (setting, expected) in [(None, 256 << 20), (Some(0), 0), (Some(8 << 20), 8 << 20)] {
+            let brain = Brain::open(BrainConfig {
+                data_dir: dir.path().into(),
+                ontology_path: ontology_path.clone(),
+                sqlite_mmap_size: setting,
+                read_only,
+                ..Default::default()
+            })
+            .unwrap();
+            let engine = brain.recognition.lock().unwrap();
+            assert_eq!(engine.store().memory_map().unwrap(), expected);
+        }
+    }
+}

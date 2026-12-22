@@ -308,6 +308,12 @@ fn long_repeated_documents_survive_cache_eviction() {
 
 #[test]
 fn rotating_scopes_preserve_all_votes_after_sorted_insertions_and_removals() {
+    for naming in 0..3 {
+        rotating_scopes(naming);
+    }
+}
+
+fn rotating_scopes(naming: usize) {
     let dir = tempfile::tempdir().unwrap();
     let mut engine = Engine::new(
         SqliteRecognitionStore::open(&dir.path().join("sidecar.db")).unwrap(),
@@ -316,7 +322,7 @@ fn rotating_scopes_preserve_all_votes_after_sorted_insertions_and_removals() {
     let other = "Purchased a bright yellow garden umbrella in a cafe by the market";
     let mut sets: [HashSet<String>; 4] = Default::default();
     for i in 0..128 {
-        let id = format!("m-{i:03}");
+        let id = visit_id(naming, i);
         engine
             .enroll_versioned(&id, if i % 2 == 0 { COMMON } else { other }, "old")
             .unwrap();
@@ -330,14 +336,19 @@ fn rotating_scopes_preserve_all_votes_after_sorted_insertions_and_removals() {
         compare(&engine, scope, ids, COMMON);
         compare(&engine, scope, ids, other);
     }
+    // New and known IDs, as text and as hex on either side of the others.
+    let (first, second) = (visit_id(naming, 0), visit_id(naming, 15));
     for (i, (id, query, minimum)) in [
         ("a", COMMON, 0),
         ("m-067x", other, 2),
         ("z", COMMON, 1),
-        ("m-000", other, 3),
+        (&first, other, 3),
         ("m-067x", COMMON, 0),
+        ("0000000000000001", COMMON, 1),
         ("a", "unrelated", 4),
-        ("m-015", COMMON, 1),
+        (&second, COMMON, 1),
+        ("ffffffffffffff00", other, 0),
+        ("0000000000000001", other, 2),
         ("m-067x", other, 3),
     ]
     .into_iter()

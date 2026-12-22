@@ -95,6 +95,19 @@ pub fn containment(probe_set: &[u64], doc_set: &[u64]) -> f64 {
     inter as f64 / probe_set.len() as f64
 }
 
+/// Whether the scorer ignores a containment under this floor.
+pub(crate) fn ignored(containment: f64, floor: f64) -> bool {
+    containment < floor
+}
+
+/// The fewest of a probe's `shingles` that a memory must share before the
+/// scorer counts it, or `None` if sharing all of them is not enough. It asks
+/// the scorer's own comparison, since rounding `floor * shingles` can differ
+/// from it by one at an exact fraction.
+pub(crate) fn fewest_shared(shingles: usize, floor: f64) -> Option<usize> {
+    (1..=shingles).find(|&shared| !ignored(shared as f64 / shingles as f64, floor))
+}
+
 /// The k-shingle multiset hashes (unsorted) for signature computation.
 fn shingles(content: &str, shingle: usize) -> Vec<u64> {
     shingle_set(content, shingle)
@@ -195,6 +208,29 @@ pub fn signature_from_bytes(bytes: &[u8]) -> Vec<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_fewest_shared_shingles_agree_with_the_scorer() {
+        let mut floors = vec![-1.0, 0.0, 0.15, 0.2, 0.35, 1.0, 1.0000001, 7.0, f64::NAN];
+        floors.extend((1..40).flat_map(|n| (1..=n).map(move |c| c as f64 / n as f64)));
+        for n in 0..=400usize {
+            for &floor in &floors {
+                let fewest = fewest_shared(n, floor);
+                let counts = |c: usize| !ignored(c as f64 / n as f64, floor);
+                match fewest {
+                    Some(c) => {
+                        assert!(counts(c) && (1..c).all(|c| !counts(c)), "{c}/{n} {floor}");
+                        assert!((c..=n).all(counts), "{c}/{n} {floor}");
+                    }
+                    None => assert!((1..=n).all(|c| !counts(c)), "{n} {floor}"),
+                }
+            }
+        }
+        // Rounding the product up would ask for 8 of 25. The scorer counts 7.
+        assert_eq!((7.0f64 / 25.0 * 25.0).ceil(), 8.0);
+        assert_eq!(fewest_shared(25, 7.0 / 25.0), Some(7));
+        assert_eq!(fewest_shared(0, 0.15), None);
+    }
 
     #[test]
     fn identical_content_has_jaccard_one() {

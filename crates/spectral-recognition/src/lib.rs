@@ -340,7 +340,8 @@ impl<S: RecognitionStore> RecognitionEngine<S> {
 
         // Count normalized shingle intersections using the inverted index.
         let minhash_matches = if let Some(probe_set) = shingles {
-            match self.store.shingle_matches(&probe_set) {
+            let floor = self.config.minhash.min_similarity;
+            match self.store.shingle_matches_from(&probe_set, floor) {
                 Ok(mut matches) => {
                     if let Some(ids) = scope {
                         matches.retain(|m| ids.contains(&m.memory_id));

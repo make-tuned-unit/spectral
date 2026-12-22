@@ -312,7 +312,7 @@ pub(crate) fn score_hits<'a, Id: Copy + Ord + std::hash::Hash>(
     let mut best_similarity = 0.0f64;
     if minhash_weight > 0.0 {
         for (id, similarity) in similarities {
-            if similarity < min_similarity {
+            if crate::minhash::ignored(similarity, min_similarity) {
                 continue;
             }
             best_similarity = best_similarity.max(similarity);

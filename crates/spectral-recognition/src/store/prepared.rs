@@ -12,10 +12,78 @@ use std::sync::{Arc, Weak};
 /// A sorted set of eligible IDs for repeated SQLite queries. Update it when
 /// primary visibility or version eligibility changes. Sidecar changes are
 /// detected by the store. Sorting gives every ID its deterministic tie rank.
-/// The count is of IDs that are not hex keys, whose rows in a keyed file
-/// follow every key's.
 #[derive(Clone)]
-pub struct RecognitionScope(Arc<Vec<Arc<str>>>, usize);
+pub struct RecognitionScope(Arc<Members>);
+
+/// An ID's position in `ids` is its slot. A keyed file returns hex IDs as
+/// integers, which sort like their text, so `keys` holds those in the same
+/// order. Searching it avoids formatting each row and following a pointer
+/// for every comparison.
+#[derive(Clone, Default)]
+struct Members {
+    ids: Vec<Arc<str>>,
+    keys: Vec<i64>,
+    /// The slot of each key, or empty when every ID is a key and the
+    /// positions are the same.
+    slots: Vec<usize>,
+}
+
+impl Members {
+    fn slot(&self, key: usize) -> usize {
+        self.slots.get(key).copied().unwrap_or(key)
+    }
+
+    /// IDs that are not hex keys. Their rows in a keyed file follow every
+    /// key's.
+    fn has_text(&self) -> bool {
+        self.keys.len() < self.ids.len()
+    }
+
+    /// Slots are only kept while some ID is text.
+    fn index_slots(&mut self) {
+        self.slots.clear();
+        if self.has_text() {
+            let hex = |(slot, id): (usize, &Arc<str>)| super::hex_key(id).map(|_| slot);
+            self.slots
+                .extend(self.ids.iter().enumerate().filter_map(hex));
+        }
+    }
+
+    fn insert(&mut self, slot: usize, id: Arc<str>) {
+        let key = super::hex_key(&id);
+        let was_text = self.has_text();
+        self.ids.insert(slot, id);
+        let at = key.map(|key| {
+            let at = self.keys.partition_point(|&k| k < key);
+            self.keys.insert(at, key);
+            at
+        });
+        if !was_text {
+            return self.index_slots();
+        }
+        let from = self.slots.partition_point(|&s| s < slot);
+        self.slots[from..].iter_mut().for_each(|s| *s += 1);
+        if let Some(at) = at {
+            self.slots.insert(at, slot);
+        }
+    }
+
+    fn remove(&mut self, slot: usize) {
+        let id = self.ids.remove(slot);
+        if let Some(key) = super::hex_key(&id) {
+            let at = self.keys.partition_point(|&k| k < key);
+            self.keys.remove(at);
+            if !self.slots.is_empty() {
+                self.slots.remove(at);
+            }
+        }
+        if !self.has_text() {
+            return self.slots.clear();
+        }
+        let from = self.slots.partition_point(|&s| s < slot);
+        self.slots[from..].iter_mut().for_each(|s| *s -= 1);
+    }
+}
 
 impl FromIterator<String> for RecognitionScope {
     fn from_iter<T: IntoIterator<Item = String>>(ids: T) -> Self {
@@ -29,35 +97,45 @@ impl RecognitionScope {
         let mut ids: Vec<_> = ids.into_iter().collect();
         ids.sort_unstable();
         ids.dedup();
-        let text = ids.iter().filter(|id| super::hex_key(id).is_none()).count();
-        Self(Arc::new(ids), text)
+        let keys = ids.iter().filter_map(|id| super::hex_key(id)).collect();
+        let mut members = Members {
+            ids,
+            keys,
+            slots: Vec::new(),
+        };
+        members.index_slots();
+        Self(Arc::new(members))
     }
 
     /// Update membership without changing any retained snapshots. A real
     /// change detaches weak posting references even for an unshared scope.
     fn set_eligible(&mut self, id: Arc<str>, eligible: bool) -> (usize, bool) {
-        let position = self.0.binary_search(&id);
-        let text = usize::from(super::hex_key(&id).is_none());
+        let position = self.0.ids.binary_search(&id);
         match (position, eligible) {
-            (Err(i), true) => {
-                Arc::make_mut(&mut self.0).insert(i, id);
-                self.1 += text;
-            }
-            (Ok(i), false) => {
-                Arc::make_mut(&mut self.0).remove(i);
-                self.1 -= text;
-            }
+            (Err(i), true) => Arc::make_mut(&mut self.0).insert(i, id),
+            (Ok(i), false) => Arc::make_mut(&mut self.0).remove(i),
             _ => {}
         }
         (position.unwrap_or_else(|i| i), position.is_ok())
     }
 
     pub fn len(&self) -> usize {
-        self.0.len()
+        self.0.ids.len()
     }
     pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
+        self.0.ids.is_empty()
     }
+}
+
+/// How many leading items of a sorted slice are `before` the one sought.
+/// The next match is usually near, so step out in doubling strides first.
+fn skip_to<T>(items: &[T], before: impl Fn(&T) -> bool) -> usize {
+    let mut end = 1;
+    while end <= items.len() && before(&items[end - 1]) {
+        end *= 2;
+    }
+    let start = end / 2;
+    start + items[start..end.min(items.len())].partition_point(before)
 }
 
 #[derive(Clone, Copy, Hash, PartialEq, Eq)]
@@ -82,7 +160,7 @@ type CacheKey = (usize, Channel, u64);
 
 #[derive(Default)]
 pub(super) struct Postings {
-    scopes: Vec<Weak<Vec<Arc<str>>>>,
+    scopes: Vec<Weak<Members>>,
     active: usize,
     evict: usize,
     revision: (u64, i64),
@@ -176,14 +254,14 @@ impl Postings {
         self.prune_queues();
     }
 
-    fn bind(&mut self, ids: &Arc<Vec<Arc<str>>>, revision: (u64, i64)) {
+    fn bind(&mut self, members: &Arc<Members>, revision: (u64, i64)) {
         if self.revision != revision {
             *self = Self {
                 revision,
                 ..Self::default()
             };
         }
-        let scope = Arc::downgrade(ids);
+        let scope = Arc::downgrade(members);
         if let Some(i) = self.scopes.iter().position(|s| s.ptr_eq(&scope)) {
             self.active = i;
             return;
@@ -217,8 +295,7 @@ impl Postings {
     fn lookup(
         &mut self,
         stmt: &mut rusqlite::CachedStatement<'_>,
-        scope: &[Arc<str>],
-        text_follows: bool,
+        scope: &Members,
         key: (Channel, u64),
         label: Option<&str>,
     ) -> Result<Option<Arc<[usize]>>> {
@@ -230,38 +307,33 @@ impl Postings {
         }
         let mut ids = Vec::new();
         let mut rows = stmt.query([key.1 as i64])?;
-        // SQL emits IDs in the same byte order as the scope. Intersect dense
-        // lists with a forward cursor and skip sparse gaps by binary search.
-        // Keys sort like their hex text, but before every text ID, so text
-        // that follows a key restarts the cursor and the slots are re-sorted.
-        let mut cursor = 0;
-        let mut buf = [0; 16];
-        let (mut keys, mut restarted) = (false, false);
+        // SQL emits IDs in the same order as the scope, so each search starts
+        // at the last match. A keyed file returns every key before any text
+        // ID, so the two kinds have their own cursors and the slots of a mix
+        // are sorted again.
+        let (mut at_key, mut at_id) = (0, 0);
         while let Some(row) = rows.next()? {
-            let value = row.get_ref(0)?;
-            let is_key = matches!(value, rusqlite::types::ValueRef::Integer(_));
-            if !is_key && keys {
-                (keys, restarted, cursor) = (false, true, 0);
-            }
-            keys |= is_key;
-            let id = super::stored_id(value, &mut buf)?;
-            let end = (cursor + 8).min(scope.len());
-            while cursor < end && scope[cursor].as_ref() < id {
-                cursor += 1;
-            }
-            if cursor == end {
-                cursor += scope[cursor..].partition_point(|s| s.as_ref() < id);
-            }
-            if cursor == scope.len() {
-                // Text IDs in the scope can still match rows after the keys.
-                if text_follows && is_key {
-                    continue;
+            let slot = match row.get_ref(0)? {
+                rusqlite::types::ValueRef::Integer(key) => {
+                    at_key += skip_to(&scope.keys[at_key..], |&k| k < key);
+                    match scope.keys.get(at_key) {
+                        Some(&k) if k == key => scope.slot(at_key),
+                        Some(_) => continue,
+                        // Text IDs in the scope can still match later rows.
+                        None if scope.has_text() => continue,
+                        None => break,
+                    }
                 }
-                break;
-            }
-            if scope[cursor].as_ref() != id {
-                continue;
-            }
+                value => {
+                    let id = value.as_str()?;
+                    at_id += skip_to(&scope.ids[at_id..], |s| s.as_ref() < id);
+                    match scope.ids.get(at_id) {
+                        Some(s) if s.as_ref() == id => at_id,
+                        Some(_) => continue,
+                        None => break,
+                    }
+                }
+            };
             // A hash with a different stored label (including a collision)
             // needs the general path to reproduce the original evidence.
             if let Some(expected) = label {
@@ -269,9 +341,9 @@ impl Postings {
                     return Ok(None);
                 }
             }
-            ids.push(cursor);
+            ids.push(slot);
         }
-        if restarted {
+        if ids.windows(2).any(|pair| pair[0] > pair[1]) {
             ids.sort_unstable();
         }
         let ids: Arc<[usize]> = ids.into();
@@ -380,12 +452,12 @@ impl<'a> Selection<'a> {
         // visible IDs once, bounding the work even when most IDs are hidden.
         if excluded.len() <= scope.len() / 8 {
             for id in excluded {
-                if let Ok(slot) = scope.0.binary_search_by(|s| s.as_ref().cmp(id)) {
+                if let Ok(slot) = scope.0.ids.binary_search_by(|s| s.as_ref().cmp(id)) {
                     selected.omit(slot);
                 }
             }
         } else {
-            for (slot, id) in scope.0.iter().enumerate() {
+            for (slot, id) in scope.0.ids.iter().enumerate() {
                 if excluded.contains(id.as_ref()) {
                     selected.omit(slot);
                 }
@@ -538,6 +610,25 @@ impl RecognitionEngine<SqliteRecognitionStore> {
         Ok((tx, layout))
     }
 
+    /// The general path over the same selection, for stored rows that shared
+    /// posting lists cannot represent.
+    fn score_in_general(
+        &self,
+        stimulus: &str,
+        selected: &Selection<'_>,
+    ) -> Result<RecognitionResult> {
+        let ids = selected
+            .scope
+            .0
+            .ids
+            .iter()
+            .enumerate()
+            .filter(|(slot, _)| selected.includes(*slot))
+            .map(|(_, id)| id.to_string())
+            .collect();
+        self.recognize_in(stimulus, Some(&ids))
+    }
+
     fn score_selected(
         &self,
         stimulus: &str,
@@ -549,7 +640,6 @@ impl RecognitionEngine<SqliteRecognitionStore> {
         let cfg = &self.config;
         let (prints, set) = extract::channels(stimulus, cfg, self.term_idf());
         let probe = set.unwrap_or_default();
-        let text_follows = layout == super::Layout::Keyed && scope.1 > 0;
         let column = layout.column();
         let mut postings = self.store.postings.borrow_mut();
         let mut lists =
@@ -566,48 +656,24 @@ impl RecognitionEngine<SqliteRecognitionStore> {
                  WHERE hash=?1 ORDER BY {column}, label"
             ))?;
             for (hash, label) in features {
-                let hit = postings.lookup(
-                    &mut stmt,
-                    &scope.0,
-                    text_follows,
-                    (channel, *hash),
-                    Some(label),
-                )?;
+                let hit = postings.lookup(&mut stmt, &scope.0, (channel, *hash), Some(label))?;
                 let Some(ids) = hit else {
                     drop(postings);
-                    return self.recognize_in(
-                        stimulus,
-                        Some(
-                            &scope
-                                .0
-                                .iter()
-                                .enumerate()
-                                .filter(|(slot, _)| selected.includes(*slot))
-                                .map(|(_, id)| id.to_string())
-                                .collect(),
-                        ),
-                    );
+                    return self.score_in_general(stimulus, selected);
                 };
                 lists.push(ids);
             }
         }
         if !probe.is_empty() {
+            // Signatures are checked below, for the few candidates that count.
             let mut stmt = tx.prepare_cached(&format!(
-                "SELECT b.{column} FROM recognition_minhash_bands b
-                 WHERE b.band_hash=?1 AND EXISTS (
-                     SELECT 1 FROM recognition_minhash_sig s WHERE s.{column}=b.{column})
-                 ORDER BY b.{column}"
+                "SELECT {column} FROM recognition_minhash_bands
+                 WHERE band_hash=?1 ORDER BY {column}"
             ))?;
             for &hash in &probe {
                 lists.push(
                     postings
-                        .lookup(
-                            &mut stmt,
-                            &scope.0,
-                            text_follows,
-                            (Channel::Shingle, hash),
-                            None,
-                        )?
+                        .lookup(&mut stmt, &scope.0, (Channel::Shingle, hash), None)?
                         .expect("shingles carry no label"),
                 );
             }
@@ -655,6 +721,23 @@ impl RecognitionEngine<SqliteRecognitionStore> {
                 *overlap.entry(slot).or_insert(0usize) += 1;
             }
         }
+        // Drop what the scorer ignores. Bands without their signature row do
+        // not vote, and could hold a place in their class that belongs to a
+        // complete memory, so such a file takes the general path. If every
+        // retained member of a class is complete, incomplete ones after them
+        // could not have reached the traces, the margin or the evidence.
+        let fewest = (cfg.minhash.weight > 0.0)
+            .then(|| crate::minhash::fewest_shared(probe.len(), cfg.minhash.min_similarity))
+            .flatten();
+        overlap.retain(|_, shared| fewest.is_some_and(|fewest| *shared >= fewest));
+        if !overlap.is_empty() {
+            let mut signed = tx.prepare_cached(&super::signed_sql(column))?;
+            for &slot in overlap.keys() {
+                if !signed.query_row([layout.key(&scope.0.ids[slot])], |r| r.get::<_, bool>(0))? {
+                    return self.score_in_general(stimulus, selected);
+                }
+            }
+        }
         let similarities = overlap
             .into_iter()
             .map(|(slot, hits)| (slot, hits as f64 / probe.len() as f64));
@@ -662,7 +745,7 @@ impl RecognitionEngine<SqliteRecognitionStore> {
             &prints,
             features,
             similarities,
-            |slot| scope.0[slot].as_ref(),
+            |slot| scope.0.ids[slot].as_ref(),
             selected.documents,
             &cfg.score,
             cfg.minhash.weight,
@@ -681,19 +764,59 @@ mod tests {
         format!("{:016x}", i.wrapping_mul(0x9e37_79b9_7f4a_7c15))
     }
 
+    /// Every single change must leave what a scope built afresh would hold.
     #[test]
-    fn a_scope_counts_the_ids_that_are_not_keys() {
-        let mut scope: RecognitionScope = [hex(1), "m1".into(), hex(2)].into_iter().collect();
-        assert_eq!(scope.1, 1);
-        scope.set_eligible("m1".into(), false);
-        assert_eq!(scope.1, 0);
-        scope.set_eligible("12345".into(), true);
-        scope.set_eligible(hex(3).into(), true);
-        scope.set_eligible("12345".into(), true);
-        assert_eq!((scope.len(), scope.1), (4, 1));
-        scope.set_eligible(hex(1).into(), false);
-        scope.set_eligible("absent".into(), false);
-        assert_eq!((scope.len(), scope.1), (3, 1));
+    fn a_changed_scope_equals_one_built_afresh() {
+        let names: Vec<String> = (0..40)
+            .map(|i| match i % 4 {
+                0 | 1 => hex(i),
+                2 => format!("visit-{i}"),
+                _ => format!("{}", 100_000 + i),
+            })
+            // The first and last keys, and text on either side of both.
+            .chain(["0".repeat(16), "f".repeat(16), "!".into(), "zz".into()])
+            .collect();
+        for hex_only in [true, false] {
+            let names: Vec<&String> = names
+                .iter()
+                .filter(|id| !hex_only || super::super::hex_key(id).is_some())
+                .collect();
+            let mut scope = RecognitionScope::from_iter([]);
+            let mut expected = HashSet::new();
+            let (mut dice, mut mixed) = (1u64, 0);
+            for _ in 0..4000 {
+                dice = dice.wrapping_mul(0x5851_f42d_4c95_7f2d).wrapping_add(1);
+                let id = names[(dice >> 33) as usize % names.len()];
+                let eligible = dice >> 63 == 1;
+                scope.set_eligible(id.as_str().into(), eligible);
+                if eligible {
+                    expected.insert(id.clone());
+                } else {
+                    expected.remove(id);
+                }
+                let fresh: RecognitionScope = expected.iter().cloned().collect();
+                assert_eq!(scope.0.ids, fresh.0.ids);
+                assert_eq!(scope.0.keys, fresh.0.keys);
+                assert_eq!(scope.0.slots, fresh.0.slots);
+                for (at, &key) in scope.0.keys.iter().enumerate() {
+                    let id = &scope.0.ids[scope.0.slot(at)];
+                    assert_eq!(super::super::hex_key(id), Some(key));
+                }
+                mixed += usize::from(!scope.0.slots.is_empty());
+            }
+            assert_eq!(mixed == 0, hex_only, "{mixed} mixed scopes");
+        }
+    }
+
+    #[test]
+    fn skipping_finds_the_first_item_that_is_not_before() {
+        for len in 0..70 {
+            let items: Vec<usize> = (0..len).map(|i| i / 2).collect();
+            for sought in 0..=len {
+                let expected = items.iter().filter(|&&x| x < sought).count();
+                assert_eq!(skip_to(&items, |&x| x < sought), expected);
+            }
+        }
     }
 
     /// Keys sort before text, so a lookup may stop at the scope's last ID only
@@ -736,10 +859,10 @@ mod tests {
             let mut postings = Postings::default();
             postings.bind(&scope.0, (0, 0));
             let hit = postings
-                .lookup(&mut stmt, &scope.0, scope.1 > 0, (Channel::Pair, 7), None)
+                .lookup(&mut stmt, &scope.0, (Channel::Pair, 7), None)
                 .unwrap()
                 .unwrap();
-            let found: Vec<&str> = hit.iter().map(|&slot| scope.0[slot].as_ref()).collect();
+            let found: Vec<&str> = hit.iter().map(|&slot| scope.0.ids[slot].as_ref()).collect();
             (found.join(" "), read.load(Ordering::Relaxed))
         };
         let keys_only: RecognitionScope = [first.clone()].into_iter().collect();
@@ -832,20 +955,14 @@ mod posting_budget_tests {
             for _ in 0..3 {
                 for h in 1..=2 {
                     let rows = cache
-                        .lookup(&mut stmt, &scope.0, false, (Channel::Pair, h), Some("only"))?
+                        .lookup(&mut stmt, &scope.0, (Channel::Pair, h), Some("only"))?
                         .unwrap();
                     let present = Arc::ptr_eq(&a.0, &scope.0) && h == 1;
                     assert_eq!(rows.len(), usize::from(present));
                     if present {
                         assert_eq!(rows[0], 0);
                         assert!(cache
-                            .lookup(
-                                &mut stmt,
-                                &scope.0,
-                                false,
-                                (Channel::Pair, h),
-                                Some("collision")
-                            )?
+                            .lookup(&mut stmt, &scope.0, (Channel::Pair, h), Some("collision"))?
                             .is_none());
                     }
                 }
@@ -867,13 +984,7 @@ mod posting_budget_tests {
         cache.bind(&scope.0, (0, 0));
         let mut read = |hash| -> Result<()> {
             let list = cache
-                .lookup(
-                    &mut stmt,
-                    &scope.0,
-                    false,
-                    (Channel::Gram, hash),
-                    Some("common"),
-                )?
+                .lookup(&mut stmt, &scope.0, (Channel::Gram, hash), Some("common"))?
                 .unwrap();
             assert_eq!(list.len(), 32);
             assert!(cache.lists.len() <= MAX_LISTS && cache.slots <= MAX_SLOTS);

@@ -1343,6 +1343,11 @@ impl Brain {
             spectral_recognition::SqliteRecognitionStore::open(&recognition_db)
         }
         .map_err(|e| Error::Schema(format!("recognition store: {e}")))?;
+        if let Some(bytes) = config.sqlite_mmap_size {
+            recognition_store
+                .set_memory_map(bytes)
+                .map_err(|e| Error::Schema(format!("recognition store: {e}")))?;
+        }
         let recognition = Mutex::new(spectral_recognition::RecognitionEngine::new(
             recognition_store,
             spectral_recognition::RecognitionConfig::default(),
