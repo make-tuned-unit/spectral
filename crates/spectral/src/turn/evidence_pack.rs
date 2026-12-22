@@ -43,10 +43,6 @@ pub(crate) fn render(evidence: &EvidenceTurn, options: &RenderOptions<'_>) -> St
             if disputed_keys.contains(hit.key.as_str()) {
                 delivered.push_str(" [DISPUTED: prior Wrong/Contested outcome]");
             }
-            let kept = |t: &crate::HarmonyMatch| t.kept_by_name && t.key == hit.key;
-            if evidence.harmony.iter().any(kept) {
-                delivered.push_str(" [kept: contains every word of the request]");
-            }
         }
     }
     sections.push(delivered);

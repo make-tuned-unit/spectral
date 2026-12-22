@@ -203,16 +203,6 @@ pub struct HarmonyConfig {
     /// admitted like any other source, fits the byte budget and never
     /// replaces a supported source. Off by default.
     pub keep_suspended_in_view: bool,
-    /// Opt-in. A request names a source if the source contains every content
-    /// word of it. The best direct match among those takes the last place of
-    /// a delivery that would leave it out, even from a supported source. Its
-    /// score stays as it is. It must have been admitted like any other
-    /// source, fits the byte budget and never takes the first place. A
-    /// rejection ends this. With [HarmonyConfig::judge_by_place] one made
-    /// elsewhere does not, nor one answered here, nor a single one here since
-    /// a clean use here. Reranking by ledger outcomes after packing can still
-    /// move it, also to the first place. Off by default.
-    pub keep_named_in_view: bool,
     /// Asymmetric query-intent cognitive resonance via `spectral-spectrogram`.
     pub enable_spectrogram: bool,
     /// Cross-memory Shazam-style temporal landmark constellation pairs.
@@ -278,7 +268,6 @@ impl HarmonyConfig {
             vector_debias_components: 0,
             judge_by_place: false,
             keep_suspended_in_view: false,
-            keep_named_in_view: false,
             enable_spectrogram: true,
             enable_constellation: true,
             enable_acr: true,
@@ -413,9 +402,6 @@ pub struct HarmonyMatch {
     pub situation: Option<SituationSupport>,
     /// Set when a rejection kept such a contribution away.
     pub withheld: Option<WithheldSupport>,
-    /// This source holds its place only because of
-    /// [HarmonyConfig::keep_named_in_view].
-    pub kept_by_name: bool,
     /// 0-based rank in pure lexical ordering (`None` if discovered purely by
     /// Constellation, ACR, Concept Bridge, or situation recall outside `lexical_pool`).
     pub lexical_rank: Option<usize>,
@@ -903,7 +889,6 @@ impl Brain {
                     ambient_score: 0.0,
                     situation: None,
                     withheld: None,
-                    kept_by_name: false,
                     lexical_rank: Some(i),
                     final_rank: i,
                     matched_cognitive_dims: Vec::new(),
@@ -2204,8 +2189,6 @@ impl Brain {
         };
         let mut picked_ci = policy.select(&candidates);
 
-        let second_chance: Vec<usize> = suspended.iter().map(|&(_, ci)| ci).collect();
-        let mut held_last = None;
         // One report can be wrong, and a source that is never delivered
         // again has no way to show it. Give the last place
         // of a full delivery to one such source. Its score stays as it is.
@@ -2236,51 +2219,9 @@ impl Brain {
                 if distinct && used_bytes.saturating_add(cost(ci)) <= max_bytes {
                     picked_ci = rest;
                     picked_ci.push(ci);
-                    held_last = Some(ci);
                     if let Some(row) = withheld.get_mut(&ci) {
                         row.kept_in_view = true;
                     }
-                }
-            }
-        }
-
-        // Support may fill the delivery with sources the request does not
-        // mention. One that the request names keeps the last place.
-        let mut kept_by_name = None;
-        if config.keep_named_in_view {
-            let mut named = None;
-            for (ci, &key) in key_order.iter().enumerate().take(lex_pool.len()) {
-                if lexical_own(ci) > 0.0 && idx.has_every_word(&prepared, key).map_err(schema)? {
-                    named = Some(ci);
-                    break;
-                }
-            }
-            // A copy under another key says the same. It may be the one with
-            // the uses, so leave it where it is.
-            let digest = |ci: usize| idx.evidence_digest(key_order[ci], config.selection);
-            let named = named.filter(|&ci| {
-                picked_ci
-                    .iter()
-                    .all(|&at| at != ci && digest(at) != digest(ci))
-                    && candidates.iter().any(|c| c.id == ci)
-                    && (!vetoes[ci]
-                        || second_chance.contains(&ci)
-                        || records
-                            .get(key_order[ci])
-                            .is_some_and(|r| r.here_unanswered == 0))
-            });
-            // A source kept for a second chance stays last if there is room.
-            let place = (1..picked_ci.len())
-                .rev()
-                .find(|&at| Some(picked_ci[at]) != held_last)
-                .or_else(|| (picked_ci.len() > 1).then(|| picked_ci.len() - 1));
-            if let (Some(at), Some(ci)) = (place, named) {
-                let cost = |ci: usize| idx.byte_cost(key_order[ci]).unwrap_or(usize::MAX);
-                let all = picked_ci.iter().map(|&ci| cost(ci)).sum::<usize>();
-                let rest = all - cost(picked_ci[at]);
-                if rest.saturating_add(cost(ci)) <= max_bytes {
-                    picked_ci[at] = ci;
-                    kept_by_name = Some(ci);
                 }
             }
         }
@@ -2459,7 +2400,6 @@ impl Brain {
                 ambient_score: ambient_scores[ci],
                 situation: support.remove(&ci),
                 withheld: withheld.remove(&ci),
-                kept_by_name: kept_by_name == Some(ci),
                 lexical_rank: (ci < lex_pool.len()).then_some(ci),
                 final_rank,
                 matched_cognitive_dims: spec_dims[ci].names(&target, idx, key),

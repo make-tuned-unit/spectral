@@ -1851,27 +1851,6 @@ impl ConversationIndex {
         self.key_to_slot.get_key_value(key).map(|(k, _)| k.as_ref())
     }
 
-    /// Whether `key` contains every content word of the query, by the same
-    /// stems as the direct search. False if the query has none. A word no
-    /// visible record contains makes it false for every key.
-    pub fn has_every_word(
-        &self,
-        prepared: &ConversationQuery<'_>,
-        key: &str,
-    ) -> anyhow::Result<bool> {
-        let Some(&slot) = self.key_to_slot.get(key) else {
-            return Ok(false);
-        };
-        let terms = &prepared.tokens()?.terms;
-        Ok(!terms.is_empty()
-            && terms.iter().all(|(stem, _)| {
-                self.words.get(stem.as_str()).is_some_and(|list| {
-                    list.binary_search_by_key(&(slot as u32), |p| p.slot)
-                        .is_ok()
-                })
-            }))
-    }
-
     /// Eligible identity for a second pass after other channels nominate
     /// candidates. This borrows only the visibility-scoped index.
     pub fn evidence_digest(&self, key: &str, selection: EvidenceSelection) -> Option<&[u8; 32]> {
