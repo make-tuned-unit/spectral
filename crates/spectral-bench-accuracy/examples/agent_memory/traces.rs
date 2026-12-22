@@ -204,7 +204,7 @@ struct Window<'a> {
 }
 
 fn windows(history: &[Memory]) -> Result<Vec<Window<'_>>> {
-    ensure!(history.len() % 2 == 0, "unpaired history");
+    ensure!(history.len().is_multiple_of(2), "unpaired history");
     let mut start = 0;
     let mut out = Vec::new();
     for (i, pair) in history.chunks_exact(2).enumerate() {

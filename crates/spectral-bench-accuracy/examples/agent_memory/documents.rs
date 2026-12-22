@@ -391,6 +391,7 @@ fn controls(
 /// Reconstruct speaker boundaries from the source rows, independently of
 /// Spectral's text parsing and slot ordering. A reply cannot cross a user,
 /// a speaker boundary or an episode. Verify every delivered score breakdown.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn verify_exchange(
     history: &[Memory],
     positions: &HashMap<&str, usize>,
@@ -771,7 +772,10 @@ fn engine(
                     ..HarmonyConfig::user_exchanges()
                 },
             ),
-            ("harmony_details_clarification", HarmonyConfig::user_clarifications()),
+            (
+                "harmony_details_clarification",
+                HarmonyConfig::user_clarifications(),
+            ),
             (
                 "bm25f",
                 HarmonyConfig {
@@ -1141,7 +1145,13 @@ fn transfer(args: &Args, replay: &mut Replay, vectors: Option<Arc<Vectors>>) -> 
             queries: vec![query],
             predictions: vec![std::mem::take(out)],
         };
-        evaluate(args.run, &mut one, banks.as_ref().map(|b| &b[i]), None, None)?;
+        evaluate(
+            args.run,
+            &mut one,
+            banks.as_ref().map(|b| &b[i]),
+            None,
+            None,
+        )?;
         *out = one.predictions.remove(0);
     }
     Ok(())

@@ -222,7 +222,11 @@ impl Vectors {
             return self.positive_dot(query, doc);
         }
         let norm = |row: &[f32]| -> Vec<f64> {
-            let n = row.iter().map(|&x| f64::from(x) * f64::from(x)).sum::<f64>().sqrt();
+            let n = row
+                .iter()
+                .map(|&x| f64::from(x) * f64::from(x))
+                .sum::<f64>()
+                .sqrt();
             row.iter().map(|&x| f64::from(x) / n).collect()
         };
         let mut q = norm(&self.queries[query]);

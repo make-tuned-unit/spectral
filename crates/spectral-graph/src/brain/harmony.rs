@@ -605,6 +605,7 @@ impl Brain {
     /// (or the brain's kept index when `index` is `None`), fusing Lexical,
     /// Spectrography v2, Temporal-Landmark Constellation v2, Resonance-Gated ACR,
     /// Ambient Context, and Outcome Ledger vetoes.
+    #[allow(clippy::too_many_arguments)]
     pub fn harmony_hits(
         &self,
         index: Option<&ConversationIndex>,
@@ -1542,8 +1543,10 @@ impl Brain {
         // state or change (`target.change > 0.0`), identify the newest assertive
         // lexically grounded state-transition turn per speaker so superseding updates
         // rise to rank #1 while preserving earlier turns as provenance context.
-        let mut newest_change_by_speaker: HashMap<Option<usize>, (chrono::DateTime<chrono::Utc>, usize)> =
-            HashMap::new();
+        let mut newest_change_by_speaker: HashMap<
+            Option<usize>,
+            (chrono::DateTime<chrono::Utc>, usize),
+        > = HashMap::new();
         let mut speaker_has_older_session: HashMap<Option<usize>, bool> = HashMap::new();
         if config.enable_spectrogram && target.change > 0.0 {
             for (ci, &key) in key_order.iter().enumerate() {
@@ -2033,8 +2036,8 @@ impl Brain {
         // ONLY to the first selected anchor turn of each episode (`ep_count == 0`)
         // during packing so rich multi-turn sessions rise cleanly without stuffing
         // turns #2..#10 of one session into a tight byte budget.
-        let has_facets = facet_coverage.facet_idfs.len() >= 2
-            && facet_coverage.candidate_masks.len() == n_cand;
+        let has_facets =
+            facet_coverage.facet_idfs.len() >= 2 && facet_coverage.candidate_masks.len() == n_cand;
         let mut ep_synergy_mult: Vec<f64> = vec![1.0_f64; n_cand];
         if config.enable_episode_diversity {
             let conf_floor = 0.40 * lex_anchor;
@@ -2282,7 +2285,7 @@ impl Brain {
             }
         }
 
-        if let Some(t) = trace.as_deref_mut() {
+        if let Some(t) = trace {
             let keys_of = |map_cis: Vec<usize>| -> Vec<String> {
                 let mut v = map_cis;
                 v.sort_unstable();
@@ -2331,7 +2334,10 @@ impl Brain {
                     }
                 })
                 .collect();
-            t.packed = picked_ci.iter().map(|&ci| key_order[ci].to_owned()).collect();
+            t.packed = picked_ci
+                .iter()
+                .map(|&ci| key_order[ci].to_owned())
+                .collect();
 
             // Record explicit drop reasons for candidates not selected during packing.
             let picked_set: HashSet<usize> = picked_ci.iter().copied().collect();

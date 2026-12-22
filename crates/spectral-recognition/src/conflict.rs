@@ -61,18 +61,39 @@ fn values(words: &[String]) -> Vec<&String> {
 const ANTONYM_PAIRS: &[(&[&str], &[&str])] = &[
     (
         &[
-            "allow", "allowed", "permit", "permitted", "approve", "approved", "accept",
+            "allow",
+            "allowed",
+            "permit",
+            "permitted",
+            "approve",
+            "approved",
+            "accept",
             "accepted",
         ],
         &[
-            "deny", "denied", "block", "blocked", "reject", "rejected", "forbid", "forbidden",
-            "revoke", "revoked",
+            "deny",
+            "denied",
+            "block",
+            "blocked",
+            "reject",
+            "rejected",
+            "forbid",
+            "forbidden",
+            "revoke",
+            "revoked",
         ],
     ),
     (&["enable", "enabled"], &["disable", "disabled"]),
     (
         &["increase", "increased", "raise", "raised", "higher"],
-        &["decrease", "decreased", "lower", "lowered", "reduce", "reduced"],
+        &[
+            "decrease",
+            "decreased",
+            "lower",
+            "lowered",
+            "reduce",
+            "reduced",
+        ],
     ),
     (
         &["start", "started", "resume", "resumed"],

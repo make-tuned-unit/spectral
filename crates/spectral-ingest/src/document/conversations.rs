@@ -467,6 +467,7 @@ impl Scores {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn add(
         &mut self,
         slot_lens: &[u32],
@@ -494,8 +495,7 @@ impl Scores {
         let weight = repeat * idf(active_convs as f64, seen.len());
         for &c in seen.iter() {
             let count = std::mem::take(&mut self.totals[c]);
-            self.conversations[c] +=
-                weight * bm25(count, f64::from(conv_lens[c]) / conv_mean);
+            self.conversations[c] += weight * bm25(count, f64::from(conv_lens[c]) / conv_mean);
         }
     }
 
@@ -821,10 +821,8 @@ impl ConversationIndex {
     pub(crate) fn describe(&self) -> Vec<String> {
         let msg_word_mean = (self.total_words as f64).max(1.0) / self.slots.len().max(1) as f64;
         let msg_gram_mean = (self.total_grams as f64).max(1.0) / self.slots.len().max(1) as f64;
-        let conv_word_mean =
-            (self.total_words as f64).max(1.0) / self.active_convs.max(1) as f64;
-        let conv_gram_mean =
-            (self.total_grams as f64).max(1.0) / self.active_convs.max(1) as f64;
+        let conv_word_mean = (self.total_words as f64).max(1.0) / self.active_convs.max(1) as f64;
+        let conv_gram_mean = (self.total_grams as f64).max(1.0) / self.active_convs.max(1) as f64;
         let mut ordered: Vec<usize> = (0..self.slots.len()).collect();
         ordered.sort_by(|&a, &b| self.cmp_slot_order(a, b));
         let mut conv_word_lens = Vec::new();
@@ -1039,6 +1037,7 @@ impl ConversationIndex {
                 && !(j > 0 && slots[cslots[j - 1] as usize].at == at)
                 && !(j + 1 < cslots.len() && slots[cslots[j + 1] as usize].at == at)
         };
+        #[allow(clippy::needless_range_loop)] // `placed` looks at the neighbours of `j`.
         for j in lo..=hi {
             let f = j > 0 && placed(j - 1, &self.slots) && placed(j, &self.slots);
             let s = cslots[j] as usize;
@@ -1129,7 +1128,8 @@ impl ConversationIndex {
         mut rows: Vec<KnownRow<'_>>,
     ) -> anyhow::Result<ConversationChanges> {
         let mut seen_keys = HashSet::with_capacity(rows.len());
-        let mut kept_rows: Vec<(usize, Option<&str>, Option<DateTime<Utc>>)> = Vec::new();
+        type KeptRow<'r> = (usize, Option<&'r str>, Option<DateTime<Utc>>);
+        let mut kept_rows: Vec<KeptRow<'_>> = Vec::new();
         let mut kept_slots = HashSet::new();
         let mut fresh_rows: Vec<usize> = Vec::new();
         for (i, row) in rows.iter_mut().enumerate() {
@@ -1487,10 +1487,8 @@ impl ConversationIndex {
                 out[idx] = Some(vec);
             }
         }
-        let mut vectors: Vec<Vec<f32>> = out
-            .into_iter()
-            .map(|v| v.expect("filled above"))
-            .collect();
+        let mut vectors: Vec<Vec<f32>> =
+            out.into_iter().map(|v| v.expect("filled above")).collect();
         let size = self.vectors.width().unwrap_or(vectors[0].len());
         for vector in &mut vectors {
             unit(vector, size)?;
@@ -1735,6 +1733,7 @@ impl ConversationIndex {
     /// Like [`Self::candidate_pool_scored`], and also looks up exact direct
     /// match scores for caller-supplied keys that fell below the top-`depth`
     /// direct cutoff using the same single ranking pass.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn candidate_pool_scored_with_extras(
         &self,
         prepared: &ConversationQuery<'_>,
@@ -1947,9 +1946,7 @@ impl ConversationIndex {
         let next_pos = self.slots[s].pos + 1;
         let &ns = conv.slots.get(next_pos)?;
         let next_slot = &self.slots[ns as usize];
-        if next_slot.at.is_none() {
-            return None;
-        }
+        next_slot.at?;
         Some((next_slot.key.as_ref(), next_slot.profile, next_slot.follows))
     }
 
@@ -2039,7 +2036,10 @@ impl ConversationIndex {
         if named.is_empty() {
             return HashSet::new();
         }
-        let multi_month = match (self.obs_days.first_key_value(), self.obs_days.last_key_value()) {
+        let multi_month = match (
+            self.obs_days.first_key_value(),
+            self.obs_days.last_key_value(),
+        ) {
             (Some((first, _)), Some((last, _))) => {
                 (first.year(), first.month()) != (last.year(), last.month())
             }
@@ -2092,9 +2092,10 @@ impl ConversationIndex {
             return out;
         };
 
-        let (Some((&min_day, _)), Some((&max_day, _))) =
-            (self.obs_days.first_key_value(), self.obs_days.last_key_value())
-        else {
+        let (Some((&min_day, _)), Some((&max_day, _))) = (
+            self.obs_days.first_key_value(),
+            self.obs_days.last_key_value(),
+        ) else {
             return out;
         };
         let span_days = (max_day - min_day).num_days() as f64;
@@ -2106,7 +2107,7 @@ impl ConversationIndex {
 
         match cue {
             RelativeTimeCue::LookbackDays(w) => {
-                if now_gap_days < -1.0 || now_gap_days > 30.0 || span_days < w * 1.20 {
+                if !(-1.0..=30.0).contains(&now_gap_days) || span_days < w * 1.20 {
                     return out;
                 }
                 let hard_end = w + 1.5;
@@ -2125,7 +2126,7 @@ impl ConversationIndex {
                 }
             }
             RelativeTimeCue::PointAgoDays(target) => {
-                if now_gap_days < -1.0 || now_gap_days > 30.0 || span_days < target * 1.20 {
+                if !(-1.0..=30.0).contains(&now_gap_days) || span_days < target * 1.20 {
                     return out;
                 }
                 let tol = (target * 0.55).max(4.5);
@@ -2150,7 +2151,8 @@ impl ConversationIndex {
                 for (i, &key) in keys.iter().enumerate() {
                     if let Some(&s) = self.key_to_slot.get(key) {
                         if let Some(day) = self.slots[s].day {
-                            let rel = ((day - min_day).num_days() as f64 / span_days).clamp(0.0, 1.0);
+                            let rel =
+                                ((day - min_day).num_days() as f64 / span_days).clamp(0.0, 1.0);
                             out[i] = 0.55 * rel * rel;
                         }
                     }
@@ -2337,7 +2339,11 @@ impl ConversationIndex {
                 continue;
             }
             let w = idf(n as f64, list.len());
-            if w < if is_morph { min_morph_idf } else { min_concept_idf } {
+            if w < if is_morph {
+                min_morph_idf
+            } else {
+                min_concept_idf
+            } {
                 continue;
             }
             let eff_w = w * exp.weight;
@@ -2378,10 +2384,13 @@ impl ConversationIndex {
                 };
                 let contrib = eff_w
                     * spk_mult
-                    * bm25(p.count as usize, f64::from(self.slot_words[s]) / msg_word_mean);
-                let entry = acc.entry(s).or_insert_with(|| {
-                    (0.0, 0.0, 0, q_term.clone(), stem.clone(), is_morph)
-                });
+                    * bm25(
+                        p.count as usize,
+                        f64::from(self.slot_words[s]) / msg_word_mean,
+                    );
+                let entry = acc
+                    .entry(s)
+                    .or_insert_with(|| (0.0, 0.0, 0, q_term.clone(), stem.clone(), is_morph));
                 entry.0 += contrib;
                 entry.2 += 1;
                 entry.5 |= is_morph;
@@ -2422,13 +2431,15 @@ impl ConversationIndex {
 
         Ok(ranked
             .into_iter()
-            .map(|(s, score, query_term, matched_term, is_morphology)| ConceptBridgeHit {
-                key: self.slots[s].key.to_string(),
-                score,
-                query_term,
-                matched_term,
-                is_morphology,
-            })
+            .map(
+                |(s, score, query_term, matched_term, is_morphology)| ConceptBridgeHit {
+                    key: self.slots[s].key.to_string(),
+                    score,
+                    query_term,
+                    matched_term,
+                    is_morphology,
+                },
+            )
             .collect())
     }
 
@@ -2886,8 +2897,7 @@ impl ConversationIndex {
                 let (pos_a, sa, ta, wa) = hits[i];
                 let mask_a = slot_mask[&sa];
                 let mut through = pos_a;
-                for j in (i + 1)..hits.len() {
-                    let (pos_b, sb, tb, wb) = hits[j];
+                for &(pos_b, sb, tb, wb) in &hits[i + 1..] {
                     let gap = pos_b - pos_a;
                     if gap == 0 {
                         continue;
@@ -2972,15 +2982,17 @@ impl ConversationIndex {
 
         Ok(ranked
             .into_iter()
-            .map(|(s, score, anchor_t, target_t, partner, gap)| ConstellationHit {
-                key: self.slots[s].key.to_string(),
-                score,
-                anchor_term: terms[anchor_t].0.clone(),
-                target_term: terms[target_t].0.clone(),
-                partner_key: self.slots[partner].key.to_string(),
-                turn_gap: gap,
-                same_episode: true,
-            })
+            .map(
+                |(s, score, anchor_t, target_t, partner, gap)| ConstellationHit {
+                    key: self.slots[s].key.to_string(),
+                    score,
+                    anchor_term: terms[anchor_t].0.clone(),
+                    target_term: terms[target_t].0.clone(),
+                    partner_key: self.slots[partner].key.to_string(),
+                    turn_gap: gap,
+                    same_episode: true,
+                },
+            )
             .collect())
     }
 
@@ -3120,7 +3132,7 @@ impl ConversationIndex {
         let speaker_terms = &self.speaker_terms;
         let speaker_ctx = self.speaker_cue.then(|| self.speaker_context(query));
         let query_set = prepared.tokens()?;
-        let df_max = ((n as f64 * 0.035) as usize).max(12).min(80);
+        let df_max = ((n as f64 * 0.035) as usize).clamp(12, 80);
         let min_bridge_idf = if n >= 40 { 3.0 } else { 0.05 };
         let ultra_rare_idf = if n >= 40 { 4.2 } else { 0.05 };
 
@@ -3135,8 +3147,8 @@ impl ConversationIndex {
         let mut seed_slots: Vec<(usize, &str)> = Vec::new();
         let mut seed_slot_set: HashSet<usize> = HashSet::new();
 
-        let pmi_df_cap = ((n as f64 * 0.08) as usize).max(16).min(160);
-        let bigram_single_cap = ((n as f64 * 0.12) as usize).max(40).min(500);
+        let pmi_df_cap = ((n as f64 * 0.08) as usize).clamp(16, 160);
+        let bigram_single_cap = ((n as f64 * 0.12) as usize).clamp(40, 500);
 
         for (seed_pos, (&seed_key, seed)) in keys.iter().zip(seeds).enumerate() {
             let Some(&s_idx) = self.key_to_slot.get(seed_key) else {
@@ -3166,9 +3178,9 @@ impl ConversationIndex {
                     continue;
                 };
                 if list.len() >= 2 && list.len() <= pmi_df_cap {
-                    let pentry = pmi_meta.entry(term.clone()).or_insert_with(|| {
-                        (0, seed_key.to_owned(), HashSet::new())
-                    });
+                    let pentry = pmi_meta
+                        .entry(term.clone())
+                        .or_insert_with(|| (0, seed_key.to_owned(), HashSet::new()));
                     pentry.0 += 1;
                     pentry.2.insert(s_conv);
                 }
@@ -3185,9 +3197,9 @@ impl ConversationIndex {
                 let is_proper = proper_raw
                     .iter()
                     .any(|raw| raw == term || raw.starts_with(term.as_str()));
-                let entry = bridge_meta.entry(term.clone()).or_insert_with(|| {
-                    (0, false, seed_key.to_owned(), HashSet::new())
-                });
+                let entry = bridge_meta
+                    .entry(term.clone())
+                    .or_insert_with(|| (0, false, seed_key.to_owned(), HashSet::new()));
                 entry.0 += 1;
                 entry.1 |= is_proper;
                 entry.3.insert(s_conv);
@@ -3206,7 +3218,9 @@ impl ConversationIndex {
                     if a == b || (query_set.contains(a) && query_set.contains(b)) {
                         continue;
                     }
-                    let (Some(la), Some(lb)) = (self.words.get(a.as_str()), self.words.get(b.as_str())) else {
+                    let (Some(la), Some(lb)) =
+                        (self.words.get(a.as_str()), self.words.get(b.as_str()))
+                    else {
                         continue;
                     };
                     if la.len() < 2
@@ -3273,7 +3287,10 @@ impl ConversationIndex {
                     };
                     let contrib = weight
                         * spk_mult
-                        * bm25(p.count as usize, f64::from(self.slot_words[s]) / msg_word_mean);
+                        * bm25(
+                            p.count as usize,
+                            f64::from(self.slot_words[s]) / msg_word_mean,
+                        );
                     let entry = cross_acc
                         .entry(s)
                         .or_insert_with(|| (0.0, Vec::new(), 0.0, seed_key.clone()));
@@ -3290,7 +3307,8 @@ impl ConversationIndex {
         }
 
         // Merge rare cross-session bigram bridges (exact two-pointer sorted slot intersection).
-        let mut scored_bigrams: Vec<(String, f64, Vec<usize>, String, HashSet<usize>)> = Vec::new();
+        type ScoredBigram = (String, f64, Vec<usize>, String, HashSet<usize>);
+        let mut scored_bigrams: Vec<ScoredBigram> = Vec::new();
         for ((a, b), (seed_key, seed_convs)) in bigram_meta {
             let (Some(la), Some(lb)) = (self.words.get(a.as_str()), self.words.get(b.as_str()))
             else {
@@ -3331,9 +3349,8 @@ impl ConversationIndex {
                     },
                     None => 1.0,
                 };
-                let contrib = weight
-                    * spk_mult
-                    * bm25(1, f64::from(self.slot_words[s]) / msg_word_mean);
+                let contrib =
+                    weight * spk_mult * bm25(1, f64::from(self.slot_words[s]) / msg_word_mean);
                 let entry = cross_acc
                     .entry(s)
                     .or_insert_with(|| (0.0, Vec::new(), 0.0, seed_key.clone()));
@@ -3473,7 +3490,10 @@ impl ConversationIndex {
                         };
                         let contrib = weight
                             * spk_mult
-                            * bm25(p.count as usize, f64::from(self.slot_words[s]) / msg_word_mean);
+                            * bm25(
+                                p.count as usize,
+                                f64::from(self.slot_words[s]) / msg_word_mean,
+                            );
                         let entry = pmi_acc
                             .entry(s)
                             .or_insert_with(|| (0.0, Vec::new(), 0.0, seed_key.clone()));
@@ -3707,9 +3727,9 @@ impl ConversationIndex {
             let qn = query_named.unwrap_or(&[]);
             active.visit(|s| {
                 if local[s] > 0.0 {
-                    let by_obs = periods.as_deref().is_some_and(|p| {
-                        self.slots[s].day.is_some_and(|d| inside_periods(d, p))
-                    });
+                    let by_obs = periods
+                        .as_deref()
+                        .is_some_and(|p| self.slots[s].day.is_some_and(|d| inside_periods(d, p)));
                     let by_event = event_dates && slot_mentions_period(&self.slots[s], qn);
                     if by_obs || by_event {
                         date[s] = local[s] * DATE;
@@ -3802,7 +3822,8 @@ impl ConversationIndex {
         let mut best = 0.0_f64;
         active.visit(|s| {
             if nearby[s] > 0.0 {
-                nearby[s] /= 1.0 + ((self.slot_bytes[s] as usize + 1) as f64 / SELF_CONTAINED).powi(2);
+                nearby[s] /=
+                    1.0 + ((self.slot_bytes[s] as usize + 1) as f64 / SELF_CONTAINED).powi(2);
             }
             let total = local[s] + nearby[s];
             if total > best {
@@ -4156,7 +4177,7 @@ fn parse_relative_time_cue(query: &str) -> Option<RelativeTimeCue> {
             .unwrap_or(1.0);
         let unit = caps.get(2).map_or("day", |m| m.as_str());
         let days = count * unit_days(unit);
-        if days >= 1.0 && days <= 366.0 {
+        if (1.0..=366.0).contains(&days) {
             return Some(RelativeTimeCue::LookbackDays(days));
         }
     }
@@ -4171,7 +4192,7 @@ fn parse_relative_time_cue(query: &str) -> Option<RelativeTimeCue> {
         if let Some(count) = caps.get(1).and_then(|m| parse_small_num(m.as_str())) {
             let unit = caps.get(2).map_or("day", |m| m.as_str());
             let days = count * unit_days(unit);
-            if days >= 1.0 && days <= 366.0 {
+            if (1.0..=366.0).contains(&days) {
                 return Some(RelativeTimeCue::PointAgoDays(days));
             }
         }
@@ -4232,6 +4253,7 @@ fn named_periods(query: &str) -> Vec<(u32, Option<u32>, Option<i32>)> {
 /// Fast single-pass scan of message text for explicit mentioned date periods
 /// and relative day/month references ("yesterday", "tomorrow", "last month",
 /// "next month"). Avoids regex work on messages that mention no month name.
+#[allow(clippy::type_complexity)]
 fn extract_event_dates(text: &str) -> (Vec<(u32, Option<u32>, Option<i32>)>, u8) {
     let mut has_month = false;
     let mut rel_flags: u8 = 0;
@@ -4322,14 +4344,16 @@ fn slot_mentions_period(slot: &Slot, query_named: &[(u32, Option<u32>, Option<i3
             if let Some(obs) = slot.day {
                 if (slot.relative_dates & REL_YESTERDAY) != 0 {
                     if let Some(d) = obs.pred_opt() {
-                        if period_matches((d.month(), Some(d.day()), Some(d.year())), qp, slot.day) {
+                        if period_matches((d.month(), Some(d.day()), Some(d.year())), qp, slot.day)
+                        {
                             return true;
                         }
                     }
                 }
                 if (slot.relative_dates & REL_TOMORROW) != 0 {
                     if let Some(d) = obs.succ_opt() {
-                        if period_matches((d.month(), Some(d.day()), Some(d.year())), qp, slot.day) {
+                        if period_matches((d.month(), Some(d.day()), Some(d.year())), qp, slot.day)
+                        {
                             return true;
                         }
                     }
@@ -4451,7 +4475,8 @@ fn pick_ranked(
     mut eligible: impl FnMut(usize) -> bool,
     mut refine: Option<impl FnMut(usize, f64) -> f64>,
 ) -> Vec<usize> {
-    let before = |a: &(f64, usize), b: &(f64, usize)| b.0.total_cmp(&a.0).then_with(|| tie(a.1, b.1));
+    let before =
+        |a: &(f64, usize), b: &(f64, usize)| b.0.total_cmp(&a.0).then_with(|| tie(a.1, b.1));
     let mut room = max_bytes;
     let mut picked = Vec::new();
     let mut placed = 0;

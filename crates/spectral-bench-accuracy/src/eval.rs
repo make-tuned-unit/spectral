@@ -85,7 +85,10 @@ impl EvalConfig {
                 Some(path) => matches!(path, RetrievalPath::Cascade | RetrievalPath::Harmony),
                 None => {
                     self.use_cascade
-                        || matches!(self.retrieval_path, RetrievalPath::Cascade | RetrievalPath::Harmony)
+                        || matches!(
+                            self.retrieval_path,
+                            RetrievalPath::Cascade | RetrievalPath::Harmony
+                        )
                 }
             },
         }

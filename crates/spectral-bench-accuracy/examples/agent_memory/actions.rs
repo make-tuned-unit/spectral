@@ -112,7 +112,7 @@ fn engine(replay: &mut Replay, margins: bool) -> Result<()> {
                     .all(|w| w[0].ranking_score >= w[1].ranking_score));
                 for b in &past.branches {
                     ensure!(b.ranking_score.is_finite() && b.ranking_score >= 0.0);
-                    ensure!(b.projection.map_or(true, f64::is_finite));
+                    ensure!(b.projection.is_none_or(f64::is_finite));
                     let sum = b.witnesses.iter().map(|w| w.weight).sum::<f64>();
                     ensure!((sum - b.weight).abs() < 1e-9);
                     ensure!(b.weight > 0.0 || b.ranking_score == 0.0);

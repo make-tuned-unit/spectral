@@ -14,7 +14,7 @@ fn rows(docs: &[Doc]) -> impl Iterator<Item = (&str, &str, &str)> {
 }
 
 pub(super) fn replay(n: usize, shape: &str, repeats: usize) -> Result<Value> {
-    ensure!((32..=1_000_000).contains(&n) && n % STEPS == 0);
+    ensure!((32..=1_000_000).contains(&n) && n.is_multiple_of(STEPS));
     let changes = match shape {
         "docs_build" | "docs_search" | "docs_small" => 0,
         "docs_one" => 1,

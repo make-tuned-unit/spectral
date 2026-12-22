@@ -78,7 +78,8 @@ impl Table {
                 if s_follow.role != Some(EvidenceSelection::UserMessages)
                     || !s_follow.follows
                     || (s_follow.dialogue_flags & FLAG_TOOL_FOLLOWUP) == 0
-                    || (s_follow.dialogue_flags & (FLAG_REFUSAL | FLAG_RETRACTION | FLAG_CORRECTION))
+                    || (s_follow.dialogue_flags
+                        & (FLAG_REFUSAL | FLAG_RETRACTION | FLAG_CORRECTION))
                         != 0
                 {
                     continue;
@@ -218,11 +219,27 @@ mod tests {
     #[test]
     fn post_tool_followup_recovers_initiating_prompt_and_matches_redacted_rebuild() {
         let specs = [
-            ("u0", 1, "User: Calculate the carbon footprint of traveling 250 km by rail."),
-            ("a1", 2, "Assistant: Calculating your transit footprint now."),
+            (
+                "u0",
+                1,
+                "User: Calculate the carbon footprint of traveling 250 km by rail.",
+            ),
+            (
+                "a1",
+                2,
+                "Assistant: Calculating your transit footprint now.",
+            ),
             ("t2", 3, "Tool: {\"carbon_footprint_kg_co2\": 12.5}"),
-            ("u3", 4, "User: Thanks! Can you summarize the findings and tell me the total emission?"),
-            ("a4", 5, "Assistant: Summary of your trip emission: 12.5 kg CO2 for the rail leg."),
+            (
+                "u3",
+                4,
+                "User: Thanks! Can you summarize the findings and tell me the total emission?",
+            ),
+            (
+                "a4",
+                5,
+                "Assistant: Summary of your trip emission: 12.5 kg CO2 for the rail leg.",
+            ),
             ("u5", 6, "User: Unrelated greeting."),
         ];
         let build_rows = |mask: u8| {
@@ -257,10 +274,11 @@ mod tests {
         let q_det = ConversationQuery::new("summarize findings total emission")
             .with_echoed_details()
             .with_tool_followups();
-        let got = idx
-            .exchange_pool(&q, 6, 6000, 0, &HashSet::new())
-            .unwrap();
-        let u0 = got.iter().find(|h| h.key == "u0").expect("u0 recovered via follow-up");
+        let got = idx.exchange_pool(&q, 6, 6000, 0, &HashSet::new()).unwrap();
+        let u0 = got
+            .iter()
+            .find(|h| h.key == "u0")
+            .expect("u0 recovered via follow-up");
         let w = u0.followup.as_ref().expect("followup witness");
         assert_eq!(w.followup_key, "u3");
         assert_eq!(w.tool_key, "t2");
@@ -281,7 +299,9 @@ mod tests {
                 ConversationIndex::build_scoped(build_rows(mask), Visibility::Public).unwrap();
             assert_eq!(
                 idx.exchange_pool(&q, 6, 6000, 0, &blocked).unwrap(),
-                fresh.exchange_pool(&q, 6, 6000, 0, &HashSet::new()).unwrap(),
+                fresh
+                    .exchange_pool(&q, 6, 6000, 0, &HashSet::new())
+                    .unwrap(),
                 "follow-up redaction mismatch for mask {mask:#08b}"
             );
             assert_eq!(
@@ -296,8 +316,9 @@ mod tests {
 
     #[test]
     fn post_tool_followup_allows_uncertain_request_and_blocks_retracted_request() {
-        let uncertain = ConversationIndex::build_scoped(
-            vec![
+        let uncertain =
+            ConversationIndex::build_scoped(
+                vec![
                 row(
                     "u0",
                     1,
@@ -315,9 +336,9 @@ mod tests {
                     "Assistant: Summary: video1.mp4 contains sign language.",
                 ),
             ],
-            Visibility::Public,
-        )
-        .unwrap();
+                Visibility::Public,
+            )
+            .unwrap();
         let q = ConversationQuery::new("summary sign language")
             .with_echoed_details()
             .with_tool_followups();
@@ -371,7 +392,11 @@ mod tests {
                 vec![
                     row("u0", 1, "User: Plan trip 250 km."),
                     row("t1", 2, "Tool: {\"ok\": true}"),
-                    row("u2", 3, "User: Thanks, actually disregard that and cancel it."),
+                    row(
+                        "u2",
+                        3,
+                        "User: Thanks, actually disregard that and cancel it.",
+                    ),
                     row("a3", 4, "Assistant: Cancelled findings."),
                 ],
             ),
@@ -389,9 +414,7 @@ mod tests {
             let idx = ConversationIndex::build_scoped(rows, Visibility::Public).unwrap();
             let q = ConversationQuery::new("summarize findings cancelled weather paris")
                 .with_tool_followups();
-            let got = idx
-                .exchange_pool(&q, 6, 6000, 0, &HashSet::new())
-                .unwrap();
+            let got = idx.exchange_pool(&q, 6, 6000, 0, &HashSet::new()).unwrap();
             assert!(
                 got.iter().all(|h| h.followup.is_none()),
                 "case {name} falsely linked: {got:?}"

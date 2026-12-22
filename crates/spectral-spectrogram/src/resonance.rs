@@ -54,9 +54,8 @@ mod tests {
         let dated = CognitiveProfile::from_text(
             "Caroline: I went to the LGBTQ support group yesterday on May 7, 2023.",
         );
-        let vague = CognitiveProfile::from_text(
-            "Caroline: The support group has been really welcoming.",
-        );
+        let vague =
+            CognitiveProfile::from_text("Caroline: The support group has been really welcoming.");
         assert!(target.resonance_score(&dated) > target.resonance_score(&vague) + 0.3);
     }
 

@@ -123,14 +123,14 @@ impl<'a> ReplayEnding<'a> {
         let mut early = self.earliest;
         let mut late = self.latest;
         let steps = early.count_ones() as usize;
-        for i in 0..steps {
+        for choice in &mut choices[..steps] {
             let a = early.trailing_zeros() as usize;
             let b = late.trailing_zeros() as usize;
             // Every matching position between these bounds has room for
             // both a prefix (from earliest) and a suffix (from latest).
             for j in a..=b {
                 if matches(a, j) {
-                    choices[i] |= 1 << j;
+                    *choice |= 1 << j;
                 }
             }
             early &= early - 1;

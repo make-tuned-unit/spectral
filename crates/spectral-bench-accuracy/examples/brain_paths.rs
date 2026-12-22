@@ -38,7 +38,11 @@ const ACTIONS: [&str; STEPS] = [
 fn sentence(i: usize) -> String {
     let episode = i / STEPS;
     let station = SITES[(episode * 5 + 1) % SITES.len()];
-    let speaker = if i % 2 == 0 { "User" } else { "Assistant" };
+    let speaker = if i.is_multiple_of(2) {
+        "User"
+    } else {
+        "Assistant"
+    };
     let batch = episode * 163 + 41;
     let code = (i * 137 + 23) % 101;
     format!(
@@ -87,7 +91,7 @@ struct Fixture {
 impl Fixture {
     fn open(n: usize, shape: &str) -> Result<Self> {
         ensure!(
-            (32..=1_000_000).contains(&n) && n % STEPS == 0,
+            (32..=1_000_000).contains(&n) && n.is_multiple_of(STEPS),
             "expected a multiple of eight between 32 and 1,000,000"
         );
         let dir = tempfile::tempdir()?;

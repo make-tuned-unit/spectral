@@ -66,7 +66,7 @@ fn append_identifier(out: &mut String, text: &str) {
             previous = None;
             continue;
         }
-        let split = previous.map_or(true, |p| {
+        let split = previous.is_none_or(|p| {
             c.is_uppercase()
                 && (p.is_lowercase()
                     || p.is_numeric()
@@ -158,9 +158,9 @@ pub struct ExchangeSimilarity {
 }
 
 /// The original user record and a reproducible breakdown of its score.
-/// With no usable vector evidence the base is the sum of the word cues
-/// (or, when opt-in fielded BM25F is enabled, `(1 - share) * words/word_peak
-/// + share * bm25/bm25_peak`).
+/// With no usable vector evidence the base is the sum of the word cues, or
+/// with opt-in fielded BM25F
+/// `(1 - share) * words/word_peak + share * bm25/bm25_peak`.
 /// Otherwise divide that base by the similarity word peak, treating 0/0 as zero,
 /// and add the square of (prompt + reply) / max(1, pair_peak).
 /// Add any opt-in clarification contribution, then multiply by
@@ -215,9 +215,11 @@ impl ExchangeHit {
                 .into_iter()
                 .flatten()
             }))
-            .chain(self.followup.iter().flat_map(|f| {
-                [f.followup_key.as_str(), f.tool_key.as_str()]
-            }))
+            .chain(
+                self.followup
+                    .iter()
+                    .flat_map(|f| [f.followup_key.as_str(), f.tool_key.as_str()]),
+            )
     }
 }
 
@@ -407,8 +409,7 @@ impl Match {
     fn bm25_score(&self, prompt_lr: f64, reply_lr: f64, weight: f64) -> f64 {
         let own = f64::from(self.own);
         let reply_sum = f64::from(self.reply_sum);
-        let ptf =
-            2.0 * own / (0.65 + 0.35 * prompt_lr) + reply_sum / (0.40 + 0.60 * reply_lr);
+        let ptf = 2.0 * own / (0.65 + 0.35 * prompt_lr) + reply_sum / (0.40 + 0.60 * reply_lr);
         weight * (2.2 * ptf / (ptf + 1.2))
     }
 }
@@ -635,6 +636,7 @@ impl ConversationIndex {
     /// records for exchange contenders that ranked below the top-`depth` direct
     /// cutoff so callers can fuse exchange and direct signals without a cutoff
     /// cliff. Uses the same single ranking pass.
+    #[allow(clippy::type_complexity)]
     pub fn exchange_candidates_with_direct(
         &self,
         query: &ConversationQuery<'_>,
@@ -697,6 +699,7 @@ impl ConversationIndex {
         Ok((direct, exchanges, extra_direct))
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn score_exchanges(
         &self,
         query: &ConversationQuery<'_>,
@@ -855,7 +858,8 @@ impl ConversationIndex {
         };
         let eff_dots = debiased_buf.as_deref().or(dots);
         let pre_normalized = bm25_peaks.is_some_and(|(word_peak, _)| word_peak > 0.0);
-        let fusion = eff_dots.and_then(|d| layout.fuse(d, &mut scores, &mut active, pre_normalized));
+        let fusion =
+            eff_dots.and_then(|d| layout.fuse(d, &mut scores, &mut active, pre_normalized));
         let (clar_table, clar_lifts) = if query.prefer_clarifications && !active.is_empty() {
             let table = clarifications::Table::get(self, clean)?;
             let required_fields = match query.operation {
@@ -1469,7 +1473,9 @@ mod tests {
                     } else {
                         // Background exchanges span 3 shared global directions (axes 0, 1, 2)
                         // so top-3 PCs are strictly orthogonal to rare topic axis 5.
-                        let h = t.bytes().fold(0usize, |a, b| a.wrapping_add(usize::from(b)));
+                        let h = t
+                            .bytes()
+                            .fold(0usize, |a, b| a.wrapping_add(usize::from(b)));
                         v[0] = 0.80;
                         v[1] = if h % 2 == 0 { 0.45 } else { -0.45 };
                         v[2] = if (h / 2) % 2 == 0 { 0.35 } else { -0.35 };
@@ -1505,7 +1511,11 @@ mod tests {
             specs
                 .iter()
                 .map(|&(k, sec, txt)| {
-                    let body = if redacted == Some(k) { "[redacted]" } else { txt };
+                    let body = if redacted == Some(k) {
+                        "[redacted]"
+                    } else {
+                        txt
+                    };
                     row(k, sec, body)
                 })
                 .collect::<Vec<_>>()

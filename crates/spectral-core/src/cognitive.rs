@@ -1034,16 +1034,13 @@ fn score_temporal_specificity(body: &str, lower: &str, cues: &ProfileCues, sente
         for raw in body.split_whitespace() {
             let tok = raw
                 .trim_matches(|c: char| !c.is_alphanumeric() && c != ':' && c != '-' && c != '/');
-            if tok.len() == 4
+            let year = tok.len() == 4
                 && tok.bytes().all(|b| b.is_ascii_digit())
-                && (tok.starts_with("19") || tok.starts_with("20"))
-            {
-                total += 1;
-            } else if tok.contains(':') && tok.bytes().any(|b| b.is_ascii_digit()) {
-                total += 1;
-            } else if (tok.contains('-') || tok.contains('/'))
-                && tok.bytes().filter(|b| b.is_ascii_digit()).count() >= 3
-            {
+                && (tok.starts_with("19") || tok.starts_with("20"));
+            let clock = tok.contains(':') && tok.bytes().any(|b| b.is_ascii_digit());
+            let date = (tok.contains('-') || tok.contains('/'))
+                && tok.bytes().filter(|b| b.is_ascii_digit()).count() >= 3;
+            if year || clock || date {
                 total += 1;
             } else {
                 let tl = tok.to_ascii_lowercase();

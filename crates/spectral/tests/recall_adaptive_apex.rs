@@ -171,7 +171,12 @@ fn turn_budget_and_isolate_notes_handle_long_notes_and_mixed_corpora() -> anyhow
 
     // Without isolate_notes, the unrelated note borrows neighbor score from unlabeled-match.
     let unisolated = brain2.prepare_turn(&req2).deliver()?;
-    let keys_unisolated: Vec<&str> = unisolated.turn.hits.iter().map(|h| h.key.as_str()).collect();
+    let keys_unisolated: Vec<&str> = unisolated
+        .turn
+        .hits
+        .iter()
+        .map(|h| h.key.as_str())
+        .collect();
     assert!(keys_unisolated.contains(&"unlabeled-unrelated"));
     assert!(keys_unisolated.contains(&"chat-a"));
 
@@ -370,7 +375,11 @@ fn event_date_cue_retrieves_forward_plans_and_relative_dates() -> anyhow::Result
     // and gives zero date credit to plan-jan (saved in January).
     let mut obs_idx = brain.conversation_index(Public, &ctx)?;
     obs_idx.set_date_cue(true);
-    let obs_res = obs_idx.search("Which city will host the summit this coming February?", 5, 6_000)?;
+    let obs_res = obs_idx.search(
+        "Which city will host the summit this coming February?",
+        5,
+        6_000,
+    )?;
     assert_eq!(obs_res[0].key, "chatter-feb");
     assert!(obs_res[0].date > 0.0);
     assert_eq!(
@@ -382,7 +391,11 @@ fn event_date_cue_retrieves_forward_plans_and_relative_dates() -> anyhow::Result
     // and gives zero date credit to chatter-feb.
     let mut ev_idx = brain.conversation_index(Public, &ctx)?;
     ev_idx.set_event_date_cue(true);
-    let ev_res = ev_idx.search("Which city will host the summit this coming February?", 5, 6_000)?;
+    let ev_res = ev_idx.search(
+        "Which city will host the summit this coming February?",
+        5,
+        6_000,
+    )?;
     assert_eq!(ev_res[0].key, "plan-jan");
     assert!(ev_res[0].date > 0.0);
     assert_eq!(
@@ -445,7 +458,8 @@ fn conflict_check_surfaces_supersessions_and_reversals_without_suppressing_hits(
     )?;
 
     let ctx = RecognitionContext::empty().with_now("2026-03-01T00:00:00Z".parse()?);
-    let mut req = TurnRequest::query("editor strict TLS validation checkout", Public).with_context(ctx);
+    let mut req =
+        TurnRequest::query("editor strict TLS validation checkout", Public).with_context(ctx);
     req.policy = TurnPolicyVersion::ConversationsV2;
 
     let evidence = brain.prepare_turn(&req).with_conflict_check().deliver()?;
@@ -661,7 +675,8 @@ fn render_evidence_pack_delineates_delivered_conflicts_outcomes_episodes_and_gra
 
     // Two historical operational episodes matching a structural template.
     for (ep, host) in [("run-1", "prod-1"), ("run-2", "prod-2")] {
-        let ep_start = base + Duration::days(20) + Duration::hours(if ep == "run-1" { 0 } else { 4 });
+        let ep_start =
+            base + Duration::days(20) + Duration::hours(if ep == "run-1" { 0 } else { 4 });
         for (i, text) in [
             format!("TLS alert on {host}"),
             format!("Check cert rotation on {host}"),

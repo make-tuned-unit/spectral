@@ -277,9 +277,10 @@ impl SqliteStore {
         snapshot.finish()?;
         drop(conn);
         let mut cached_vectors: HashMap<usize, Vec<f32>> = HashMap::new();
-        if let (Some(model_id), Some(embedder)) =
-            (index.embedder_model_id.as_deref(), index.embedder.as_deref())
-        {
+        if let (Some(model_id), Some(embedder)) = (
+            index.embedder_model_id.as_deref(),
+            index.embedder.as_deref(),
+        ) {
             if !wanted.is_empty() {
                 let items: Vec<(&str, &str, blake3::Hash)> = wanted
                     .iter()
@@ -435,9 +436,10 @@ impl SqliteStore {
         }
         drop(conn);
         let mut cached_vectors: HashMap<usize, Vec<f32>> = HashMap::new();
-        if let (Some(model_id), Some(embedder)) =
-            (index.embedder_model_id.as_deref(), index.embedder.as_deref())
-        {
+        if let (Some(model_id), Some(embedder)) = (
+            index.embedder_model_id.as_deref(),
+            index.embedder.as_deref(),
+        ) {
             let unheld_indices: Vec<usize> = found
                 .iter()
                 .enumerate()
@@ -469,21 +471,24 @@ impl SqliteStore {
                 }
             }
         }
-        let rows = found.iter().enumerate().filter_map(|(idx, (key, times, row))| {
-            let (episode, hash, content) = row.as_ref()?;
-            Some(KnownRow {
-                key,
-                conversation: episode.as_deref(),
-                at: times.as_ref().and_then(|t| t.at),
-                // A row read again is indexed by its text, not its stored hash.
-                digest: match content {
-                    Some(text) => blake3::hash(text.as_bytes()),
-                    None => hash.expect("unread rows have a hash"),
-                },
-                text: content.as_deref(),
-                vector: cached_vectors.remove(&idx),
-            })
-        });
+        let rows = found
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, (key, times, row))| {
+                let (episode, hash, content) = row.as_ref()?;
+                Some(KnownRow {
+                    key,
+                    conversation: episode.as_deref(),
+                    at: times.as_ref().and_then(|t| t.at),
+                    // A row read again is indexed by its text, not its stored hash.
+                    digest: match content {
+                        Some(text) => blake3::hash(text.as_bytes()),
+                        None => hash.expect("unread rows have a hash"),
+                    },
+                    text: content.as_deref(),
+                    vector: cached_vectors.remove(&idx),
+                })
+            });
         let changes = index.apply_changes(&held, rows.collect())?;
         for (key, times, _) in found {
             match times {

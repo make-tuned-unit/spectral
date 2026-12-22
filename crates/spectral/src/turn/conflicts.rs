@@ -239,8 +239,18 @@ mod tests {
     #[test]
     fn flags_cross_session_supersession_and_polarity_reversal() {
         let hits = vec![
-            hit("k1", "ep1", "2026-01-01T10:00:00Z", "User: My editor is Vim"),
-            hit("k2", "ep2", "2026-02-01T10:00:00Z", "User: My editor is Helix"),
+            hit(
+                "k1",
+                "ep1",
+                "2026-01-01T10:00:00Z",
+                "User: My editor is Vim",
+            ),
+            hit(
+                "k2",
+                "ep2",
+                "2026-02-01T10:00:00Z",
+                "User: My editor is Helix",
+            ),
             hit(
                 "k3",
                 "ep3",

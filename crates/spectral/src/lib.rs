@@ -484,6 +484,7 @@ impl Brain {
     /// Spectrography v2 (asymmetric cognitive resonance), Temporal-Landmark
     /// Constellation Fingerprinting v2, Resonance-Gated ACR, Ambient Context,
     /// and Outcome Ledger vetoes via Reciprocal Rank Fusion. Read-only.
+    #[allow(clippy::too_many_arguments)]
     pub fn harmony_search(
         &self,
         index: Option<&ConversationIndex>,

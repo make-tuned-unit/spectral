@@ -328,6 +328,7 @@ mod tests {
 
     // Independent dense elimination, for tiny strictly positive definite
     // matrices. The deployed index never needs a quadratic allocation.
+    #[allow(clippy::needless_range_loop)] // Row and column numbers are the algorithm.
     fn eliminate(mut matrix: Vec<Vec<f64>>, mut values: Vec<f64>) -> Vec<f64> {
         let n = matrix.len();
         for i in 0..n {

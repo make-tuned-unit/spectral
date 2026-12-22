@@ -547,7 +547,8 @@ mod tests {
             let mut vetoes = records
                 .iter()
                 .enumerate()
-                .filter_map(|(i, (key, _))| (mask & (1 << i) != 0).then(|| key.to_string()))
+                .filter(|(i, _)| mask & (1 << i) != 0)
+                .map(|(_, (key, _))| key.to_string())
                 .collect::<std::collections::HashSet<_>>();
             vetoes.insert("missing".into());
             let fresh =

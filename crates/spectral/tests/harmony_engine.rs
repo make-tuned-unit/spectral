@@ -120,11 +120,9 @@ fn spectrogram_v2_promotes_declarative_causal_decision_over_chatter() -> anyhow:
     assert!(spec.telemetry.spectral_target_active);
     assert_eq!(spec.hits[0].key, "real-decision");
     assert!(spec.matches[0].spectrogram_score > 0.35);
-    assert!(
-        spec.matches[0]
-            .matched_cognitive_dims
-            .contains(&"causal_depth")
-    );
+    assert!(spec.matches[0]
+        .matched_cognitive_dims
+        .contains(&"causal_depth"));
     Ok(())
 }
 
@@ -305,7 +303,10 @@ fn acr_v2_hops_across_sessions_via_rare_bridge_and_respects_visibility_and_veto(
     assert!(after_veto.telemetry.ledger_vetoed >= 1);
     let s2 = after_veto.matches.iter().find(|m| m.key == "s2-answer");
     if let Some(m) = s2 {
-        assert_eq!(m.acr_score, 0.0, "vetoed memory must get zero ACR amplification");
+        assert_eq!(
+            m.acr_score, 0.0,
+            "vetoed memory must get zero ACR amplification"
+        );
         assert!(
             !m.rescued_by.contains(&HarmonyLayer::AcrBridge),
             "vetoed memory must not be rescued by ACR"
@@ -380,11 +381,17 @@ fn persisted_landmark_constellations_survive_restart_and_purge_on_forget() -> an
     {
         let brain = Brain::open(dir.path())?;
         let turns = [
-            ("t1", "Ana: We scheduled the Citus shard rebalancing for next quarter."),
+            (
+                "t1",
+                "Ana: We scheduled the Citus shard rebalancing for next quarter.",
+            ),
             ("t2", "Ben: Sounds good."),
             ("t3", "Ana: Let's review staging latency metrics."),
             ("t4", "Ben: Staging latency looks stable today."),
-            ("t5", "Ana: Confirmed the billing ledger migration passed dry run."),
+            (
+                "t5",
+                "Ana: Confirmed the billing ledger migration passed dry run.",
+            ),
         ];
         for (i, (k, txt)) in turns.iter().enumerate() {
             brain.remember_with(
@@ -400,7 +407,10 @@ fn persisted_landmark_constellations_survive_restart_and_purge_on_forget() -> an
         }
         let ctx = RecognitionContext::empty().with_now(base + Duration::hours(1));
         let persisted = brain.persist_landmark_constellations(Public, &ctx, 12, 32)?;
-        assert!(persisted >= 1, "expected persisted landmark constellation rows");
+        assert!(
+            persisted >= 1,
+            "expected persisted landmark constellation rows"
+        );
     }
 
     // Reopen from disk and confirm persisted constellations survive restart and cascade on forget.
@@ -507,18 +517,30 @@ fn bitemporal_belief_update_and_episode_consolidation_work_end_to_end() -> anyho
 }
 
 #[test]
-fn concept_bridge_rescues_zero_overlap_paraphrases_with_speaker_and_visibility_scope()
--> anyhow::Result<()> {
+fn concept_bridge_rescues_zero_overlap_paraphrases_with_speaker_and_visibility_scope(
+) -> anyhow::Result<()> {
     let dir = TempDir::new()?;
     let brain = Brain::open(dir.path())?;
     let base: DateTime<Utc> = "2026-02-01T10:00:00Z".parse()?;
 
     let public_turns = [
-        ("m1", "ep1", "Maria: I adopted a golden retriever puppy from the local shelter last week!"),
+        (
+            "m1",
+            "ep1",
+            "Maria: I adopted a golden retriever puppy from the local shelter last week!",
+        ),
         ("m2", "ep1", "Leo: That is wonderful news, congrats!"),
         ("m3", "ep2", "Leo: I have two tabby cats at home."),
-        ("m4", "ep3", "Maria: Yesterday I bought a handcrafted stoneware kiln for the studio."),
-        ("m5", "ep4", "Leo: Let's catch up next Tuesday about the budget."),
+        (
+            "m4",
+            "ep3",
+            "Maria: Yesterday I bought a handcrafted stoneware kiln for the studio.",
+        ),
+        (
+            "m5",
+            "ep4",
+            "Leo: Let's catch up next Tuesday about the budget.",
+        ),
     ];
     for (i, (k, ep, txt)) in public_turns.iter().enumerate() {
         brain.remember_with(
@@ -573,17 +595,16 @@ fn concept_bridge_rescues_zero_overlap_paraphrases_with_speaker_and_visibility_s
         6_000,
     )?;
     assert_eq!(buy_res.hits[0].key, "m4");
-    assert!(
-        buy_res.matches[0]
-            .concept_witness
-            .as_ref()
-            .is_some_and(|w| w.is_morphology)
-    );
+    assert!(buy_res.matches[0]
+        .concept_witness
+        .as_ref()
+        .is_some_and(|w| w.is_morphology));
     Ok(())
 }
 
 #[test]
-fn distributional_acr_v4_bridges_rare_bigrams_and_episodic_pmi_cooccurrence() -> anyhow::Result<()> {
+fn distributional_acr_v4_bridges_rare_bigrams_and_episodic_pmi_cooccurrence() -> anyhow::Result<()>
+{
     let dir = TempDir::new()?;
     let brain = Brain::open(dir.path())?;
     let base: DateTime<Utc> = "2026-03-01T09:00:00Z".parse()?;
@@ -591,18 +612,50 @@ fn distributional_acr_v4_bridges_rare_bigrams_and_episodic_pmi_cooccurrence() ->
     // Cross-session rare bigram bridge ("home country"):
     // s1 matches query ("moved", "years"), s2 has zero query words except "home country".
     let rows = [
-        ("b1", "s1", "Ana: I have known these friends for four years since I moved from my home country."),
-        ("b2", "s2", "Ana: This silver pendant came from my grandma back in my home country, Sweden."),
+        (
+            "b1",
+            "s1",
+            "Ana: I have known these friends for four years since I moved from my home country.",
+        ),
+        (
+            "b2",
+            "s2",
+            "Ana: This silver pendant came from my grandma back in my home country, Sweden.",
+        ),
         // Brain-local episodic PMI cluster: "camping" repeatedly co-occurs with
         // "trail" across sessions s3..s7 (df ~ 14% when combined with a few chatter mentions
         // would be above ultra-rare unigram df_max=3.5%, while PMI inside camping seeds
         // is still high), rescuing c6 which mentions "trail" WITHOUT "camping"!
-        ("c1", "s3", "Ana: We went camping by the ridge and followed the wooded trail."),
-        ("c2", "s4", "Ana: Another camping trip in the forest along the steep trail."),
-        ("c3", "s5", "Ana: Last autumn camping weekend had a quiet riverside trail."),
-        ("c4", "s6", "Ana: Our spring camping outing started early on the mountain trail."),
-        ("c5", "s7", "Ana: Packing boots for our next camping getaway near the pine trail."),
-        ("c6", "s8", "Ana: On June 12 we explored the valley and hiked the scenic trail at dusk."),
+        (
+            "c1",
+            "s3",
+            "Ana: We went camping by the ridge and followed the wooded trail.",
+        ),
+        (
+            "c2",
+            "s4",
+            "Ana: Another camping trip in the forest along the steep trail.",
+        ),
+        (
+            "c3",
+            "s5",
+            "Ana: Last autumn camping weekend had a quiet riverside trail.",
+        ),
+        (
+            "c4",
+            "s6",
+            "Ana: Our spring camping outing started early on the mountain trail.",
+        ),
+        (
+            "c5",
+            "s7",
+            "Ana: Packing boots for our next camping getaway near the pine trail.",
+        ),
+        (
+            "c6",
+            "s8",
+            "Ana: On June 12 we explored the valley and hiked the scenic trail at dusk.",
+        ),
     ];
     for (i, (k, ep, txt)) in rows.iter().enumerate() {
         brain.remember_with(
@@ -746,8 +799,8 @@ fn qa_transfer_never_inverts_fact_bearing_user_prompt_into_assistant_essay() -> 
 }
 
 #[test]
-fn spectrogram_v4_preference_and_standing_instruction_lift_over_narrative_chatter()
--> anyhow::Result<()> {
+fn spectrogram_v4_preference_and_standing_instruction_lift_over_narrative_chatter(
+) -> anyhow::Result<()> {
     let dir = TempDir::new()?;
     let brain = Brain::open(dir.path())?;
     let base: DateTime<Utc> = "2026-05-01T10:00:00Z".parse()?;

@@ -158,8 +158,8 @@ pub(crate) fn dialogue_flags(text: &str) -> u8 {
         return 0;
     };
     let is_user = label.eq_ignore_ascii_case("user") || label.eq_ignore_ascii_case("human");
-    let is_assistant =
-        !is_user && (label.eq_ignore_ascii_case("assistant") || label.eq_ignore_ascii_case("agent"));
+    let is_assistant = !is_user
+        && (label.eq_ignore_ascii_case("assistant") || label.eq_ignore_ascii_case("agent"));
     if !is_user && !is_assistant {
         return 0;
     }
@@ -687,10 +687,7 @@ impl Table {
             let u0 = t.u0 as usize;
             let a1 = t.a1 as usize;
             let u2 = t.u2 as usize;
-            if layout.source[u0] != t.u0
-                || layout.source[a1] != t.u0
-                || layout.source[u2] != t.u2
-            {
+            if layout.source[u0] != t.u0 || layout.source[a1] != t.u0 || layout.source[u2] != t.u2 {
                 continue;
             }
             let base_u0 = scores[u0];
@@ -835,8 +832,7 @@ impl Table {
                 let shares_cue = cues_buf.iter().any(|&c| has_word(l_stems, c));
                 let shares_novel = novel_buf.iter().any(|&w| has_word(l_stems, w));
 
-                if (l_flags & FLAG_RETRACTION) != 0
-                    && (is_next_user || shares_cue || shares_novel)
+                if (l_flags & FLAG_RETRACTION) != 0 && (is_next_user || shares_cue || shares_novel)
                 {
                     contradicted = true;
                     break;
@@ -903,9 +899,7 @@ impl Table {
         ClarificationWitness {
             question_key: idx.slots[lift.u0 as usize].key.to_string(),
             clarification_key: idx.slots[lift.a1 as usize].key.to_string(),
-            confirmation_key: lift
-                .confirm
-                .map(|s| idx.slots[s as usize].key.to_string()),
+            confirmation_key: lift.confirm.map(|s| idx.slots[s as usize].key.to_string()),
             matched_cues: lift
                 .matched_cues
                 .iter()
@@ -1137,7 +1131,11 @@ mod tests {
             r2.at = u2_sec.and_then(|s| DateTime::from_timestamp(s, 0));
             r2.conversation = u2_ep;
             let idx = ConversationIndex::build_scoped(
-                vec![row("u0", 1, "User: Give me the 10-day weather forecast."), r1, r2],
+                vec![
+                    row("u0", 1, "User: Give me the 10-day weather forecast."),
+                    r1,
+                    r2,
+                ],
                 Visibility::Public,
             )
             .unwrap();
@@ -1145,7 +1143,8 @@ mod tests {
                 .exchange_pool(&query, 6, 6000, 0, &HashSet::new())
                 .unwrap();
             assert!(
-                !got.iter().any(|h| h.key == "u2" && h.clarification.is_some()),
+                !got.iter()
+                    .any(|h| h.key == "u2" && h.clarification.is_some()),
                 "case {case} unexpectedly linked u2: {got:?}"
             );
         }
@@ -1164,10 +1163,7 @@ mod tests {
                 "blanket_retraction",
                 "User: Scratch that, ignore my last message.",
             ),
-            (
-                "value_contradiction",
-                "User: Wait, 34.0522 was wrong.",
-            ),
+            ("value_contradiction", "User: Wait, 34.0522 was wrong."),
             (
                 "silent_override_same_field",
                 "User: My latitude is 40.7128 and longitude is -74.0060.",
@@ -1193,7 +1189,8 @@ mod tests {
                 .exchange_pool(&query, 6, 6000, 0, &HashSet::new())
                 .unwrap();
             assert!(
-                !got.iter().any(|h| h.key == "u2" && h.clarification.is_some()),
+                !got.iter()
+                    .any(|h| h.key == "u2" && h.clarification.is_some()),
                 "case {case} should suppress stale u2 link: {got:?}"
             );
         }
@@ -1254,10 +1251,7 @@ mod tests {
                 "a3",
                 "Assistant: Fetching the 10-day weather forecast for 34.0522, -118.2437.",
             ),
-            (
-                "u4",
-                "User: Wait, 34.0522 was wrong.",
-            ),
+            ("u4", "User: Wait, 34.0522 was wrong."),
             ("a5", "Assistant: Noted."),
         ];
         let build_rows = |mask: usize, rev: bool| {
@@ -1284,8 +1278,8 @@ mod tests {
             .with_echoed_details();
 
         // When u4 is absent (redacted), a3 confirms u2's bare coordinates!
-        let mut idx = ConversationIndex::build_scoped(build_rows(0, true), Visibility::Public)
-            .unwrap();
+        let mut idx =
+            ConversationIndex::build_scoped(build_rows(0, true), Visibility::Public).unwrap();
         idx.update(build_rows(0, false)).unwrap();
 
         let no_u4: HashSet<String> = ["u4".to_string()].into_iter().collect();
@@ -1300,7 +1294,8 @@ mod tests {
             let vetoes: HashSet<String> = records
                 .iter()
                 .enumerate()
-                .filter_map(|(i, (k, _))| (mask & (1 << i) != 0).then(|| (*k).to_owned()))
+                .filter(|(i, _)| mask & (1 << i) != 0)
+                .map(|(_, (k, _))| (*k).to_owned())
                 .collect();
             let fresh =
                 ConversationIndex::build_scoped(build_rows(mask, false), Visibility::Public)

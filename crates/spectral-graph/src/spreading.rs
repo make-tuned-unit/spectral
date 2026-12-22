@@ -339,7 +339,6 @@ fn parse_ts(s: &str) -> Option<i64> {
         .map(|dt| dt.timestamp())
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;

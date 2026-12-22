@@ -468,7 +468,7 @@ impl<'a> Binding<'a> {
             && obs.iter().zip(prior).all(|(&x, &y)| match self {
                 Self::Short(a, b) => a.iter().zip(b.iter()).all(|(&i, &j)| (i == x) == (j == y)),
                 Self::Indexed(a, b) => {
-                    a.get(&x).map_or(true, |&j| j == y) && b.get(&y).map_or(true, |&i| i == x)
+                    a.get(&x).is_none_or(|&j| j == y) && b.get(&y).is_none_or(|&i| i == x)
                 }
             })
     }

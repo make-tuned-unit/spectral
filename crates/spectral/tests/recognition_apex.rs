@@ -253,7 +253,11 @@ fn routine_tracker_locks_predicts_and_detects_divergence_with_strict_scope() -> 
     let before_events = brain.count_retrieval_events()?;
     let mut locked_next = None;
     for (i, text) in steps[..4].iter().enumerate() {
-        let events = tracker.observe(text, "ops", t0() + Duration::days(7) + Duration::seconds((i as i64) * 60));
+        let events = tracker.observe(
+            text,
+            "ops",
+            t0() + Duration::days(7) + Duration::seconds((i as i64) * 60),
+        );
         for ev in events {
             if let RoutineEvent::Locked {
                 matched_step,
@@ -281,7 +285,11 @@ fn routine_tracker_locks_predicts_and_detects_divergence_with_strict_scope() -> 
     .iter()
     .enumerate()
     {
-        let events = tracker.observe(odd, "personal", t0() + Duration::days(7) + Duration::minutes(30 + i as i64));
+        let events = tracker.observe(
+            odd,
+            "personal",
+            t0() + Duration::days(7) + Duration::minutes(30 + i as i64),
+        );
         if events
             .iter()
             .any(|e| matches!(e, RoutineEvent::Diverged { .. }))
@@ -289,7 +297,10 @@ fn routine_tracker_locks_predicts_and_detects_divergence_with_strict_scope() -> 
             diverged = true;
         }
     }
-    assert!(diverged, "unrelated cues must trigger RoutineEvent::Diverged");
+    assert!(
+        diverged,
+        "unrelated cues must trigger RoutineEvent::Diverged"
+    );
     assert_eq!(
         brain.count_retrieval_events()?,
         before_events,

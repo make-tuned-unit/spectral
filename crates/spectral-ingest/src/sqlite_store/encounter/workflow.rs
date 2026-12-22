@@ -269,6 +269,8 @@ struct Observations {
     recent: Frequencies,
     last: Frequencies,
     // Allocated only if the opt-in mode encounters a labeled observation.
+    // Boxed so that the usual case costs one pointer.
+    #[allow(clippy::box_collection)]
     labeled: Option<Box<HashMap<String, Frequencies>>>,
     after_action: bool,
     // The live action path in LatestAction mode only.

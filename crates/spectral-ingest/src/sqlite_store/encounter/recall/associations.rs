@@ -251,7 +251,7 @@ mod tests {
         let db = SqliteStore::open_in_memory()?;
         let at = "2024-02-03T04:05:06Z";
         let past = "2024-02-03T04:05:05Z";
-        let live = |i: usize| i % 4 != 0 && i % 7 != 1;
+        let live = |i: usize| !i.is_multiple_of(4) && i % 7 != 1;
         let mut counts = [[0u64; N]; N];
         let names: Vec<_> = (0..N).map(|i| format!("m{i:02}")).collect();
         let seeds: Vec<_> = names.iter().map(String::as_str).collect();

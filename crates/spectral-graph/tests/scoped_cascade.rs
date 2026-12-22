@@ -233,7 +233,6 @@ fn episode_and_cross_session_expansion_are_prior_and_read_only() -> anyhow::Resu
                 episode_budget: 4096,
                 cross_budget: 4096,
                 rerank_b: 2,
-                ..Default::default()
             },
             ..plain(1)
         };

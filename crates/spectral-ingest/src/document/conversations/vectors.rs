@@ -123,7 +123,11 @@ impl VectorTiles {
     /// strictly over the caller's visible, non-rejected `active_slots` (visited in
     /// canonical caller order so updates and fresh rebuilds match bit-for-bit).
     /// Returns an empty basis for tiny snapshots (`< 8` slots or `< 8` dims).
-    pub(super) fn build_debias_basis(&self, active_slots: &[u32], components: usize) -> DebiasBasis {
+    pub(super) fn build_debias_basis(
+        &self,
+        active_slots: &[u32],
+        components: usize,
+    ) -> DebiasBasis {
         let Some(width) = self.width() else {
             return DebiasBasis::empty();
         };
@@ -404,8 +408,8 @@ impl DebiasBasis {
             }
         }
         let mut pq_sq = 0.0_f64;
-        for j in 0..self.basis.len() {
-            pq_sq += pq[j] * pq[j];
+        for x in &pq[..self.basis.len()] {
+            pq_sq += x * x;
         }
         let q_rem = (q_sq - pq_sq).max(0.0);
         let mut out = vec![0.0_f64; raw_dots.len()];
@@ -417,8 +421,8 @@ impl DebiasBasis {
         for &slot in prompts.iter().chain(assistants) {
             let s = slot as usize;
             let mut dot = raw_dots[s];
-            for j in 0..k {
-                dot -= f64::from(self.proj[s][j]) * pq[j];
+            for (j, x) in pq[..k].iter().enumerate() {
+                dot -= f64::from(self.proj[s][j]) * x;
             }
             out[s] = (dot * f64::from(self.inv_norm[s]) * q_inv).max(0.0);
         }
