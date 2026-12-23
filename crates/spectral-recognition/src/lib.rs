@@ -306,6 +306,12 @@ impl<S: RecognitionStore> RecognitionEngine<S> {
         scope: Option<&HashSet<String>>,
     ) -> Result<RecognitionResult> {
         let (prints, shingles) = extract::channels(stimulus, &self.config, self.term_idf());
+        if scope.is_none() {
+            let probe = shingles.as_deref().unwrap_or_default();
+            if let Some(result) = self.store.score_all(&prints, probe, &self.config)? {
+                return Ok(result);
+            }
+        }
         let mut pair_matches = self.store.lookup_pairs(&prints.pair_hashes)?;
         let mut gram_matches = self.store.lookup_grams(&prints.gram_hashes)?;
         let enrolled = if let Some(ids) = scope {

@@ -89,6 +89,19 @@ pub trait RecognitionStore {
     fn shingle_matches_from(&self, probe: &[u64], _floor: f64) -> Result<Vec<crate::MinHashMatch>> {
         self.shingle_matches(probe)
     }
+
+    /// Score a stimulus against everything enrolled, if this store can do it
+    /// for less than listing every match by name. The result is that of the
+    /// general path, which `None` asks for.
+    #[doc(hidden)]
+    fn score_all(
+        &self,
+        _prints: &StimulusPrints,
+        _shingles: &[u64],
+        _config: &crate::RecognitionConfig,
+    ) -> Result<Option<crate::RecognitionResult>> {
+        Ok(None)
+    }
 }
 
 // ── In-memory implementation ────────────────────────────────────────
@@ -337,6 +350,18 @@ fn hex_key(id: &str) -> Option<i64> {
 /// signature row do not vote.
 fn signed_sql(column: &str) -> String {
     format!("SELECT EXISTS(SELECT 1 FROM recognition_minhash_sig WHERE {column}=?1)")
+}
+
+fn feature_sql(table: &str, column: &str) -> String {
+    format!("SELECT {column}, label FROM {table} WHERE hash = ?1 ORDER BY {column}, label")
+}
+
+/// The hex ID that [`hex_key`] turned into this key.
+fn key_text(key: i64) -> String {
+    let mut buf = [0; 16];
+    stored_id(rusqlite::types::ValueRef::Integer(key), &mut buf)
+        .expect("an integer is a key")
+        .to_owned()
 }
 
 /// Read a stored ID in either layout. `buf` receives the text of a key.
@@ -951,15 +976,68 @@ impl SqliteRecognitionStore {
         })
     }
 
+    /// The memories that share enough of a probe's shingles for the scorer to
+    /// count, with how many they share: integer keys, then text IDs.
+    #[allow(clippy::type_complexity)]
+    fn shared_shingles(
+        &self,
+        probe: &[u64],
+        floor: f64,
+    ) -> Result<(Vec<(i64, usize)>, Vec<(String, usize)>)> {
+        let Some(fewest) = crate::minhash::fewest_shared(probe.len(), floor) else {
+            return Ok(Default::default());
+        };
+        let _snapshot = self.snapshot()?;
+        let column = self.current_layout()?.column();
+        let mut stmt = self.conn.prepare_cached(&format!(
+            "SELECT {column} FROM recognition_minhash_bands WHERE band_hash=?1"
+        ))?;
+        let mut keys = Vec::new();
+        let mut texts: HashMap<String, usize> = HashMap::new();
+        for &hash in probe {
+            let mut rows = stmt.query([hash as i64])?;
+            while let Some(row) = rows.next()? {
+                match row.get_ref(0)? {
+                    rusqlite::types::ValueRef::Integer(key) => keys.push(key),
+                    value => {
+                        let id = value.as_str()?;
+                        match texts.get_mut(id) {
+                            Some(shared) => *shared += 1,
+                            None => {
+                                texts.insert(id.to_owned(), 1);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        keys.sort_unstable();
+        // Require the signature row so an incomplete channel cannot vote.
+        let mut signed = self.conn.prepare_cached(&signed_sql(column))?;
+        let mut counted = Vec::new();
+        for same in keys.chunk_by(|a, b| a == b) {
+            let key = Key::Int(same[0]);
+            if same.len() >= fewest && signed.query_row([key], |r| r.get::<_, bool>(0))? {
+                counted.push((same[0], same.len()));
+            }
+        }
+        let mut named = Vec::new();
+        for (id, shared) in texts {
+            if shared >= fewest && signed.query_row([&id], |r| r.get::<_, bool>(0))? {
+                named.push((id, shared));
+            }
+        }
+        named.sort_unstable();
+        Ok((counted, named))
+    }
+
     fn lookup_table(&self, table: &str, hashes: &[(u64, String)]) -> Result<Vec<FeatureMatch>> {
         let mut out = Vec::new();
         let _snapshot = self.snapshot()?;
         // Count distinct ids once per hash. A correlated COUNT for every
         // matching row made a feature shared by n memories cost O(n²).
         let column = self.current_layout()?.column();
-        let sql =
-            format!("SELECT {column}, label FROM {table} WHERE hash = ?1 ORDER BY {column}, label");
-        let mut stmt = self.conn.prepare_cached(&sql)?;
+        let mut stmt = self.conn.prepare_cached(&feature_sql(table, column))?;
         let mut buf = [0; 16];
         for (h, _) in hashes {
             let start = out.len();
@@ -1132,58 +1210,93 @@ impl RecognitionStore for SqliteRecognitionStore {
     // Common shingles reach thousands of memories that share too little to
     // count. Tally their rows here and look up signatures only for the rest.
     fn shingle_matches_from(&self, probe: &[u64], floor: f64) -> Result<Vec<crate::MinHashMatch>> {
-        let Some(fewest) = crate::minhash::fewest_shared(probe.len(), floor) else {
-            return Ok(Vec::new());
-        };
+        let (keys, texts) = self.shared_shingles(probe, floor)?;
+        let named = keys
+            .into_iter()
+            .map(|(key, shared)| (key_text(key), shared));
+        Ok(named
+            .chain(texts)
+            .map(|(memory_id, shared)| crate::MinHashMatch {
+                memory_id,
+                similarity: shared as f64 / probe.len() as f64,
+            })
+            .collect())
+    }
+
+    fn score_all(
+        &self,
+        prints: &StimulusPrints,
+        shingles: &[u64],
+        config: &crate::RecognitionConfig,
+    ) -> Result<Option<crate::RecognitionResult>> {
         let _snapshot = self.snapshot()?;
-        let column = self.current_layout()?.column();
-        let mut stmt = self.conn.prepare_cached(&format!(
-            "SELECT {column} FROM recognition_minhash_bands WHERE band_hash=?1"
-        ))?;
+        if self.current_layout()? != Layout::Keyed {
+            return Ok(None);
+        }
+        // The keys of all matching rows, and where each feature's end.
         let mut keys = Vec::new();
-        let mut texts: HashMap<String, usize> = HashMap::new();
-        for &hash in probe {
-            let mut rows = stmt.query([hash as i64])?;
-            while let Some(row) = rows.next()? {
-                match row.get_ref(0)? {
-                    rusqlite::types::ValueRef::Integer(key) => keys.push(key),
-                    value => {
-                        let id = value.as_str()?;
-                        match texts.get_mut(id) {
-                            Some(shared) => *shared += 1,
-                            None => {
-                                texts.insert(id.to_owned(), 1);
-                            }
+        let mut ends = Vec::with_capacity(prints.pair_hashes.len() + prints.gram_hashes.len());
+        for (table, features) in [
+            ("recognition_pairs", &prints.pair_hashes),
+            ("recognition_grams", &prints.gram_hashes),
+        ] {
+            let mut stmt = self
+                .conn
+                .prepare_cached(&feature_sql(table, Layout::Keyed.column()))?;
+            for (hash, label) in features {
+                let mut rows = stmt.query([*hash as i64])?;
+                while let Some(row) = rows.next()? {
+                    // A text ID sorts by its text, and another label under
+                    // this hash is evidence of its own.
+                    match row.get_ref(0)? {
+                        rusqlite::types::ValueRef::Integer(key)
+                            if row.get_ref(1)?.as_str()? == label =>
+                        {
+                            keys.push(key)
                         }
+                        _ => return Ok(None),
                     }
                 }
+                ends.push(keys.len());
             }
         }
-        keys.sort_unstable();
-        let mut texts: Vec<_> = texts.into_iter().collect();
-        texts.sort_unstable();
-        // Require the signature row so an incomplete channel cannot vote.
-        let mut signed = self.conn.prepare_cached(&signed_sql(column))?;
-        let mut out = Vec::new();
-        let mut buf = [0; 16];
-        let candidates = keys
-            .chunk_by(|a, b| a == b)
-            .map(|same| (Key::Int(same[0]), same.len()))
-            .chain(texts.iter().map(|(id, shared)| (Key::Text(id), *shared)));
-        for (key, shared) in candidates {
-            if shared < fewest || !signed.query_row([&key], |r| r.get::<_, bool>(0))? {
-                continue;
-            }
-            let id = match key {
-                Key::Int(key) => stored_id(rusqlite::types::ValueRef::Integer(key), &mut buf)?,
-                Key::Text(id) => id,
-            };
-            out.push(crate::MinHashMatch {
-                memory_id: id.to_owned(),
-                similarity: shared as f64 / probe.len() as f64,
-            });
+        // The general path decides what a failure of this channel means.
+        let floor = config.minhash.min_similarity;
+        let Ok((shared, texts)) = self.shared_shingles(shingles, floor) else {
+            return Ok(None);
+        };
+        if !texts.is_empty() {
+            return Ok(None);
         }
-        Ok(out)
+        let enrolled = self.enrolled_count()?;
+        let pairs = prints.pair_hashes.len();
+        let features = prints.pair_hashes.iter().chain(&prints.gram_hashes);
+        let hits = features.enumerate().flat_map(|(i, (hash, label))| {
+            // With one label, each row is another memory.
+            let found = &keys[i.checked_sub(1).map_or(0, |i| ends[i])..ends[i]];
+            let gram = i >= pairs;
+            let weight = crate::score::weight(enrolled, found.len(), gram, &config.score);
+            found.iter().map(move |&id| crate::score::FeatureHit {
+                id,
+                hash: *hash,
+                gram,
+                label,
+                weight,
+            })
+        });
+        let similarities = shared
+            .iter()
+            .map(|&(key, shared)| (key, shared as f64 / shingles.len() as f64));
+        Ok(Some(crate::score::score_hits(
+            prints,
+            hits,
+            similarities,
+            key_text,
+            enrolled,
+            &config.score,
+            config.minhash.weight,
+            config.minhash.min_similarity,
+        )))
     }
 
     fn lookup_minhash(&self, probe_bands: &[u64]) -> Result<Vec<(String, Vec<u64>)>> {

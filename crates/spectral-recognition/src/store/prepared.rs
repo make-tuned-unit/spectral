@@ -745,7 +745,7 @@ impl RecognitionEngine<SqliteRecognitionStore> {
             &prints,
             features,
             similarities,
-            |slot| scope.0.ids[slot].as_ref(),
+            |slot| scope.0.ids[slot].to_string(),
             selected.documents,
             &cfg.score,
             cfg.minhash.weight,

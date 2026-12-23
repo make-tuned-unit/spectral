@@ -254,7 +254,7 @@ pub fn score_candidates(
         minhash_matches
             .iter()
             .map(|m| (m.memory_id.as_str(), m.similarity)),
-        |id| id,
+        |id| id.to_owned(),
         enrolled,
         config,
         minhash_weight,
@@ -269,7 +269,7 @@ pub(crate) fn score_hits<'a, Id: Copy + Ord + std::hash::Hash>(
     prints: &StimulusPrints,
     features: impl Clone + Iterator<Item = FeatureHit<'a, Id>>,
     similarities: impl Iterator<Item = (Id, f64)>,
-    resolve: impl Fn(Id) -> &'a str,
+    resolve: impl Fn(Id) -> String,
     enrolled: usize,
     config: &ScoreConfig,
     minhash_weight: f64,
@@ -344,7 +344,7 @@ pub(crate) fn score_hits<'a, Id: Copy + Ord + std::hash::Hash>(
     let mut traces: Vec<TraceMatch> = strongest
         .into_iter()
         .map(|(id, a)| TraceMatch {
-            memory_id: resolve(id).to_owned(),
+            memory_id: resolve(id),
             score: a.score,
             pair_hits: a.pair_hits,
             gram_hits: a.gram_hits,
@@ -463,7 +463,7 @@ pub(crate) fn score_hits<'a, Id: Copy + Ord + std::hash::Hash>(
         .map(|(weight, feature, id)| Evidence {
             weight,
             feature: feature.label().into_owned(),
-            memory_id: resolve(id).to_owned(),
+            memory_id: resolve(id),
         })
         .collect();
     traces.truncate(config.max_traces);

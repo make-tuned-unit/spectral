@@ -439,6 +439,24 @@ struct Posting {
     count: u32,
 }
 
+/// The part of a [Slot] that the speaker cue needs. Every question reads it
+/// for every matching message, so it stays out of the large record.
+#[derive(Clone, Copy, Default)]
+struct Voice {
+    /// One more than the index into `speakers`. Zero without a label.
+    speaker: u32,
+    first_person: u32,
+}
+
+impl Voice {
+    fn of(slot: &Slot) -> Self {
+        Self {
+            speaker: slot.speaker.map_or(0, |id| id as u32 + 1),
+            first_person: slot.first_person as u32,
+        }
+    }
+}
+
 /// What [ConversationIndex::update] did. An edited message counts as one
 /// removed and one added.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -448,12 +466,58 @@ pub struct ConversationChanges {
     pub kept: usize,
 }
 
+/// [bm25] of the short messages and low counts that make up nearly every
+/// posting list, worked out once per question. An entry is what `bm25` itself
+/// returns, so looking it up and calling it agree to the last bit.
+struct Impacts {
+    mean: f64,
+    /// `COUNTS` values for each length, or nothing for a short question.
+    table: Vec<f64>,
+}
+
+impl Impacts {
+    const COUNTS: usize = 4;
+    const LENGTHS: usize = 2048;
+
+    /// `postings` is how many of them the question will visit.
+    fn new(lengths: &[u32], mean: f64, postings: usize) -> Self {
+        let mut table = Vec::new();
+        let worth = |covered: usize| postings >= 8 * Self::COUNTS * covered;
+        // Do not read every length for a question that visits few messages.
+        if !worth(16) {
+            return Self { mean, table };
+        }
+        let longest = lengths.iter().copied().max().unwrap_or(0) as usize;
+        let covered = (longest + 1).min(Self::LENGTHS);
+        if worth(covered) {
+            table.reserve_exact(Self::COUNTS * covered);
+            for length in 0..covered {
+                let relative = length as f64 / mean;
+                table.extend((1..=Self::COUNTS).map(|count| bm25(count, relative)));
+            }
+        }
+        Self { mean, table }
+    }
+
+    #[inline]
+    fn get(&self, count: u32, length: u32) -> f64 {
+        let column = (count as usize).wrapping_sub(1);
+        if column < Self::COUNTS {
+            if let Some(&known) = self.table.get(length as usize * Self::COUNTS + column) {
+                return known;
+            }
+        }
+        bm25(count as usize, f64::from(length) / self.mean)
+    }
+}
+
 /// Own and whole-conversation scores before combining them.
 struct Scores {
     messages: Vec<f64>,
     conversations: Vec<f64>,
     /// One term's count in each conversation. Zero between terms.
     totals: Vec<usize>,
+    /// Room for every conversation and one more write.
     seen: Vec<usize>,
 }
 
@@ -463,7 +527,7 @@ impl Scores {
             messages: vec![0.0; slots],
             conversations: vec![0.0; convs],
             totals: vec![0; convs],
-            seen: Vec::new(),
+            seen: vec![0; convs + 1],
         }
     }
 
@@ -475,25 +539,31 @@ impl Scores {
         conv_lens: &[u32],
         active_convs: usize,
         list: &[Posting],
-        msg_mean: f64,
+        impacts: &Impacts,
         conv_mean: f64,
         asked: usize,
     ) {
         let repeat = bm25(asked, 1.0);
         let weight = repeat * idf(slot_lens.len() as f64, list.len());
-        let seen = &mut self.seen;
-        seen.clear();
+        let messages = &mut self.messages[..];
+        // Equal lengths, so one bounds check serves all three.
+        let slot_lens = &slot_lens[..messages.len()];
+        let slot_conv = &slot_conv[..messages.len()];
+        let mut met = 0;
         for p in list {
             let s = p.slot as usize;
-            self.messages[s] += weight * bm25(p.count as usize, f64::from(slot_lens[s]) / msg_mean);
+            messages[s] += weight * impacts.get(p.count, slot_lens[s]);
             let c = slot_conv[s] as usize;
-            if self.totals[c] == 0 {
-                seen.push(c);
-            }
-            self.totals[c] += p.count as usize;
+            let total = &mut self.totals[c];
+            // Always write, and keep it if the conversation is new. Whether
+            // it is new is close to a coin toss, which a branch would guess.
+            self.seen[met] = c;
+            met += usize::from(*total == 0);
+            *total += p.count as usize;
         }
+        let seen = &self.seen[..met];
         let weight = repeat * idf(active_convs as f64, seen.len());
-        for &c in seen.iter() {
+        for &c in seen {
             let count = std::mem::take(&mut self.totals[c]);
             self.conversations[c] += weight * bm25(count, f64::from(conv_lens[c]) / conv_mean);
         }
@@ -513,10 +583,31 @@ enum ScoringRows {
 }
 
 impl ScoringRows {
+    fn len(&self) -> usize {
+        match self {
+            Self::All(n) => *n,
+            Self::Selected(ids) => ids.len(),
+        }
+    }
+
     fn visit(&self, f: impl FnMut(usize)) {
         match self {
             Self::All(n) => (0..*n).for_each(f),
             Self::Selected(ids) => ids.iter().copied().for_each(f),
+        }
+    }
+
+    fn add(&self, scores: &mut [f64], more: &[f64]) {
+        match self {
+            Self::All(_) => scores.iter_mut().zip(more).for_each(|(s, m)| *s += m),
+            Self::Selected(ids) => ids.iter().for_each(|&s| scores[s] += more[s]),
+        }
+    }
+
+    fn divide(&self, scores: &mut [f64], by: f64) {
+        match self {
+            Self::All(_) => scores.iter_mut().for_each(|s| *s /= by),
+            Self::Selected(ids) => ids.iter().for_each(|&s| scores[s] /= by),
         }
     }
 
@@ -537,8 +628,22 @@ impl ScoringRows {
     }
 }
 
+/// The highest score, or zero. Lanes let the compiler compare several at once.
+/// The highest of a set does not depend on the order of the comparisons.
+fn highest(scores: &[f64]) -> f64 {
+    let mut lanes = [0.0_f64; 8];
+    let chunks = scores.chunks_exact(8);
+    let rest = chunks.remainder();
+    for chunk in chunks {
+        for (lane, &score) in lanes.iter_mut().zip(chunk) {
+            *lane = lane.max(score);
+        }
+    }
+    lanes.iter().chain(rest).copied().fold(0.0, f64::max)
+}
+
 fn normalize(scores: &mut [f64]) -> f64 {
-    let best = scores.iter().copied().fold(0.0, f64::max);
+    let best = highest(scores);
     if best > 0.0 {
         scores.iter_mut().for_each(|s| *s /= best);
     }
@@ -552,14 +657,9 @@ struct Ranked {
     speaker: Vec<f64>,
     date: Vec<f64>,
     nearby: Vec<f64>,
-    conversations: Vec<f64>,
-}
-
-impl Ranked {
     /// Everything but the conversation's share.
-    fn local(&self, s: usize) -> f64 {
-        self.own[s] + self.meaning[s] + self.speaker[s] + self.date[s] + self.nearby[s]
-    }
+    local: Vec<f64>,
+    conversations: Vec<f64>,
 }
 
 /// An index of the messages visible to one audience at one time. It stores no
@@ -586,6 +686,7 @@ pub struct ConversationIndex {
     slot_conv: Vec<u32>,
     slot_bytes: Vec<u32>,
     slot_follows: Vec<bool>,
+    slot_voices: Vec<Voice>,
     key_to_slot: HashMap<Arc<str>, usize>,
     /// Built only when a graph query carries document provenance.
     digest_slots: OnceLock<DigestSlots>,
@@ -731,6 +832,7 @@ impl ConversationIndex {
             slot_conv: Vec::new(),
             slot_bytes: Vec::new(),
             slot_follows: Vec::new(),
+            slot_voices: Vec::new(),
             key_to_slot: HashMap::new(),
             convs: Vec::new(),
             conv_words: Vec::new(),
@@ -1258,8 +1360,10 @@ impl ConversationIndex {
         self.slot_conv.retain(|_| mask_iter.next() == Some(true));
         let mut mask_iter = keep_mask.iter().copied();
         self.slot_bytes.retain(|_| mask_iter.next() == Some(true));
-        let mut mask_iter = keep_mask.into_iter();
+        let mut mask_iter = keep_mask.iter().copied();
         self.slot_follows.retain(|_| mask_iter.next() == Some(true));
+        let mut mask_iter = keep_mask.into_iter();
+        self.slot_voices.retain(|_| mask_iter.next() == Some(true));
         self.words.retain(|_, list| renumber(list, &moved));
         self.grams.retain(|_, list| renumber(list, &moved));
         for slot_ref in self.key_to_slot.values_mut() {
@@ -1348,6 +1452,7 @@ impl ConversationIndex {
             self.slot_conv.push(0);
             self.slot_bytes.push(text.len() as u32);
             self.slot_follows.push(false);
+            self.slot_voices.push(Voice::of(&self.slots[slot_idx]));
             self.attach_to_conv(slot_idx, row.conversation);
         }
     }
@@ -1531,6 +1636,7 @@ impl ConversationIndex {
         self.slot_conv.resize(n, 0);
         self.slot_bytes.resize(n, 0);
         self.slot_follows.resize(n, false);
+        self.slot_voices.resize(n, Voice::default());
         for (i, row) in rows.iter().enumerate() {
             let joined = i > 0 && same(&rows[i - 1], row);
             let s = slot_of(i);
@@ -1593,6 +1699,7 @@ impl ConversationIndex {
             self.slot_conv[s] = conv_idx as u32;
             self.slot_bytes[s] = bytes as u32;
             self.slot_follows[s] = follows;
+            self.slot_voices[s] = Voice::of(&self.slots[s]);
         }
     }
 
@@ -1772,9 +1879,9 @@ impl ConversationIndex {
             nearby: ranked.nearby[s],
             conversation: shared(s),
         };
-        let mut order = Vec::new();
+        let mut order = Vec::with_capacity(ranked.active.len());
         ranked.active.visit(|s| {
-            let loc = ranked.local(s);
+            let loc = ranked.local[s];
             if loc > 0.0 && selection.accepts(&self.slots[s]) {
                 order.push((loc + shared(s), s));
             }
@@ -1792,7 +1899,7 @@ impl ConversationIndex {
                 if let Some(&s) = self.key_to_slot.get(key) {
                     if !picked_set.contains(&s)
                         && selection.accepts(&self.slots[s])
-                        && ranked.local(s) > 0.0
+                        && ranked.local[s] > 0.0
                     {
                         extras.insert(self.slots[s].key.to_string(), make_match(s));
                     }
@@ -1823,7 +1930,7 @@ impl ConversationIndex {
         let mut best = vec![0.0_f64; self.convs.len()];
         ranked.active.visit(|s| {
             let c = self.slot_conv[s] as usize;
-            best[c] = best[c].max(ranked.local(s));
+            best[c] = best[c].max(ranked.local[s]);
         });
         let mut order: Vec<_> = self
             .convs
@@ -2449,6 +2556,103 @@ impl ConversationIndex {
             .collect()
     }
 
+    /// Score pairs of turns in one conversation that carry different query
+    /// terms, for terms that no single turn holds together. Returns each turn
+    /// with such a partner once, in no particular order. At most 64 terms.
+    fn split_evidence(
+        &self,
+        terms: &[(String, f64, &[Posting])],
+        max_turn_gap: usize,
+    ) -> Vec<(usize, SplitScore)> {
+        // The terms each turn carries, one bit per term.
+        let mut carried = vec![0u64; self.slots.len()];
+        let mut touched = Vec::new();
+        for (term, (_, _, list)) in terms.iter().enumerate() {
+            for p in *list {
+                let mask = &mut carried[p.slot as usize];
+                if *mask == 0 {
+                    touched.push(p.slot);
+                }
+                *mask |= 1 << term;
+            }
+        }
+        // Record which query landmark pairs ALREADY co-occur on at least one single
+        // turn anywhere in the scoped index. When (ta, tb) already co-occurs on one
+        // turn, a split-turn pair is not missing single-turn evidence and must not
+        // invert single-hop rankings.
+        let mut together = vec![0u64; terms.len()];
+        for &s in &touched {
+            let mask = carried[s as usize];
+            if mask.count_ones() >= 2 {
+                bits(mask).for_each(|term| together[term] |= mask);
+            }
+        }
+        // Turns of eligible conversations in reading order.
+        let mut turns: Vec<(u32, usize, u32)> = Vec::with_capacity(touched.len());
+        for s in touched {
+            let group = self.slot_conv[s as usize];
+            let conv = &self.convs[group as usize];
+            if conv.id.is_none()
+                || conv.slots.len() < 2
+                || (self.isolate_notes && conv.labeled_count == 0)
+            {
+                continue;
+            }
+            let slot = &self.slots[s as usize];
+            if slot.at.is_some() {
+                turns.push((group, slot.pos, s));
+            }
+        }
+        turns.sort_unstable();
+
+        let mut found = Vec::new();
+        let mut partners = Vec::new();
+        for turns in turns.chunk_by(|a, b| a.0 == b.0) {
+            if turns.len() < 2 {
+                continue;
+            }
+            let mut scores = vec![SplitScore::default(); turns.len()];
+            for (i, &(group, pos, s)) in turns.iter().enumerate() {
+                partners.clear();
+                let mut through = pos;
+                for (j, &(_, next, other)) in turns.iter().enumerate().skip(i + 1) {
+                    let gap = next - pos;
+                    // A tie or missing time anywhere on this span rules
+                    // out all longer pairs with this anchor.
+                    if gap > max_turn_gap || !self.ordered_span(group as usize, through, next) {
+                        break;
+                    }
+                    through = next;
+                    // Complementary to ±2 `nearby`: give full weight to mid-range gaps >= 3
+                    // and gentle weight to gaps 1..=2 already covered by `nearby`.
+                    let gap_mult = if gap >= 3 { 1.0 } else { 0.30 };
+                    let spread = 1.0 + (gap as f64).log2();
+                    partners.push((j, gap, gap_mult, spread, carried[other as usize]));
+                }
+                let mine = carried[s as usize];
+                for ta in bits(mine) {
+                    // Genuine split evidence: neither turn holds both, AND no single
+                    // turn in the corpus already unifies this exact landmark pair.
+                    let free = !(mine | together[ta]);
+                    for &(j, gap, gap_mult, spread, theirs) in &partners {
+                        if theirs & (1 << ta) != 0 {
+                            continue;
+                        }
+                        for tb in bits(theirs & free) {
+                            let score = gap_mult * (terms[ta].1 * terms[tb].1) / spread;
+                            let partner = turns[j].2 as usize;
+                            scores[i].add(score, ta, tb, partner, gap);
+                            scores[j].add(score, tb, ta, s as usize, gap);
+                        }
+                    }
+                }
+            }
+            let paired = turns.iter().zip(scores).filter(|(_, x)| x.total > 0.0);
+            found.extend(paired.map(|(turn, score)| (turn.2 as usize, score)));
+        }
+        found
+    }
+
     fn ordered_span(&self, group: usize, from: usize, to: usize) -> bool {
         let slots = &self.convs[group].slots;
         (from + 1..=to).all(|i| self.slot_follows[slots[i] as usize])
@@ -2824,105 +3028,7 @@ impl ConversationIndex {
             return Ok(Vec::new());
         }
 
-        // Collect hits per eligible conversation and record which query terms each
-        // slot carries so we only reward genuine split-evidence pairs.
-        let mut slot_mask: HashMap<usize, u64> = HashMap::new();
-        let mut per_conv: HashMap<usize, Vec<(usize, usize, usize, f64)>> = HashMap::new();
-        for (ti, (_, w, list)) in terms.iter().enumerate() {
-            let bit = 1u64 << ti;
-            for p in *list {
-                let s = p.slot as usize;
-                let c = self.slot_conv[s] as usize;
-                *slot_mask.entry(s).or_insert(0) |= bit;
-                let conv = &self.convs[c];
-                if conv.id.is_none()
-                    || conv.slots.len() < 2
-                    || (self.isolate_notes && conv.labeled_count == 0)
-                    || self.slots[s].at.is_none()
-                {
-                    continue;
-                }
-                per_conv
-                    .entry(c)
-                    .or_default()
-                    .push((self.slots[s].pos, s, ti, *w));
-            }
-        }
-
-        // Record which query landmark pairs ALREADY co-occur on at least one single
-        // turn anywhere in the scoped index. When (ta, tb) already co-occurs on one
-        // turn, a split-turn pair is not missing single-turn evidence and must not
-        // invert single-hop rankings.
-        let mut cooccur_mask = vec![0u64; terms.len()];
-        for &mask in slot_mask.values() {
-            if mask.count_ones() >= 2 {
-                let mut m = mask;
-                while m != 0 {
-                    let ti = m.trailing_zeros() as usize;
-                    cooccur_mask[ti] |= mask;
-                    m &= m - 1;
-                }
-            }
-        }
-
-        // slot -> (total_score, best_pair_score, anchor_ti, target_ti, partner_slot, best_gap)
-        let mut acc: HashMap<usize, (f64, f64, usize, usize, usize, usize)> = HashMap::new();
-        for (group, mut hits) in per_conv {
-            if hits.len() < 2 {
-                continue;
-            }
-            hits.sort_unstable_by_key(|&(pos, s, ti, _)| (pos, s, ti));
-            for i in 0..hits.len() {
-                let (pos_a, sa, ta, wa) = hits[i];
-                let mask_a = slot_mask[&sa];
-                let mut through = pos_a;
-                for &(pos_b, sb, tb, wb) in &hits[i + 1..] {
-                    let gap = pos_b - pos_a;
-                    if gap == 0 {
-                        continue;
-                    }
-                    if gap > max_turn_gap {
-                        break;
-                    }
-                    // A tie or missing time anywhere on this span rules
-                    // out all longer pairs with this anchor.
-                    if !self.ordered_span(group, through, pos_b) {
-                        break;
-                    }
-                    through = pos_b;
-                    if sa == sb || ta == tb {
-                        continue;
-                    }
-                    let mask_b = slot_mask[&sb];
-                    // Genuine split evidence: neither turn holds both, AND no single
-                    // turn in the corpus already unifies this exact landmark pair.
-                    if (mask_a & (1u64 << tb)) != 0
-                        || (mask_b & (1u64 << ta)) != 0
-                        || (cooccur_mask[ta] & (1u64 << tb)) != 0
-                    {
-                        continue;
-                    }
-                    // Complementary to ±2 `nearby`: give full weight to mid-range gaps >= 3
-                    // and gentle weight to gaps 1..=2 already covered by `nearby`.
-                    let gap_mult = if gap >= 3 { 1.0 } else { 0.30 };
-                    let pair_score = gap_mult * (wa * wb) / (1.0 + (gap as f64).log2());
-                    for (me, other, my_t, other_t) in [(sa, sb, ta, tb), (sb, sa, tb, ta)] {
-                        let entry = acc
-                            .entry(me)
-                            .or_insert((0.0, 0.0, my_t, other_t, other, gap));
-                        entry.0 += pair_score;
-                        if pair_score > entry.1 {
-                            entry.1 = pair_score;
-                            entry.2 = my_t;
-                            entry.3 = other_t;
-                            entry.4 = other;
-                            entry.5 = gap;
-                        }
-                    }
-                }
-            }
-        }
-
+        let acc = self.split_evidence(&terms, max_turn_gap);
         if acc.is_empty() {
             return Ok(Vec::new());
         }
@@ -2935,8 +3041,8 @@ impl ConversationIndex {
         let min_conf = if n >= 40 { 0.18 } else { 0.05 };
         let mut ranked: Vec<(usize, f64, usize, usize, usize, usize)> = acc
             .into_iter()
-            .map(|(s, (total, best, anchor_t, target_t, partner, gap))| {
-                let sublinear = best + 0.45 * (total - best);
+            .map(|(s, pair)| {
+                let sublinear = pair.best + 0.45 * (pair.total - pair.best);
                 let excess_len = (f64::from(self.slot_words[s]) / msg_word_mean - 1.0).max(0.0);
                 let len_norm = 1.0 / (1.0 + 0.12 * excess_len);
                 let spk_mult = match &speaker_ctx {
@@ -2949,7 +3055,7 @@ impl ConversationIndex {
                 };
                 let eff = sublinear * len_norm * spk_mult;
                 let conf = (eff / (eff + scale)).clamp(0.0, 1.0);
-                (s, conf, anchor_t, target_t, partner, gap)
+                (s, conf, pair.anchor, pair.target, pair.partner, pair.gap)
             })
             .filter(|v| v.1 >= min_conf)
             .collect();
@@ -3643,6 +3749,9 @@ impl ConversationIndex {
         };
         let mut words = Scores::new(n, c);
         let mut fragments = Scores::new(n, c);
+        let visits = |lists: &[(&[Posting], usize)]| lists.iter().map(|(l, _)| l.len()).sum();
+        let word_impacts = Impacts::new(&self.slot_words, msg_word_mean, visits(&word_lists));
+        let gram_impacts = Impacts::new(&self.slot_grams, msg_gram_mean, visits(&gram_lists));
         for (list, times) in word_lists {
             words.add(
                 &self.slot_words,
@@ -3650,7 +3759,7 @@ impl ConversationIndex {
                 &self.conv_words,
                 self.active_convs,
                 list,
-                msg_word_mean,
+                &word_impacts,
                 conv_word_mean,
                 times,
             );
@@ -3662,7 +3771,7 @@ impl ConversationIndex {
                 &self.conv_grams,
                 self.active_convs,
                 list,
-                msg_gram_mean,
+                &gram_impacts,
                 conv_gram_mean,
                 times,
             );
@@ -3671,11 +3780,12 @@ impl ConversationIndex {
         fragments.normalize(&active, &groups);
 
         let mut own = words.messages;
-        active.visit(|s| own[s] += fragments.messages[s]);
+        active.add(&mut own, &fragments.messages);
         let mut conversations = words.conversations;
-        groups.visit(|g| conversations[g] += fragments.conversations[g]);
+        groups.add(&mut conversations, &fragments.conversations);
         groups.normalize(&mut conversations);
 
+        let has_meaning = dots.is_some();
         let mut meaning = match dots {
             Some(mut m) => {
                 normalize(&mut m);
@@ -3722,9 +3832,11 @@ impl ConversationIndex {
             active.visit(|s| {
                 let loc = local[s];
                 if loc > 0.0 {
-                    let sval = loc * self.raised_for_slot(s, &ctx, msg_word_mean);
-                    speaker[s] = sval;
-                    local[s] = loc + sval;
+                    let raised = self.raised_for_slot(s, &ctx, msg_word_mean);
+                    if raised > 0.0 {
+                        speaker[s] = loc * raised;
+                        local[s] = loc + speaker[s];
+                    }
                 }
             });
         }
@@ -3798,33 +3910,50 @@ impl ConversationIndex {
                 });
             }
         }
-        let mut best = 0.0_f64;
-        active.visit(|s| {
-            if nearby[s] > 0.0 {
-                nearby[s] /=
-                    1.0 + ((self.slot_bytes[s] as usize + 1) as f64 / SELF_CONTAINED).powi(2);
+        let alone = |bytes: u32| 1.0 + ((bytes as usize + 1) as f64 / SELF_CONTAINED).powi(2);
+        let best = match &active {
+            ScoringRows::All(_) => {
+                for (near, &bytes) in nearby.iter_mut().zip(&self.slot_bytes) {
+                    *near /= alone(bytes);
+                }
+                active.add(&mut local, &nearby);
+                highest(&local)
             }
-            let total = local[s] + nearby[s];
-            if total > best {
-                best = total;
-            }
-        });
+            ScoringRows::Selected(ids) => ids.iter().fold(0.0, |best: f64, &s| {
+                nearby[s] /= alone(self.slot_bytes[s]);
+                best.max(local[s] + nearby[s])
+            }),
+        };
         if best == 0.0 {
             return Ok(None);
         }
-        active.visit(|s| {
-            own[s] /= best;
-            nearby[s] /= best;
-            if self.embedder.is_some() {
-                meaning[s] /= best;
+        active.divide(&mut own, best);
+        active.divide(&mut nearby, best);
+        if self.embedder.is_some() {
+            active.divide(&mut meaning, best);
+        }
+        if speakers {
+            active.divide(&mut speaker, best);
+        }
+        if any_date_cue {
+            active.divide(&mut date, best);
+        }
+        // The sum of the finished parts, in this order. Dividing the sum
+        // instead would round differently. An unused part is all zeros.
+        match &active {
+            ScoringRows::All(_) => local.copy_from_slice(&own),
+            ScoringRows::Selected(ids) => ids.iter().for_each(|&s| local[s] = own[s]),
+        }
+        for (part, used) in [
+            (&meaning, has_meaning),
+            (&speaker, speakers),
+            (&date, any_date_cue),
+            (&nearby, true),
+        ] {
+            if used {
+                active.add(&mut local, part);
             }
-            if speakers {
-                speaker[s] /= best;
-            }
-            if any_date_cue {
-                date[s] /= best;
-            }
-        });
+        }
         Ok(Some(Ranked {
             active,
             own,
@@ -3832,6 +3961,7 @@ impl ConversationIndex {
             speaker,
             date,
             nearby,
+            local,
             conversations,
         }))
     }
@@ -3903,9 +4033,18 @@ impl ConversationIndex {
             .map(|(label, &count)| count > 0 && label.iter().any(name))
             .collect();
         let anyone = named.contains(&true);
+        let sides = if anyone {
+            named
+        } else {
+            let sides = self
+                .speakers
+                .iter()
+                .map(|label| is_user(label) != addressed);
+            sides.collect()
+        };
         SpeakerContext {
             addressed,
-            named,
+            sides,
             anyone,
         }
     }
@@ -3915,42 +4054,67 @@ impl ConversationIndex {
     /// `User`/`Assistant` role chats identically to `raised_for_slot`.
     #[inline]
     fn slot_speaker_alignment(&self, s: usize, ctx: &SpeakerContext) -> Option<bool> {
-        let slot = &self.slots[s];
-        slot.speaker.and_then(|speaker| {
-            if ctx.anyone {
-                Some(ctx.named[speaker])
-            } else if self.convs[slot.conv].user_count > 0 {
-                Some(is_user(&self.speakers[speaker]) != ctx.addressed)
-            } else {
-                None
-            }
-        })
+        let speaker = (self.slot_voices[s].speaker as usize).checked_sub(1)?;
+        (ctx.anyone || self.convs[self.slot_conv[s] as usize].user_count > 0)
+            .then(|| ctx.sides[speaker])
     }
 
     /// How much to raise one message for who said it, from 0 to 2.
     fn raised_for_slot(&self, s: usize, ctx: &SpeakerContext, msg_word_mean: f64) -> f64 {
-        let slot = &self.slots[s];
-        let about = slot.speaker.and_then(|speaker| {
-            if ctx.anyone {
-                Some(ctx.named[speaker])
-            } else if self.convs[slot.conv].user_count > 0 {
-                Some(is_user(&self.speakers[speaker]) != ctx.addressed)
-            } else {
-                None
-            }
-        });
-        let first_person = bm25(slot.first_person, slot.words as f64 / msg_word_mean) / BM25_LIMIT;
-        match about {
-            Some(true) => 1.0 + first_person,
-            None if !ctx.addressed => first_person,
+        let first_person = || match self.slot_voices[s].first_person as usize {
+            0 => 0.0,
+            count => bm25(count, f64::from(self.slot_words[s]) / msg_word_mean) / BM25_LIMIT,
+        };
+        match self.slot_speaker_alignment(s, ctx) {
+            Some(true) => 1.0 + first_person(),
+            None if !ctx.addressed => first_person(),
             _ => 0.0,
         }
     }
 }
 
+/// What a turn gains from partners holding the other half of the evidence.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct SplitScore {
+    total: f64,
+    /// The strongest pair and, below, which one it is.
+    best: f64,
+    anchor: usize,
+    target: usize,
+    partner: usize,
+    gap: usize,
+}
+
+impl SplitScore {
+    fn add(&mut self, score: f64, anchor: usize, target: usize, partner: usize, gap: usize) {
+        self.total += score;
+        if score > self.best {
+            *self = Self {
+                total: self.total,
+                best: score,
+                anchor,
+                target,
+                partner,
+                gap,
+            };
+        }
+    }
+}
+
+/// The set bits of `mask`, lowest first.
+fn bits(mut mask: u64) -> impl Iterator<Item = usize> {
+    std::iter::from_fn(move || {
+        let bit = (mask != 0).then(|| mask.trailing_zeros() as usize);
+        mask &= mask.wrapping_sub(1);
+        bit
+    })
+}
+
 struct SpeakerContext {
     addressed: bool,
-    named: Vec<bool>,
+    /// Whether the question is about each speaker: the ones it names or, if
+    /// it names nobody, the side of a chat it asks about.
+    sides: Vec<bool>,
     anyone: bool,
 }
 
@@ -5508,6 +5672,447 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    /// Own, speaker, nearby and conversation scores by their definition: one
+    /// message at a time, nothing looked up, nothing skipped.
+    fn plain_scores(index: &ConversationIndex, query: &str) -> Option<[Vec<f64>; 4]> {
+        let (n, c) = (index.slots.len(), index.convs.len());
+        let prepared = ConversationQuery::new(query);
+        let tokens = prepared.tokens().unwrap();
+        let mut asked = BTreeMap::new();
+        grams(&tokens.content, |g| *asked.entry(g).or_default() += 1);
+        let words: Vec<(&Vec<Posting>, usize)> = tokens
+            .terms
+            .iter()
+            .filter_map(|(t, k)| Some((index.words.get(t.as_str())?, *k)))
+            .collect();
+        let fragments: Vec<(&Vec<Posting>, usize)> = asked
+            .iter()
+            .filter_map(|(g, k)| Some((index.grams.get(g)?, *k)))
+            .collect();
+        let over = |scores: &mut Vec<f64>, by: f64| scores.iter_mut().for_each(|s| *s /= by);
+        let top = |scores: &[f64]| scores.iter().copied().fold(0.0, f64::max);
+        let level = |scores: &mut Vec<f64>| {
+            let best = top(scores);
+            if best > 0.0 {
+                over(scores, best);
+            }
+        };
+        let share = |total: u64, of: usize| (total as f64).max(1.0) / of as f64;
+        let word_mean = share(index.total_words, n);
+        let (mut own, mut whole) = (vec![0.0; n], vec![0.0; c]);
+        for (lists, total, is_word) in [
+            (words, index.total_words, true),
+            (fragments, index.total_grams, false),
+        ] {
+            let length = |slot: &Slot| if is_word { slot.words } else { slot.grams } as f64;
+            let conv_length = |c: &Conv| if is_word { c.words } else { c.grams } as f64;
+            let (mut messages, mut convs) = (vec![0.0; n], vec![0.0; c]);
+            for (list, times) in lists {
+                let mut totals = BTreeMap::new();
+                let weight = bm25(times, 1.0) * idf(n as f64, list.len());
+                for p in list {
+                    let slot = &index.slots[p.slot as usize];
+                    let relative = length(slot) / share(total, n);
+                    messages[p.slot as usize] += weight * bm25(p.count as usize, relative);
+                    *totals.entry(slot.conv).or_insert(0) += p.count as usize;
+                }
+                let weight = bm25(times, 1.0) * idf(index.active_convs as f64, totals.len());
+                for (conv, count) in totals {
+                    let relative =
+                        conv_length(&index.convs[conv]) / share(total, index.active_convs);
+                    convs[conv] += weight * bm25(count, relative);
+                }
+            }
+            level(&mut messages);
+            level(&mut convs);
+            own.iter_mut().zip(messages).for_each(|(a, b)| *a += b);
+            whole.iter_mut().zip(convs).for_each(|(a, b)| *a += b);
+        }
+        level(&mut whole);
+
+        let spoken: Vec<_> = lowercase_words(query).collect();
+        let named = |label: &[String]| {
+            let name = |w: &String| !ROLES.contains(&&**w) && spoken.contains(w);
+            label.iter().any(name)
+        };
+        let anyone = index.slots.iter().any(|slot| named(&slot.speaker_words));
+        let addressed = addresses_reader(&spoken);
+        let (mut speaker, mut local) = (vec![0.0; n], own.clone());
+        for (s, slot) in index.slots.iter().enumerate() {
+            let label = &slot.speaker_words;
+            let chat = &index.convs[slot.conv].slots;
+            let is_chat = |&i: &u32| is_user(&index.slots[i as usize].speaker_words);
+            let about = match label.is_empty() {
+                true => None,
+                false if anyone => Some(named(label)),
+                false => (chat.iter().any(is_chat)).then(|| is_user(label) != addressed),
+            };
+            let mine = bm25(slot.first_person, slot.words as f64 / word_mean) / BM25_LIMIT;
+            let raised = match about {
+                Some(true) => 1.0 + mine,
+                None if !addressed => mine,
+                _ => 0.0,
+            };
+            speaker[s] = own[s] * raised;
+            local[s] = own[s] + speaker[s];
+        }
+        let mut nearby = vec![0.0; n];
+        for conv in &index.convs {
+            if conv.id.is_none() {
+                continue;
+            }
+            let at = |j: usize| conv.slots[j] as usize;
+            for j in 1..conv.slots.len() {
+                if !index.slots[at(j)].follows {
+                    continue;
+                }
+                nearby[at(j)] += NEARBY[0] * local[at(j - 1)];
+                nearby[at(j - 1)] += NEARBY[0] * local[at(j)];
+                if index.slots[at(j - 1)].follows {
+                    nearby[at(j)] += NEARBY[1] * local[at(j - 2)];
+                    nearby[at(j - 2)] += NEARBY[1] * local[at(j)];
+                }
+            }
+        }
+        for (near, slot) in nearby.iter_mut().zip(&index.slots) {
+            *near /= 1.0 + ((slot.bytes + 1) as f64 / SELF_CONTAINED).powi(2);
+        }
+        let totals: Vec<_> = local.iter().zip(&nearby).map(|(a, b)| a + b).collect();
+        let best = top(&totals);
+        (best > 0.0).then(|| {
+            for scores in [&mut own, &mut speaker, &mut nearby] {
+                over(scores, best);
+            }
+            [own, speaker, nearby, whole]
+        })
+    }
+
+    #[test]
+    fn every_score_equals_its_plain_definition_to_the_last_bit() {
+        let mut seed = 20_261_222_u64;
+        let mut pick = move |n: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % n as u64) as usize
+        };
+        const LABELS: [&str; 6] = [
+            "",
+            "User: ",
+            "Assistant: ",
+            "Ana Reis: ",
+            "human: ",
+            "Ben: ",
+        ];
+        const COMMON: [&str; 8] = [
+            "ledger", "harbor", "my", "ferry", "I", "review", "cobalt", "moved",
+        ];
+        // A made-up word whose fragments few others share.
+        let tag = |i: usize, step: usize| {
+            let mut x = (i * 8 + step + 1) as u64;
+            let letters = (0..9).map(|_| {
+                x = x.wrapping_mul(0x9E37_79B9_7F4A_7C15).rotate_left(23);
+                char::from(b'a' + (x % 26) as u8)
+            });
+            letters.collect::<String>()
+        };
+        // Common words for full passes, one-off words for sparse ones. Last,
+        // texts longer than the lookup table covers, which also make it too
+        // large to be worth filling.
+        let mut text = |i: usize, step: usize| {
+            let long = step == 5 && i % 211 == 7;
+            let words = if long { 2300 } else { 1 + pick(24) };
+            let mut out = LABELS[pick(6)].to_owned();
+            for w in 0..words {
+                out += if long { "slate" } else { COMMON[pick(8)] };
+                out += [" ", " ", ", "][w % 3];
+            }
+            out + &tag(i % 350, step)
+        };
+        let keys: Vec<_> = (0..700).map(|i| format!("m{i:03}")).collect();
+        let mut texts: Vec<_> = (0..700).map(|i| text(i, 0)).collect();
+        let mut index = ConversationIndex::empty(Visibility::Private, None);
+        let (mut full, mut sparse, mut looked_up, mut raised) = (0, 0, 0, 0);
+        for step in 0..6 {
+            let live = [700, 640, 700, 300, 40, 700][step];
+            for i in (step..700).step_by(9 + step) {
+                texts[i] = text(i, step);
+            }
+            let rows = (0..live).map(|i| ConversationRow {
+                key: &keys[i],
+                conversation: [Some("dock"), Some("quay"), None, Some("yard")][i / 13 % 4],
+                at: (i % 31 != 5)
+                    .then(|| at((i / 2 * 2 + i % 7) as i64))
+                    .flatten(),
+                text: &texts[i],
+            });
+            index.update(rows.collect()).unwrap();
+            for query in [
+                "Who moved the ledger to the harbor?",
+                "What did you review in the cobalt ferry ledger?",
+                "Has Ana reviewed my ferry, harbor and cobalt ledger?",
+                "ledger ledger harbor",
+                &tag(5, 0),
+                &tag(23, 0),
+                &tag(140, 0),
+                &tag(300, 0),
+                &format!("{} {}", tag(11, 3), tag(12, 3)),
+                "slate",
+                "kayak",
+            ] {
+                let prepared = ConversationQuery::new(query);
+                let found = index.rank(&prepared, true, false, false, None).unwrap();
+                let plain = plain_scores(&index, query);
+                assert_eq!(found.is_some(), plain.is_some(), "{query}");
+                let Some((found, plain)) = found.zip(plain) else {
+                    continue;
+                };
+                let bits = |v: &[f64]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+                let [own, speaker, nearby, _] = &plain;
+                let sums = (0..index.len()).map(|s| own[s] + speaker[s] + nearby[s]);
+                assert_eq!(
+                    bits(&found.local),
+                    bits(&sums.collect::<Vec<_>>()),
+                    "{query}"
+                );
+                let parts = [
+                    &found.own,
+                    &found.speaker,
+                    &found.nearby,
+                    &found.conversations,
+                ];
+                for (i, (part, plain)) in parts.into_iter().zip(&plain).enumerate() {
+                    assert_eq!(bits(part), bits(plain), "{query}, step {step}, part {i}");
+                }
+                match found.active {
+                    ScoringRows::All(_) => full += 1,
+                    ScoringRows::Selected(_) => sparse += 1,
+                }
+                raised += usize::from(found.speaker.iter().any(|&s| s > 0.0));
+                let lists = prepared.tokens().unwrap().terms.iter();
+                let lists = lists.filter_map(|(term, _)| index.words.get(term.as_str()));
+                let visits = lists.map(Vec::len).sum();
+                let known = Impacts::new(&index.slot_words, 1.0, visits);
+                looked_up += usize::from(!known.table.is_empty());
+            }
+        }
+        let seen = (full, sparse, raised, looked_up);
+        assert!(
+            full > 10 && sparse > 5 && raised > 20 && looked_up > 5,
+            "{seen:?}"
+        );
+    }
+
+    /// [ConversationIndex::split_evidence] as it was before it used masks: one
+    /// entry per posting, hash tables, every pair of entries looked at.
+    fn plain_split_evidence(
+        index: &ConversationIndex,
+        terms: &[(String, f64, &[Posting])],
+        max_turn_gap: usize,
+    ) -> Vec<(usize, SplitScore)> {
+        // Collect hits per eligible conversation and record which query terms each
+        // slot carries so we only reward genuine split-evidence pairs.
+        let mut slot_mask: HashMap<usize, u64> = HashMap::new();
+        let mut per_conv: HashMap<usize, Vec<(usize, usize, usize, f64)>> = HashMap::new();
+        for (ti, (_, w, list)) in terms.iter().enumerate() {
+            let bit = 1u64 << ti;
+            for p in *list {
+                let s = p.slot as usize;
+                let c = index.slot_conv[s] as usize;
+                *slot_mask.entry(s).or_insert(0) |= bit;
+                let conv = &index.convs[c];
+                if conv.id.is_none()
+                    || conv.slots.len() < 2
+                    || (index.isolate_notes && conv.labeled_count == 0)
+                    || index.slots[s].at.is_none()
+                {
+                    continue;
+                }
+                per_conv
+                    .entry(c)
+                    .or_default()
+                    .push((index.slots[s].pos, s, ti, *w));
+            }
+        }
+
+        // Record which query landmark pairs ALREADY co-occur on at least one single
+        // turn anywhere in the scoped index. When (ta, tb) already co-occurs on one
+        // turn, a split-turn pair is not missing single-turn evidence and must not
+        // invert single-hop rankings.
+        let mut cooccur_mask = vec![0u64; terms.len()];
+        for &mask in slot_mask.values() {
+            if mask.count_ones() >= 2 {
+                let mut m = mask;
+                while m != 0 {
+                    let ti = m.trailing_zeros() as usize;
+                    cooccur_mask[ti] |= mask;
+                    m &= m - 1;
+                }
+            }
+        }
+
+        // slot -> (total_score, best_pair_score, anchor_ti, target_ti, partner_slot, best_gap)
+        let mut acc: HashMap<usize, (f64, f64, usize, usize, usize, usize)> = HashMap::new();
+        for (group, mut hits) in per_conv {
+            if hits.len() < 2 {
+                continue;
+            }
+            hits.sort_unstable_by_key(|&(pos, s, ti, _)| (pos, s, ti));
+            for i in 0..hits.len() {
+                let (pos_a, sa, ta, wa) = hits[i];
+                let mask_a = slot_mask[&sa];
+                let mut through = pos_a;
+                for &(pos_b, sb, tb, wb) in &hits[i + 1..] {
+                    let gap = pos_b - pos_a;
+                    if gap == 0 {
+                        continue;
+                    }
+                    if gap > max_turn_gap {
+                        break;
+                    }
+                    // A tie or missing time anywhere on this span rules
+                    // out all longer pairs with this anchor.
+                    if !index.ordered_span(group, through, pos_b) {
+                        break;
+                    }
+                    through = pos_b;
+                    if sa == sb || ta == tb {
+                        continue;
+                    }
+                    let mask_b = slot_mask[&sb];
+                    // Genuine split evidence: neither turn holds both, AND no single
+                    // turn in the corpus already unifies this exact landmark pair.
+                    if (mask_a & (1u64 << tb)) != 0
+                        || (mask_b & (1u64 << ta)) != 0
+                        || (cooccur_mask[ta] & (1u64 << tb)) != 0
+                    {
+                        continue;
+                    }
+                    // Complementary to ±2 `nearby`: give full weight to mid-range gaps >= 3
+                    // and gentle weight to gaps 1..=2 already covered by `nearby`.
+                    let gap_mult = if gap >= 3 { 1.0 } else { 0.30 };
+                    let pair_score = gap_mult * (wa * wb) / (1.0 + (gap as f64).log2());
+                    for (me, other, my_t, other_t) in [(sa, sb, ta, tb), (sb, sa, tb, ta)] {
+                        let entry = acc
+                            .entry(me)
+                            .or_insert((0.0, 0.0, my_t, other_t, other, gap));
+                        entry.0 += pair_score;
+                        if pair_score > entry.1 {
+                            entry.1 = pair_score;
+                            entry.2 = my_t;
+                            entry.3 = other_t;
+                            entry.4 = other;
+                            entry.5 = gap;
+                        }
+                    }
+                }
+            }
+        }
+
+        let entry = |(s, (total, best, anchor, target, partner, gap))| {
+            let score = SplitScore {
+                total,
+                best,
+                anchor,
+                target,
+                partner,
+                gap,
+            };
+            (s, score)
+        };
+        acc.into_iter().map(entry).collect()
+    }
+
+    #[test]
+    fn split_evidence_equals_its_plain_form_to_the_last_bit() {
+        let mut seed = 77_u64;
+        let mut pick = move |n: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % n as u64) as usize
+        };
+        const WORDS: [&str; 10] = [
+            "cobalt", "ferry", "ledger", "harbor", "lantern", "copper", "orchard", "granite",
+            "velvet", "saddle",
+        ];
+        let (mut pairs, mut turns, mut several) = (0, 0, 0);
+        for round in 0..120 {
+            let n = [30, 200, 500][round % 3];
+            let texts: Vec<_> = (0..n)
+                .map(|_| {
+                    (0..pick(4))
+                        .map(|_| WORDS[pick(10)])
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                })
+                .collect();
+            let keys: Vec<_> = (0..n).map(|i| format!("k{i:03}")).collect();
+            let rows = (0..n).map(|i| ConversationRow {
+                key: &keys[i],
+                conversation: [Some("dock"), Some("quay"), None, Some("yard")][i / 17 % 4],
+                // Ties and missing times cut some spans short.
+                at: (pick(23) > 0)
+                    .then(|| at((i - usize::from(pick(29) == 0).min(i)) as i64))
+                    .flatten(),
+                text: &texts[i],
+            });
+            let mut index = build(rows.collect());
+            index.set_isolate_notes(round % 5 == 4);
+            let terms: Vec<_> = WORDS[..2 + pick(9)]
+                .iter()
+                .enumerate()
+                .filter_map(|(i, w)| {
+                    Some((
+                        w.to_string(),
+                        2.2 + i as f64 / 7.0,
+                        &index.words.get(*w)?[..],
+                    ))
+                })
+                .collect();
+            for reach in [1, 2, 5, 40] {
+                let sorted = |mut found: Vec<(usize, SplitScore)>| {
+                    found.sort_unstable_by_key(|x| x.0);
+                    let exact = |(s, x): (usize, SplitScore)| {
+                        let scores = (x.total.to_bits(), x.best.to_bits());
+                        (s, scores, x.anchor, x.target, x.partner, x.gap)
+                    };
+                    found.into_iter().map(exact).collect::<Vec<_>>()
+                };
+                let found = index.split_evidence(&terms, reach);
+                several += found.iter().filter(|(_, x)| x.total > x.best).count();
+                turns += found.len();
+                pairs += usize::from(!found.is_empty());
+                let plain = plain_split_evidence(&index, &terms, reach);
+                assert_eq!(sorted(found), sorted(plain), "round {round}, reach {reach}");
+            }
+        }
+        assert!(
+            pairs > 40 && turns > 1000 && several > 300,
+            "{pairs} {turns} {several}"
+        );
+    }
+
+    #[test]
+    fn looked_up_impacts_and_lanes_agree_with_the_plain_functions() {
+        let lengths: Vec<u32> = (0..3000).map(|i| i * 7 % 2600).collect();
+        for (mean, visits) in [(0.7, 0), (31.4, 65_536), (512.3, usize::MAX / 2)] {
+            let impacts = Impacts::new(&lengths, mean, visits);
+            assert_eq!(impacts.table.is_empty(), visits < 65_536);
+            for count in 0..7_u32 {
+                for &length in &lengths {
+                    let plain = bm25(count as usize, f64::from(length) / mean);
+                    assert_eq!(impacts.get(count, length).to_bits(), plain.to_bits());
+                }
+            }
+        }
+        for n in 0..40_usize {
+            let scores: Vec<f64> = (0..n).map(|i| ((i * 17 + n) % 23) as f64 / 7.0).collect();
+            let plain = scores.iter().copied().fold(0.0, f64::max);
+            assert_eq!(highest(&scores).to_bits(), plain.to_bits());
         }
     }
 
