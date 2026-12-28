@@ -575,7 +575,7 @@ pub fn import_pack_with_policy(
         }
         tx.commit()?;
         if !admitted_tombstones.is_empty() {
-            store.clear_pattern_postings();
+            store.clear_kept_postings();
         }
     }
     outcome.merged = merged;
@@ -596,7 +596,7 @@ fn apply_tombstone(store: &SqliteStore, wing_id: &str, target_hash: &str) -> Res
     let tx = conn.unchecked_transaction()?;
     apply_tombstone_tx(&tx, wing_id, target_hash)?;
     tx.commit()?;
-    store.clear_pattern_postings();
+    store.clear_kept_postings();
     Ok(())
 }
 

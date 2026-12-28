@@ -9,7 +9,9 @@
 //! delivered source or earns outcome credit through this link.
 
 use super::super::{query_terms, EvidenceSelection, QueryTokens};
+use super::words::{more_than, Word, Words};
 use super::{ConversationIndex, Layout, Reply, NONE};
+use spectral_core::text::split_label;
 
 /// Bounded fraction of the initiating prompt's score that a verified
 /// clarification answer may inherit before detail refinement. Never exceeds
@@ -56,105 +58,12 @@ pub struct ClarificationWitness {
     pub contribution: f64,
 }
 
-#[derive(Clone, Copy)]
-struct StackWord {
-    buf: [u8; 24],
-    len: u8,
-}
-
-impl StackWord {
-    const EMPTY: Self = Self {
-        buf: [0; 24],
-        len: 0,
-    };
-
-    #[inline]
-    fn as_str(&self) -> &str {
-        std::str::from_utf8(&self.buf[..self.len as usize]).unwrap_or("")
-    }
-}
-
-/// Zero-allocation single-pass ASCII word tokenizer (normalizing curly
-/// apostrophe `’` to `'`) invoking `f` with a 6-word lookahead window.
-fn scan_words(body: &str, mut f: impl FnMut(&[&str])) {
-    let mut win = [StackWord::EMPTY; 6];
-    let mut count = 0usize;
-    let mut cur = StackWord::EMPTY;
-    let mut overflow = false;
-
-    let flush = |cur: &mut StackWord,
-                 overflow: &mut bool,
-                 win: &mut [StackWord; 6],
-                 count: &mut usize,
-                 f: &mut dyn FnMut(&[&str])| {
-        if cur.len == 0 && !*overflow {
-            return;
-        }
-        let word = if *overflow { StackWord::EMPTY } else { *cur };
-        *cur = StackWord::EMPTY;
-        *overflow = false;
-        if *count < 6 {
-            win[*count] = word;
-            *count += 1;
-        } else {
-            let s = [
-                win[0].as_str(),
-                win[1].as_str(),
-                win[2].as_str(),
-                win[3].as_str(),
-                win[4].as_str(),
-                win[5].as_str(),
-            ];
-            f(&s);
-            win.copy_within(1..6, 0);
-            win[5] = word;
-        }
-    };
-
-    let bytes = body.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() {
-        let b = bytes[i];
-        let ch = if b.is_ascii_alphanumeric() {
-            Some(b.to_ascii_lowercase())
-        } else if b == b'\'' {
-            Some(b'\'')
-        } else if b == 0xE2 && i + 2 < bytes.len() && bytes[i + 1] == 0x80 && bytes[i + 2] == 0x99 {
-            i += 2;
-            Some(b'\'')
-        } else {
-            None
-        };
-        if let Some(c) = ch {
-            if !overflow {
-                if (cur.len as usize) < cur.buf.len() {
-                    cur.buf[cur.len as usize] = c;
-                    cur.len += 1;
-                } else {
-                    overflow = true;
-                }
-            }
-        } else {
-            flush(&mut cur, &mut overflow, &mut win, &mut count, &mut f);
-        }
-        i += 1;
-    }
-    flush(&mut cur, &mut overflow, &mut win, &mut count, &mut f);
-    for start in 0..count {
-        let mut slice = [""; 6];
-        let rem = count - start;
-        for k in 0..rem {
-            slice[k] = win[start + k].as_str();
-        }
-        f(&slice[..rem]);
-    }
-}
-
 /// Compact ingest-time dialogue act flags computed strictly from a single
-/// message's text in one zero-allocation pass. Stored as one byte on `Slot`;
-/// no raw text is retained.
-pub(crate) fn dialogue_flags(text: &str) -> u8 {
-    let Some((label, rest)) = text.split_once(": ") else {
+/// message's text in one pass. Stored as one byte on `Slot`; no raw text is
+/// retained.
+pub(crate) fn dialogue_flags(text: &str, words: &mut Words) -> u8 {
+    use Word::*;
+    let Some((label, rest)) = split_label(text) else {
         return 0;
     };
     let is_user = label.eq_ignore_ascii_case("user") || label.eq_ignore_ascii_case("human");
@@ -169,63 +78,56 @@ pub(crate) fn dialogue_flags(text: &str) -> u8 {
     }
 
     if is_assistant {
-        if body
-            .split_whitespace()
-            .take(MAX_CLARIFICATION_WORDS + 1)
-            .count()
-            > MAX_CLARIFICATION_WORDS
-        {
+        if more_than(MAX_CLARIFICATION_WORDS, body) {
             return 0;
         }
+        let words = words.read(body);
         let mut explicit_clar = false;
         let mut closing_only = false;
-        scan_words(body, |w| {
-            let w0 = w[0];
-            let w1 = w.get(1).copied().unwrap_or("");
-            let w2 = w.get(2).copied().unwrap_or("");
-            let w3 = w.get(3).copied().unwrap_or("");
-            let w4 = w.get(4).copied().unwrap_or("");
-            let w5 = w.get(5).copied().unwrap_or("");
-            match w0 {
-                "which" if !w1.is_empty() => explicit_clar = true,
-                "please"
+        for (i, &word) in words.iter().enumerate() {
+            let next = |n: usize| words.get(i + n).copied().unwrap_or(Nothing);
+            match word {
+                Which if next(1) != Nothing => explicit_clar = true,
+                Please
                     if matches!(
-                        w1,
-                        "provide" | "share" | "specify" | "give" | "tell" | "enter" | "supply"
+                        next(1),
+                        Provide | Share | Specify | Give | Tell | Enter | Supply
                     ) =>
                 {
                     explicit_clar = true;
                 }
-                "could" | "can" if w1 == "you" => {
-                    if matches!(w2, "provide" | "share" | "specify")
-                        || (w2 == "please" && matches!(w3, "provide" | "share" | "specify"))
-                        || (w2 == "tell" && w3 == "me" && matches!(w4, "your" | "the"))
+                Could | Can if next(1) == You => {
+                    if matches!(next(2), Provide | Share | Specify)
+                        || (next(2) == Please && matches!(next(3), Provide | Share | Specify))
+                        || (next(2) == Tell && next(3) == Me && matches!(next(4), Your | The))
                     {
                         explicit_clar = true;
                     }
                 }
-                "need" | "require" | "requires" | "provide" | "share" | "specify"
-                    if matches!(w1, "your" | "the") =>
+                Need | Require | Requires | Provide | Share | Specify
+                    if matches!(next(1), Your | The) =>
                 {
                     explicit_clar = true;
                 }
-                "what" if matches!(w1, "is" | "are") && w2 == "your" => explicit_clar = true,
-                "what's" if w1 == "your" => explicit_clar = true,
-                "let" if w1 == "me" && w2 == "know" => {
-                    if matches!(w3, "your" | "the") {
+                What if matches!(next(1), Is | Are) && next(2) == Your => explicit_clar = true,
+                Whats if next(1) == Your => explicit_clar = true,
+                Let if next(1) == Me && next(2) == Know => {
+                    if matches!(next(3), Your | The) {
                         explicit_clar = true;
-                    } else if w3 == "if" && w4 == "you" && w5 == "need" {
+                    } else if next(3) == If && next(4) == You && next(5) == Need {
                         closing_only = true;
                     }
                 }
-                "anything" if w1 == "else" => closing_only = true,
-                "other" if matches!(w1, "question" | "questions") => closing_only = true,
-                "else" if w1 == "i" && w2 == "can" && w3 == "help" => closing_only = true,
-                "help" if w1 == "you" && w2 == "with" && w3 == "today" => closing_only = true,
-                "need" if w1 == "anything" && w2 == "further" => closing_only = true,
+                Anything if next(1) == Else => closing_only = true,
+                Other if matches!(next(1), Question | Questions) => closing_only = true,
+                Else if next(1) == I && next(2) == Can && next(3) == Help => closing_only = true,
+                Help if next(1) == You && next(2) == With && next(3) == Today => {
+                    closing_only = true;
+                }
+                Need if next(1) == Anything && next(2) == Further => closing_only = true,
                 _ => {}
             }
-        });
+        }
         return if explicit_clar {
             FLAG_EXPLICIT_CLARIFICATION | FLAG_CLARIFICATION_PROMPT
         } else if body.contains('?') && !closing_only {
@@ -244,138 +146,119 @@ pub(crate) fn dialogue_flags(text: &str) -> u8 {
         flags |= FLAG_USER_QUESTION;
     }
 
-    let mut total_words = 0usize;
-    let mut first = StackWord::EMPTY;
-    let mut second = StackWord::EMPTY;
+    let words = words.read(body);
     let mut has_followup_cue = false;
-    scan_words(body, |w| {
-        let w0 = w[0];
-        let w1 = w.get(1).copied().unwrap_or("");
-        let w2 = w.get(2).copied().unwrap_or("");
-        let w3 = w.get(3).copied().unwrap_or("");
-        if total_words == 0 {
-            let b = w0.as_bytes();
-            let l = b.len().min(first.buf.len());
-            first.buf[..l].copy_from_slice(&b[..l]);
-            first.len = l as u8;
-        } else if total_words == 1 {
-            let b = w0.as_bytes();
-            let l = b.len().min(second.buf.len());
-            second.buf[..l].copy_from_slice(&b[..l]);
-            second.len = l as u8;
+    for (i, &word) in words.iter().enumerate() {
+        if matches!(word, Unlisted | Nothing) {
+            continue;
         }
-        total_words += 1;
+        let next = |n: usize| words.get(i + n).copied().unwrap_or(Nothing);
+        let (w1, w2, w3) = (next(1), next(2), next(3));
+        has_followup_cue |= matches!(
+            word,
+            Summarize
+                | Summarise
+                | Summarizing
+                | Summary
+                | Findings
+                | Total
+                | Confirm
+                | Describe
+                | Explain
+                | Which
+                | List
+                | Save
+                | These
+                | Those
+                | Next
+                | More
+        ) || (word == Tell && w1 == Me)
+            || (word == What && w1 == Did);
 
-        if matches!(
-            w0,
-            "summarize"
-                | "summarise"
-                | "summarizing"
-                | "summary"
-                | "findings"
-                | "total"
-                | "confirm"
-                | "describe"
-                | "explain"
-                | "which"
-                | "list"
-                | "save"
-                | "these"
-                | "those"
-                | "next"
-                | "more"
-        ) || (w0 == "tell" && w1 == "me")
-            || (w0 == "what" && w1 == "did")
-        {
-            has_followup_cue = true;
-        }
-
-        match w0 {
-            "nevermind" => flags |= FLAG_REFUSAL | FLAG_RETRACTION,
-            "never" if w1 == "mind" => flags |= FLAG_REFUSAL | FLAG_RETRACTION,
-            "skip" if matches!(w1, "it" | "that") => flags |= FLAG_REFUSAL,
-            "forget" if w1 == "it" => flags |= FLAG_REFUSAL,
-            "forget" if w1 == "that" || (w1 == "my" && w2 == "last") => flags |= FLAG_RETRACTION,
-            "cancel" if matches!(w1, "it" | "that") => flags |= FLAG_REFUSAL | FLAG_RETRACTION,
-            "prefer" | "rather" if w1 == "not" => flags |= FLAG_REFUSAL,
-            "i" if matches!(w1, "refuse" | "decline" | "won't")
-                || (w1 == "will" && w2 == "not") =>
-            {
+        match word {
+            Nevermind => flags |= FLAG_REFUSAL | FLAG_RETRACTION,
+            Never if w1 == Mind => flags |= FLAG_REFUSAL | FLAG_RETRACTION,
+            Skip if matches!(w1, It | That) => flags |= FLAG_REFUSAL,
+            Forget if w1 == It => flags |= FLAG_REFUSAL,
+            Forget if w1 == That || (w1 == My && w2 == Last) => flags |= FLAG_RETRACTION,
+            Cancel if matches!(w1, It | That) => flags |= FLAG_REFUSAL | FLAG_RETRACTION,
+            Prefer | Rather if w1 == Not => flags |= FLAG_REFUSAL,
+            I if matches!(w1, Refuse | Decline | Wont) || (w1 == Will && w2 == Not) => {
                 flags |= FLAG_REFUSAL;
             }
-            "don't" => match w1 {
-                "want" if w2 == "to" => flags |= FLAG_REFUSAL,
-                "share" | "know" | "remember" => flags |= FLAG_REFUSAL,
-                "have" if matches!(w2, "my" | "the" | "it") => flags |= FLAG_REFUSAL,
-                "use" => flags |= FLAG_CORRECTION | FLAG_NEGATION,
+            Dont => match w1 {
+                Want if w2 == To => flags |= FLAG_REFUSAL,
+                Share | Know | Remember => flags |= FLAG_REFUSAL,
+                Have if matches!(w2, My | The | It) => flags |= FLAG_REFUSAL,
+                Use => flags |= FLAG_CORRECTION | FLAG_NEGATION,
                 _ => {}
             },
-            "do" if w1 == "not" => match w2 {
-                "want" if w3 == "to" => flags |= FLAG_REFUSAL,
-                "share" | "know" | "remember" => flags |= FLAG_REFUSAL,
-                "have" if matches!(w3, "my" | "the" | "it") => flags |= FLAG_REFUSAL,
-                "use" => flags |= FLAG_CORRECTION | FLAG_NEGATION,
+            Do if w1 == Not => match w2 {
+                Want if w3 == To => flags |= FLAG_REFUSAL,
+                Share | Know | Remember => flags |= FLAG_REFUSAL,
+                Have if matches!(w3, My | The | It) => flags |= FLAG_REFUSAL,
+                Use => flags |= FLAG_CORRECTION | FLAG_NEGATION,
                 _ => {}
             },
-            "not" => match w1 {
-                "sharing" | "sure" | "telling" => flags |= FLAG_REFUSAL,
-                "my" => flags |= FLAG_CORRECTION | FLAG_NEGATION,
+            Not => match w1 {
+                Sharing | Sure | Telling => flags |= FLAG_REFUSAL,
+                My => flags |= FLAG_CORRECTION | FLAG_NEGATION,
                 _ => {}
             },
-            "won't" if w1 == "share" => flags |= FLAG_REFUSAL,
-            "can't" | "cannot" if matches!(w1, "share" | "provide" | "remember") => {
+            Wont if w1 == Share => flags |= FLAG_REFUSAL,
+            Cant | Cannot if matches!(w1, Share | Provide | Remember) => {
                 flags |= FLAG_REFUSAL;
             }
-            "unable" if w1 == "to" && w2 == "provide" => flags |= FLAG_REFUSAL,
-            "no" => match w1 {
-                "idea" | "thanks" => flags |= FLAG_REFUSAL,
-                "thank" if w2 == "you" => flags |= FLAG_REFUSAL,
-                "longer" => flags |= FLAG_CORRECTION | FLAG_NEGATION,
+            Unable if w1 == To && w2 == Provide => flags |= FLAG_REFUSAL,
+            No => match w1 {
+                Idea | Thanks => flags |= FLAG_REFUSAL,
+                Thank if w2 == You => flags |= FLAG_REFUSAL,
+                Longer => flags |= FLAG_CORRECTION | FLAG_NEGATION,
                 _ => {}
             },
-            "keep" if matches!(w1, "that" | "it") && w2 == "private" => flags |= FLAG_REFUSAL,
-            "leave" if w1 == "it" && w2 == "blank" => flags |= FLAG_REFUSAL,
-            "scratch" if w1 == "that" => flags |= FLAG_RETRACTION,
-            "disregard" => flags |= FLAG_RETRACTION,
-            "ignore" if w1 == "that" || (w1 == "my" && matches!(w2, "last" | "previous")) => {
+            Keep if matches!(w1, That | It) && w2 == Private => flags |= FLAG_REFUSAL,
+            Leave if w1 == It && w2 == Blank => flags |= FLAG_REFUSAL,
+            Scratch if w1 == That => flags |= FLAG_RETRACTION,
+            Disregard => flags |= FLAG_RETRACTION,
+            Ignore if w1 == That || (w1 == My && matches!(w2, Last | Previous)) => {
                 flags |= FLAG_RETRACTION;
             }
-            "wrong" => {
+            Wrong => {
                 flags |= FLAG_CORRECTION | FLAG_NEGATION;
-                if w1 == "message" {
+                if w1 == Message {
                     flags |= FLAG_RETRACTION;
                 }
             }
-            "mistake" | "typo" | "instead" | "isn't" | "aren't" | "wasn't" => {
+            Mistake | Typo | Instead | Isnt | Arent | Wasnt => {
                 flags |= FLAG_CORRECTION | FLAG_NEGATION;
             }
-            "is" | "are" | "was" if w1 == "not" => flags |= FLAG_CORRECTION | FLAG_NEGATION,
-            "actually" | "correction" | "sorry" | "changed" | "meant" | "replace" | "retract" => {
+            Is | Are | Was if w1 == Not => flags |= FLAG_CORRECTION | FLAG_NEGATION,
+            Actually | Correction | Sorry | Changed | Meant | Replace | Retract => {
                 flags |= FLAG_CORRECTION;
             }
-            "wait" if !w1.is_empty() => flags |= FLAG_CORRECTION,
-            "change" | "update" if matches!(w1, "that" | "it") => flags |= FLAG_CORRECTION,
-            "didn't" if w1 == "mean" => flags |= FLAG_CORRECTION,
-            "did" if w1 == "not" && w2 == "mean" => flags |= FLAG_CORRECTION,
+            Wait if w1 != Nothing => flags |= FLAG_CORRECTION,
+            Change | Update if matches!(w1, That | It) => flags |= FLAG_CORRECTION,
+            Didnt if w1 == Mean => flags |= FLAG_CORRECTION,
+            Did if w1 == Not && w2 == Mean => flags |= FLAG_CORRECTION,
             _ => {}
         }
-    });
+    }
 
-    if (total_words == 1
-        && matches!(
-            first.as_str(),
-            "no" | "nope" | "pass" | "skip" | "cancel" | "none" | "na"
-        ))
-        || (total_words == 2 && first.as_str() == "n" && second.as_str() == "a")
-    {
+    if matches!(
+        words,
+        [No | Nope | Pass | Skip | Cancel | NoneAtAll | Na] | [N, A]
+    ) {
         flags |= FLAG_REFUSAL;
     }
 
     let opens_with_ack = matches!(
-        first.as_str(),
-        "thanks" | "great" | "perfect" | "awesome" | "nice" | "cool" | "okay" | "ok"
-    ) || (first.as_str() == "thank" && second.as_str() == "you")
-        || (first.as_str() == "got" && second.as_str() == "it");
+        words,
+        [
+            Thanks | Great | Perfect | Awesome | Nice | Cool | Okay | OK,
+            ..
+        ] | [Thank, You, ..]
+            | [Got, It, ..]
+    );
     if opens_with_ack
         && has_followup_cue
         && (flags & (FLAG_REFUSAL | FLAG_RETRACTION | FLAG_CORRECTION)) == 0

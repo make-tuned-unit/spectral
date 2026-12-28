@@ -1,6 +1,6 @@
 //! The same bundled SQLite tokenizer as the document index, without
-//! inserting temporary rows to read their terms back. All unsafe operations
-//! stay on a private, thread-local connection that never opens a brain.
+//! inserting temporary rows to read their terms back. The tokenizer stays
+//! on a private, thread-local connection that never opens a brain.
 //! https://www.sqlite.org/fts5.html#extending_fts5
 use rusqlite::{ffi, Connection};
 use std::cell::RefCell;
@@ -14,47 +14,52 @@ struct Porter {
     _db: Connection,
 }
 
+/// The full-text interface of a connection. It is valid while that is open.
+pub(crate) fn fts5_api(db: &Connection) -> Option<NonNull<ffi::fts5_api>> {
+    let mut api: *mut ffi::fts5_api = ptr::null_mut();
+    let mut stmt = ptr::null_mut();
+    // SAFETY: Follow SQLite's fts5_api_from_db protocol on a live
+    // connection with fixed, NUL-terminated strings. The typed output slot
+    // remains live until the statement is finalized. The binding has no
+    // destructor. No early return or fallible Rust operation between
+    // prepare and finalize.
+    unsafe {
+        if ffi::sqlite3_prepare_v2(
+            db.handle(),
+            c"SELECT fts5(?1)".as_ptr(),
+            -1,
+            &mut stmt,
+            ptr::null_mut(),
+        ) != ffi::SQLITE_OK
+            || stmt.is_null()
+        {
+            return None;
+        }
+        let bound = ffi::sqlite3_bind_pointer(
+            stmt,
+            1,
+            ptr::addr_of_mut!(api).cast(),
+            c"fts5_api_ptr".as_ptr(),
+            None,
+        );
+        let ready = bound == ffi::SQLITE_OK && ffi::sqlite3_step(stmt) == ffi::SQLITE_ROW;
+        if ffi::sqlite3_finalize(stmt) != ffi::SQLITE_OK || !ready {
+            return None;
+        }
+    }
+    NonNull::new(api)
+}
+
 impl Porter {
     fn open() -> Option<Self> {
         let db = Connection::open_in_memory().ok()?;
-        let mut api: *mut ffi::fts5_api = ptr::null_mut();
-        let mut stmt = ptr::null_mut();
+        let api = fts5_api(&db)?.as_ptr();
         let mut methods = ffi::fts5_tokenizer {
             xCreate: None,
             xDelete: None,
             xTokenize: None,
         };
         let mut data = ptr::null_mut();
-
-        // SAFETY: The connection is ours exclusively. Follow SQLite's
-        // fts5_api_from_db protocol with fixed, NUL-terminated strings.
-        // The typed output slot remains live until the statement is
-        // finalized. The binding has no destructor. No early return or
-        // fallible Rust operation between prepare and finalize.
-        unsafe {
-            if ffi::sqlite3_prepare_v2(
-                db.handle(),
-                c"SELECT fts5(?1)".as_ptr(),
-                -1,
-                &mut stmt,
-                ptr::null_mut(),
-            ) != ffi::SQLITE_OK
-                || stmt.is_null()
-            {
-                return None;
-            }
-            let bound = ffi::sqlite3_bind_pointer(
-                stmt,
-                1,
-                ptr::addr_of_mut!(api).cast(),
-                c"fts5_api_ptr".as_ptr(),
-                None,
-            );
-            let ready = bound == ffi::SQLITE_OK && ffi::sqlite3_step(stmt) == ffi::SQLITE_ROW;
-            if ffi::sqlite3_finalize(stmt) != ffi::SQLITE_OK || !ready || api.is_null() {
-                return None;
-            }
-        }
 
         // SAFETY: SQLite supplied the live connection's API. Resolve the
         // built-in module, require all three methods before acquisition,

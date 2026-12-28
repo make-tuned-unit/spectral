@@ -1358,4 +1358,38 @@ mod kept_conversation_tests {
         assert_eq!(kept(), 0);
         Ok(())
     }
+
+    /// `forget` searches for the deleted text to check that it is gone.
+    /// Those words must not stay behind as the words of a search.
+    #[test]
+    fn forgetting_keeps_no_words_of_any_search() -> anyhow::Result<()> {
+        let root = tempfile::tempdir()?;
+        let brain = Brain::open(BrainConfig {
+            data_dir: root.path().to_owned(),
+            ontology_path: "tests/fixtures/brain_ontology.toml".into(),
+            ..Default::default()
+        })?;
+        let now = RecognitionContext::empty().with_now("2100-01-01T00:00:00Z".parse()?);
+        let kept = || brain.sqlite_store().kept_word_count();
+        for (key, text) in [
+            ("a", "the ferry timetable"),
+            ("b", "the ferry leaves at nine"),
+        ] {
+            brain.remember(key, text, Visibility::Private)?;
+        }
+        for key in ["a", "b"] {
+            brain.recall("ferry timetable", Visibility::Private)?;
+            assert_eq!(kept(), 2);
+            brain.recall_cascade_scoped(
+                "ferry at nine",
+                &now,
+                &Default::default(),
+                Visibility::Private,
+            )?;
+            assert!(kept() > 2);
+            brain.forget(key)?;
+            assert_eq!(kept(), 0);
+        }
+        Ok(())
+    }
 }

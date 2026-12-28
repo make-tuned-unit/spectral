@@ -2731,7 +2731,6 @@ dependencies = [
 name = "spectral-core"
 version = "0.0.1"
 dependencies = [
- "aho-corasick",
  "blake3",
  "ed25519-dalek",
  "getrandom 0.4.3",

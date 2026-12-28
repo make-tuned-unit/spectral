@@ -14,7 +14,6 @@ mod porter;
 mod reviews;
 #[cfg(test)]
 mod update_tests;
-pub(crate) use conversations::KnownRow;
 pub use conversations::{
     AcrBridgeHit, AcrBridgeKind, ClarificationWitness, ConceptBridgeHit, ConstellationHit,
     ConversationChanges, ConversationIndex, ConversationMatch, ConversationQuery, ConversationRank,
@@ -22,6 +21,8 @@ pub use conversations::{
     ExchangeDetail, ExchangeHit, ExchangeSimilarity, FollowUpWitness, OperationCue,
     QueryFacetCoverage,
 };
+pub(crate) use conversations::{Body, KnownRow};
+pub(crate) use porter::fts5_api;
 pub use reviews::{ReviewJudgment, ReviewWitness, ReviewedDocuments, ReviewedHit, SourceReview};
 
 /// All three methods share the same corpus, Porter tokenizer and tie break.

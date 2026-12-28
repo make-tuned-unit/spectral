@@ -1,18 +1,30 @@
 //! Candidate selection in the same evidence window as recognition.
 //!
 //! SQL predicates alone cannot isolate BM25, whose document counts and
-//! average lengths span the whole FTS table. When a row is out of scope,
-//! score an in-memory, contentless index of just the surviving rows. Keep
-//! primary SQLite as the sole authority for hits, rank signals and signatures.
-use super::super::{memory_hit_from_row, word_search, WordQuery, MEMORY_COLUMNS};
+//! average lengths span the whole FTS table. So the counts are kept in
+//! memory by [`words`], which leaves out the rows that are out of scope. If
+//! few rows are left, score an in-memory, contentless index of just those.
+//! Keep primary SQLite as the sole authority for hits, rank signals and
+//! signatures.
+use super::super::{
+    any_phrase, fuse_rankings, fusion_depth, memory_hit_from_row, raw_match_terms,
+    stemmed_match_term, word_search, WordQuery, CHANGE_LOG, MEMORY_COLUMNS,
+};
 use super::{prior_window, visibility_rank, SqliteStore, Visibility, VIS_RANK_SQL};
 use crate::MemoryHit;
 
 mod associations;
+mod words;
+pub(crate) use words::KeptWords;
+use words::{Index, Question, State};
+
 use anyhow::Result;
 use chrono::{DateTime, Utc};
 use rusqlite::{params, Connection, OptionalExtension};
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::{Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
 /// The source of candidates for all three TACT tiers in one turn.
 #[derive(Clone, Copy)]
@@ -21,6 +33,7 @@ pub struct RecallReader<'a> {
     scope: Visibility,
     at: Option<DateTime<Utc>>,
     session: Option<&'a str>,
+    keeps_words: bool,
 }
 
 impl SqliteStore {
@@ -36,6 +49,7 @@ impl SqliteStore {
             scope,
             at: Some(at),
             session,
+            keeps_words: true,
         }
     }
 
@@ -47,7 +61,32 @@ impl SqliteStore {
             scope,
             at: None,
             session: None,
+            keeps_words: true,
         }
+    }
+
+    pub(in crate::sqlite_store) fn kept_words(&self) -> MutexGuard<'_, Option<KeptWords>> {
+        self.kept_words.lock().unwrap_or_else(|poisoned| {
+            let mut kept = poisoned.into_inner();
+            *kept = None;
+            kept
+        })
+    }
+
+    /// How many words of past questions this handle keeps lists for. None
+    /// are left after a deletion.
+    #[doc(hidden)]
+    pub fn kept_word_count(&self) -> usize {
+        self.kept_words().as_ref().map_or(0, KeptWords::len)
+    }
+
+    /// Bring the kept word lists to the state that `snapshot` shows. `main`
+    /// must be the writing connection, which alone knows what changed.
+    fn follow_words(&self, main: &Connection, snapshot: &Connection, state: State) -> Result<()> {
+        let mut kept = self.kept_words();
+        // An error leaves nothing half done.
+        *kept = Some(KeptWords::follow(kept.take(), main, snapshot, state)?);
+        Ok(())
     }
 }
 
@@ -71,35 +110,70 @@ impl Interval {
     }
 }
 
+/// A reader who may see at most one record in so many gets an index of those
+/// records alone. Reading the lists of the whole store would cost more.
+const FEW: usize = 24;
+
 pub(crate) struct RecallProjection {
     scope: Visibility,
     timed: bool,
     interval: Interval,
-    revision: (u64, i64, u64),
+    revision: State,
     active: HashSet<String>,
     excluded: HashSet<String>,
-    // Built on demand, only when a word query needs alternative statistics.
-    words: Option<Connection>,
+    // The row numbers of the same notes.
+    hidden: HashSet<i64>,
+    // How many records there are, the sum of their row numbers, and the
+    // highest of these.
+    records: usize,
+    sum: i64,
+    newest: i64,
+    // Built on demand, for a reader who sees few records.
+    copy: Option<Connection>,
+    // The full-text index does not match the records, or nobody knows how it
+    // scores them. The copy is made from the records themselves.
+    damaged: bool,
+    // The state of the kept word lists that this read may use. Without one
+    // it reads the full-text index anew, into lists of its own.
+    words: Option<State>,
+    own: Option<KeptWords>,
 }
 
 impl RecallProjection {
-    fn word_index(&mut self, conn: &Connection, fusion: bool) -> Result<Option<&Connection>> {
-        if !self.excluded.is_empty() && self.words.is_none() {
-            self.words = Some(build_index(conn, &self.excluded, fusion)?);
-        }
-        Ok(self.words.as_ref())
-    }
-
     fn empty(scope: Visibility, timed: bool) -> Self {
         Self {
             scope,
             timed,
             interval: Interval::default(),
-            revision: (0, i64::MIN, 0),
+            revision: State {
+                others: i64::MIN,
+                ..State::default()
+            },
             active: HashSet::new(),
             excluded: HashSet::new(),
+            hidden: HashSet::new(),
+            records: 0,
+            sum: 0,
+            newest: 0,
+            copy: None,
+            damaged: false,
             words: None,
+            own: None,
         }
+    }
+
+    /// Whether to rank the admitted records in an index of their own: they
+    /// are at most one in `many`, or the shared index is of no use.
+    fn needs_copy(&self, many: usize) -> bool {
+        let admitted = self.records.saturating_sub(self.hidden.len());
+        !self.hidden.is_empty() && (self.damaged || admitted.saturating_mul(many) <= self.records)
+    }
+
+    fn copy(&mut self, conn: &Connection, fusion: bool) -> Result<Option<&Connection>> {
+        if self.copy.is_none() && self.needs_copy(FEW) {
+            self.copy = Some(build_index(conn, &self.excluded, fusion)?);
+        }
+        Ok(self.copy.as_ref())
     }
 }
 
@@ -107,36 +181,98 @@ fn track_metadata(conn: &Connection) -> Result<()> {
     if !conn.is_readonly(rusqlite::MAIN_DB)? {
         // Signal changes and delivery writes never change the indexed
         // corpus. The content revision already covers edits to the body,
-        // timestamps, identifier, audience and key.
-        conn.execute_batch(
-            "CREATE TEMP TABLE IF NOT EXISTS recall_metadata(n INTEGER NOT NULL);
-             INSERT INTO recall_metadata SELECT 0 WHERE NOT EXISTS(SELECT 1 FROM recall_metadata);
-             CREATE TEMP TRIGGER IF NOT EXISTS recall_location
-             AFTER UPDATE OF description,wing,key,id ON main.memories
+        // timestamps, identifier, audience and key. Descriptions and wings
+        // change nothing about who may see a record. The last rows that got
+        // one are kept, by count.
+        conn.execute_batch(&format!(
+            "CREATE TEMP TABLE IF NOT EXISTS recall_metadata(
+                 n INTEGER NOT NULL, descriptions INTEGER NOT NULL);
+             INSERT INTO recall_metadata
+                 SELECT 0,0 WHERE NOT EXISTS(SELECT 1 FROM recall_metadata);
+             CREATE TEMP TABLE IF NOT EXISTS recall_descriptions(
+                 n INTEGER PRIMARY KEY, row INTEGER NOT NULL);
+             CREATE TEMP TRIGGER IF NOT EXISTS recall_describe
+             AFTER UPDATE OF description,wing ON main.memories
+             WHEN old.description IS NOT new.description OR old.wing IS NOT new.wing
+             BEGIN UPDATE recall_metadata SET descriptions=descriptions+1;
+                   INSERT INTO recall_descriptions
+                       SELECT descriptions,new.rowid FROM recall_metadata;
+                   DELETE FROM recall_descriptions WHERE n <=
+                       (SELECT descriptions FROM recall_metadata)-{CHANGE_LOG}; END;
+             CREATE TEMP TRIGGER IF NOT EXISTS recall_rename
+             AFTER UPDATE OF key,id ON main.memories
              WHEN old.id IS NOT new.id OR old.key IS NOT new.key
-               OR ((old.description IS NOT new.description OR old.wing IS NOT new.wing)
-                   AND old.content IS new.content)
              BEGIN UPDATE recall_metadata SET n=n+1; END;
              CREATE TEMP TRIGGER IF NOT EXISTS recall_hide AFTER INSERT ON main.consolidation_edges
              BEGIN UPDATE recall_metadata SET n=n+1; END;
              CREATE TEMP TRIGGER IF NOT EXISTS recall_move AFTER UPDATE ON main.consolidation_edges
              BEGIN UPDATE recall_metadata SET n=n+1; END;
              CREATE TEMP TRIGGER IF NOT EXISTS recall_reveal AFTER DELETE ON main.consolidation_edges
-             BEGIN UPDATE recall_metadata SET n=n+1; END;",
-        )?;
+             BEGIN UPDATE recall_metadata SET n=n+1; END;"
+        ))?;
     }
     Ok(())
 }
 
-fn stamp(conn: &Connection) -> Result<(u64, i64, u64)> {
-    let (n, ext, _) = SqliteStore::projection_revision(conn)?;
-    let metadata = if conn.is_readonly(rusqlite::MAIN_DB)? {
-        0
+/// Rows with a new description or wing. `None` if some are no longer known.
+fn described_rows(conn: &Connection, from: u64, to: u64) -> Result<Option<Vec<i64>>> {
+    if to <= from || to - from > CHANGE_LOG {
+        return Ok(None);
+    }
+    let mut read =
+        conn.prepare_cached("SELECT row FROM temp.recall_descriptions WHERE n > ?1 AND n <= ?2")?;
+    let rows = read
+        .query_map([from, to], |r| r.get(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok((rows.len() as u64 == to - from).then_some(rows))
+}
+
+fn stamp(conn: &Connection) -> Result<State> {
+    let (records, others, _) = SqliteStore::projection_revision(conn)?;
+    let (names, descriptions) = if conn.is_readonly(rusqlite::MAIN_DB)? {
+        (0, 0)
     } else {
-        conn.prepare_cached("SELECT n FROM temp.recall_metadata")?
-            .query_row([], |r| r.get(0))?
+        conn.prepare_cached("SELECT n,descriptions FROM temp.recall_metadata")?
+            .query_row([], |r| Ok((r.get(0)?, r.get(1)?)))?
     };
-    Ok((n, ext, metadata))
+    Ok(State {
+        records,
+        descriptions,
+        names,
+        others,
+    })
+}
+
+/// A lock, unless another thread keeps it for longer than `patience`. If the
+/// last wait was in vain, try only for a moment until the lock is free again.
+fn wait_for<'a, T>(
+    lock: &'a Mutex<T>,
+    patience: Duration,
+    in_vain: &AtomicBool,
+) -> Option<MutexGuard<'a, T>> {
+    const PAUSE: Duration = Duration::from_micros(100);
+    let mut free = (0..100).find_map(|_| {
+        let free = lock.try_lock().ok();
+        if free.is_none() {
+            std::thread::yield_now();
+        }
+        free
+    });
+    if free.is_none() && !in_vain.load(Relaxed) {
+        let start = Instant::now();
+        while free.is_none() && start.elapsed() + PAUSE < patience {
+            std::thread::sleep(PAUSE);
+            free = lock.try_lock().ok();
+        }
+    }
+    in_vain.store(free.is_none(), Relaxed);
+    free
+}
+
+/// Whether any record was merged into a summary.
+fn merged_records(conn: &Connection) -> Result<bool> {
+    let mut any = conn.prepare_cached("SELECT 1 FROM consolidation_edges LIMIT 1")?;
+    Ok(any.exists([])?)
 }
 
 fn session_members(conn: &Connection, session: Option<&str>) -> Result<HashSet<String>> {
@@ -152,23 +288,87 @@ fn session_members(conn: &Connection, session: Option<&str>) -> Result<HashSet<S
 }
 
 impl RecallReader<'_> {
+    /// Ask the full-text index itself, and keep no word of the question. For
+    /// checking that a deleted note cannot be found.
+    #[doc(hidden)]
+    pub fn keeping_nothing(mut self) -> Self {
+        self.keeps_words = false;
+        self
+    }
+
+    /// The writing connection. Another search holds it for microseconds and
+    /// a save for milliseconds, but a long write can hold it for seconds. So
+    /// wait no longer than SQL alone would take to rank all notes.
+    fn writer(&self) -> Option<MutexGuard<'_, Connection>> {
+        const PER_NOTE: Duration = Duration::from_nanos(500);
+        let notes = self.store.kept_words().as_ref().map_or(0, KeptWords::notes);
+        let patience = PER_NOTE.saturating_mul(u32::try_from(notes).unwrap_or(u32::MAX));
+        wait_for(&self.store.conn, patience, &self.store.writer_is_slow)
+    }
+
+    /// Pin a snapshot and name the state it shows. Only the writing
+    /// connection counts changes, so no local write may commit meanwhile.
+    /// `None` if that connection stays busy.
+    fn pin(&self, snapshot: &Connection) -> Result<Option<State>> {
+        let Some(main) = self.writer() else {
+            return Ok(None);
+        };
+        if !main.is_autocommit() {
+            return Ok(None);
+        }
+        self.track_locations(&main)?;
+        let state = stamp(&main)?;
+        snapshot
+            .prepare_cached("SELECT 1 FROM memories LIMIT 1")?
+            .exists([])?;
+        if stamp(&main)? != state {
+            return Ok(None);
+        }
+        self.store.follow_words(&main, snapshot, state)?;
+        Ok(Some(state))
+    }
+
+    fn track_locations(&self, conn: &Connection) -> Result<()> {
+        if self.store.location_tracking.get().is_none() {
+            track_metadata(conn)?;
+            let _ = self.store.location_tracking.set(());
+        }
+        Ok(())
+    }
+
     /// When the previous check admitted every record, allow separate WAL
     /// readers to score words in parallel. Pin a snapshot *before* checking
     /// the cache revision on its original connection. This order covers a
     /// concurrent commit on another handle. Keep local writes excluded until
     /// the handoff is complete. A less trusted audience, a new session or a
     /// clock outside the known interval must satisfy its own constraints.
-    fn admits_all(&self, snapshot: &Connection) -> Result<bool> {
-        if self.at.is_none() && self.session.is_none() && self.scope == Visibility::Private {
-            return Ok(!snapshot
-                .prepare_cached("SELECT 1 FROM consolidation_edges LIMIT 1")?
-                .exists([])?);
+    /// The view returned leaves nothing out.
+    fn admits_all(
+        &self,
+        snapshot: &Connection,
+        by_words: bool,
+    ) -> Result<Option<RecallProjection>> {
+        let mut view = RecallProjection::empty(self.scope, self.at.is_some());
+        let by_words = by_words && self.keeps_words;
+        if self.is_plain() {
+            let pooled = !self.store.readers.is_empty();
+            if by_words && pooled {
+                view.words = self.pin(snapshot)?;
+            }
+            let merged = merged_records(snapshot)?;
+            if by_words && !pooled && !merged {
+                // The snapshot is the writing connection's own.
+                let state = stamp(snapshot)?;
+                self.store.follow_words(snapshot, snapshot, state)?;
+                view.words = Some(state);
+            }
+            return Ok((!merged).then_some(view));
         }
-        let Ok(main) = self.store.conn.try_lock() else {
-            return Ok(false);
+        let Some(main) = self.writer() else {
+            return Ok(None);
         };
         if !main.is_autocommit() {
-            return Ok(false);
+            return Ok(None);
         }
         let cache = self
             .store
@@ -176,18 +376,30 @@ impl RecallReader<'_> {
             .lock()
             .map_err(|e| anyhow::anyhow!("lock: {e}"))?;
         let Some(p) = cache.as_ref() else {
-            return Ok(false);
+            return Ok(None);
         };
         if !p.excluded.is_empty()
             || visibility_rank(self.scope) > visibility_rank(p.scope)
             || self.at.is_some_and(|t| !p.timed || !p.interval.contains(t))
         {
-            return Ok(false);
+            return Ok(None);
         }
         snapshot
             .prepare_cached("SELECT 1 FROM memories LIMIT 1")?
             .exists([])?;
-        Ok(p.revision == stamp(&main)? && session_members(snapshot, self.session)?.is_empty())
+        if p.revision != stamp(&main)? || !session_members(snapshot, self.session)?.is_empty() {
+            return Ok(None);
+        }
+        if by_words {
+            self.store.follow_words(&main, snapshot, p.revision)?;
+            view.words = Some(p.revision);
+        }
+        Ok(Some(view))
+    }
+
+    /// Neither a clock, a session nor an audience leaves a record out.
+    fn is_plain(&self) -> bool {
+        self.at.is_none() && self.session.is_none() && self.scope == Visibility::Private
     }
 
     /// A read inside an existing transaction must see its own writes.
@@ -199,7 +411,8 @@ impl RecallReader<'_> {
         read: impl FnOnce(&Connection, &mut RecallProjection) -> Result<T>,
     ) -> Result<T> {
         let mut view = RecallProjection::empty(self.scope, self.at.is_some());
-        view.refresh(conn, self, (0, 0, 0), session_members(conn, self.session)?)?;
+        let active = session_members(conn, self.session)?;
+        view.refresh(conn, self, State::default(), active)?;
         read(conn, &mut view)
     }
 
@@ -207,20 +420,27 @@ impl RecallReader<'_> {
         &self,
         read: impl FnOnce(&Connection, &mut RecallProjection) -> Result<T>,
     ) -> Result<T> {
-        if !self.store.readers.is_empty()
-            || (self.at.is_none() && self.session.is_none() && self.scope == Visibility::Private)
-        {
+        self.view(false, read)
+    }
+
+    /// `by_words` if the read ranks by words, and so needs their lists.
+    fn view<T>(
+        &self,
+        by_words: bool,
+        read: impl FnOnce(&Connection, &mut RecallProjection) -> Result<T>,
+    ) -> Result<T> {
+        if !self.store.readers.is_empty() || self.is_plain() {
             let pool = self.store.read_conn();
             let conn = pool.lock().map_err(|e| anyhow::anyhow!("lock: {e}"))?;
             if !conn.is_autocommit() {
                 return self.uncommitted(&conn, read);
             }
+            if self.store.readers.is_empty() {
+                self.track_locations(&conn)?;
+            }
             let snapshot = conn.unchecked_transaction()?;
-            if self.admits_all(&snapshot)? {
-                return read(
-                    &snapshot,
-                    &mut RecallProjection::empty(self.scope, self.at.is_some()),
-                );
+            if let Some(mut all) = self.admits_all(&snapshot, by_words)? {
+                return read(&snapshot, &mut all);
             }
         }
         let conn = self
@@ -236,9 +456,7 @@ impl RecallReader<'_> {
             .recall_projection
             .lock()
             .map_err(|e| anyhow::anyhow!("lock: {e}"))?;
-        if cache.is_none() {
-            track_metadata(&conn)?;
-        }
+        self.track_locations(&conn)?;
         let tx = conn.unchecked_transaction()?;
         // Establish a main database snapshot before consulting data_version.
         tx.prepare_cached("SELECT 1 FROM memories LIMIT 1")?
@@ -251,8 +469,15 @@ impl RecallReader<'_> {
             .take()
             .unwrap_or_else(|| RecallProjection::empty(self.scope, self.at.is_some()));
         p.refresh(&tx, self, revision, active)?;
-        *cache = Some(p);
-        read(&tx, cache.as_mut().unwrap())
+        p.words = None;
+        if by_words && self.keeps_words {
+            self.store.follow_words(&tx, &tx, revision)?;
+            p.words = Some(revision);
+        }
+        let p = cache.insert(p);
+        let found = read(&tx, p);
+        p.own = None;
+        found
     }
 
     /// Look up words or fill a wing. Only admitted rows affect the ranking.
@@ -277,13 +502,8 @@ impl RecallReader<'_> {
         if max == 0 || (query.stemmed.is_empty() && wing.is_none()) {
             return Ok(Vec::new());
         }
-        self.read(|conn, p| {
-            let mut hits = if query.stemmed.is_empty() {
-                Vec::new()
-            } else {
-                let index = p.word_index(conn, self.store.fusion)?;
-                word_search(conn, self.store.fusion, query, max, self.scope, wing, index)?
-            };
+        self.view(true, |conn, p| {
+            let mut hits = self.by_words(conn, p, query, max, wing)?;
             if let Some(wing) = wing.filter(|_| hits.len() < max) {
                 let found: HashSet<_> = hits.iter().map(|h| h.id.as_str()).collect();
                 let mut stmt = conn.prepare_cached(
@@ -306,6 +526,146 @@ impl RecallReader<'_> {
         })
     }
 
+    fn by_words(
+        &self,
+        conn: &Connection,
+        p: &mut RecallProjection,
+        query: &WordQuery,
+        max: usize,
+        wing: Option<&str>,
+    ) -> Result<Vec<MemoryHit>> {
+        if query.stemmed.is_empty() {
+            return Ok(Vec::new());
+        }
+        let fusion = self.store.fusion;
+        if let Some(copy) = p.copy(conn, fusion)? {
+            return word_search(conn, fusion, query, max, self.scope, wing, Some(copy));
+        }
+        let depth = if fusion { fusion_depth(max) } else { max };
+        let porter = self.best(conn, p, Index::Stemmed, &query.stemmed, wing, depth)?;
+        let raw = match fusion {
+            true => self.best(conn, p, Index::Raw, &query.raw, wing, depth)?,
+            false => Some(Vec::new()),
+        };
+        match (porter, raw) {
+            (Some(porter), Some(raw)) if fusion => {
+                fetch_ids(conn, &fuse_rankings(&porter, &raw, max))
+            }
+            (Some(ids), Some(_)) => fetch_ids(conn, &ids),
+            _ => {
+                let copy = p.copy(conn, fusion)?;
+                word_search(conn, fusion, query, max, self.scope, wing, copy)
+            }
+        }
+    }
+
+    /// The lists for any of the phrases. `None` if only SQL can rank them:
+    /// the index itself for who sees every record, a copy for anyone else.
+    fn question(
+        &self,
+        conn: &Connection,
+        p: &mut RecallProjection,
+        index: Index,
+        phrases: &[String],
+    ) -> Result<Option<Question>> {
+        let whole = p.hidden.is_empty();
+        let usable =
+            |question: &Question| question.exact() && (whole || question.covers(p.records, p.sum));
+        if let Some(state) = p.words {
+            let mut kept = self.store.kept_words();
+            let kept = kept.as_mut().filter(|kept| kept.state == state);
+            if let Some(kept) = kept.filter(|kept| kept.exact(index)) {
+                let question = kept.question(conn, index, phrases)?;
+                if usable(&question) {
+                    return Ok(Some(question));
+                }
+            }
+        }
+        if whole {
+            return Ok(None);
+        }
+        // Read the index anew. These lists end with the read.
+        let own = p
+            .own
+            .get_or_insert_with(|| KeptWords::new(State::default()));
+        let question = own.question(conn, index, phrases)?;
+        if !usable(&question) {
+            p.damaged = true;
+            return Ok(None);
+        }
+        Ok(Some(question))
+    }
+
+    /// IDs of the best `max` notes for any of the phrases, best first.
+    /// `None` if only SQL can rank them as SQL would.
+    fn best(
+        &self,
+        conn: &Connection,
+        p: &mut RecallProjection,
+        index: Index,
+        phrases: &[String],
+        wing: Option<&str>,
+        max: usize,
+    ) -> Result<Option<Vec<String>>> {
+        let Some(question) = self.question(conn, p, index, phrases)? else {
+            return Ok(None);
+        };
+        let inside = wing
+            .map(|wing| {
+                conn.prepare_cached("SELECT rowid FROM memories WHERE wing=?1")?
+                    .query_map([wing], |r| r.get(0))?
+                    .collect::<rusqlite::Result<Vec<i64>>>()
+            })
+            .transpose()?;
+        // `id` settles ties, as in `word_search`.
+        let mut find = conn.prepare_cached("SELECT id FROM memories WHERE rowid=?1")?;
+        let mut found = Vec::new();
+        for (row, score) in question.best(&p.hidden, inside.as_deref(), max) {
+            match find
+                .query_row([row], |r| r.get::<_, String>(0))
+                .optional()?
+            {
+                Some(id) => found.push((score, id)),
+                None => {
+                    p.damaged = true;
+                    return Ok(None);
+                }
+            }
+        }
+        found.sort_unstable_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+        found.truncate(max);
+        Ok(Some(found.into_iter().map(|(_, id)| id).collect()))
+    }
+
+    /// Whether an admitted record holds any of the phrases.
+    fn holds(
+        &self,
+        conn: &Connection,
+        p: &mut RecallProjection,
+        index: Index,
+        phrases: &[String],
+    ) -> Result<bool> {
+        let copied = p.copy(conn, self.store.fusion)?.is_some();
+        let question = match copied || p.hidden.is_empty() {
+            true => None,
+            false => self.question(conn, p, index, phrases)?,
+        };
+        let Some(question) = question else {
+            let (table, all) = (index.table(), p.copy(conn, self.store.fusion)?);
+            let mut any = all.unwrap_or(conn).prepare_cached(&format!(
+                "SELECT 1 FROM {table} WHERE {table} MATCH ?1 LIMIT 1"
+            ))?;
+            return Ok(any.exists([any_phrase(phrases)])?);
+        };
+        let mut find = conn.prepare_cached("SELECT 1 FROM memories WHERE rowid=?1")?;
+        for row in question.rows().filter(|row| !p.hidden.contains(row)) {
+            if find.exists([row])? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     /// Check expansion candidates against exactly the same tokenizer, scope
     /// and posting lists as search. A word in an excluded row cannot use up
     /// the remaining term budget or change a proximity calculation.
@@ -313,26 +673,13 @@ impl RecallReader<'_> {
         if terms.is_empty() {
             return Ok(Vec::new());
         }
-        self.read(|conn, p| {
-            let index = p.word_index(conn, self.store.fusion)?.unwrap_or(conn);
-            let mut stemmed = index
-                .prepare_cached("SELECT 1 FROM memories_fts WHERE memories_fts MATCH ?1 LIMIT 1")?;
-            let mut raw = if self.store.fusion {
-                Some(index.prepare_cached(
-                    "SELECT 1 FROM memories_fts_raw WHERE memories_fts_raw MATCH ?1 LIMIT 1",
-                )?)
-            } else {
-                None
-            };
+        self.view(true, |conn, p| {
             let mut kept = Vec::with_capacity(terms.len());
             for term in terms.iter().filter(|t| !t.is_empty()) {
-                let mut present = stemmed.exists([super::super::stemmed_match_term(term)])?;
-                if !present {
-                    if let Some(raw) = raw.as_mut() {
-                        present = raw.exists([super::super::raw_match_term(term)])?;
-                    }
-                }
-                if present {
+                if self.holds(conn, p, Index::Stemmed, &[stemmed_match_term(term)])?
+                    || (self.store.fusion
+                        && self.holds(conn, p, Index::Raw, &raw_match_terms(term))?)
+                {
                     kept.push(term.clone());
                 }
             }
@@ -556,7 +903,7 @@ impl RecallProjection {
         &mut self,
         conn: &Connection,
         reader: &RecallReader<'_>,
-        revision: (u64, i64, u64),
+        revision: State,
         active: HashSet<String>,
     ) -> Result<()> {
         // Local edits and session moves are usually tiny. Keep a conservative
@@ -564,18 +911,21 @@ impl RecallProjection {
         // an early rebuild but never allows a stale row through.
         let can_patch = self.scope == reader.scope
             && self.timed == reader.at.is_some()
-            && self.revision.1 == revision.1
-            && self.revision.2 == revision.2
+            && self.revision.others == revision.others
+            && self.revision.names == revision.names
             && reader.at.is_none_or(|at| self.interval.contains(at));
-        if can_patch && self.revision.0 == revision.0 && self.active == active {
+        let described = self.copy.is_some() && self.revision.descriptions != revision.descriptions;
+        let same = self.revision.records == revision.records && self.active == active;
+        if can_patch && same && !described {
+            self.revision = revision;
             return Ok(());
         }
         let mut changes = if !can_patch {
             None
-        } else if self.revision.0 == revision.0 {
+        } else if self.revision.records == revision.records {
             Some(Vec::new())
         } else {
-            SqliteStore::changed_keys(conn, self.revision.0, revision.0)?
+            SqliteStore::changed_keys(conn, self.revision.records, revision.records)?
         };
         if let Some(keys) = changes.as_mut() {
             let mut lookup = conn.prepare_cached("SELECT key FROM memories WHERE id=?1")?;
@@ -584,53 +934,95 @@ impl RecallProjection {
                     keys.push(key);
                 }
             }
+            let (from, to) = (self.revision.descriptions, revision.descriptions);
+            if let Some(rows) = described
+                .then(|| described_rows(conn, from, to))
+                .transpose()?
+            {
+                let mut lookup = conn.prepare_cached("SELECT key FROM memories WHERE rowid=?1")?;
+                for row in rows.iter().flatten() {
+                    keys.extend(
+                        lookup
+                            .query_row([row], |r| r.get::<_, String>(0))
+                            .optional()?,
+                    );
+                }
+                self.copy = self.copy.take().filter(|_| rows.is_some());
+            }
             keys.sort_unstable();
             keys.dedup();
         }
         self.revision = revision;
         self.active = active;
         let observed = reader.store.observation_time();
+        // A first read looks at every record. Do not ask each one what holds
+        // for all: a Private reader sees any audience, and most stores never
+        // merge records.
+        let rank = match reader.scope {
+            Visibility::Private => "0",
+            _ => VIS_RANK_SQL,
+        };
+        let merged = match merged_records(conn)? {
+            true => "EXISTS(SELECT 1 FROM consolidation_edges c WHERE c.source_key=m.key)",
+            false => "0",
+        };
         let columns = format!(
-            "m.id,{VIS_RANK_SQL},{observed},COALESCE(m.valid_from,m.created_at),m.valid_to,
-             EXISTS(SELECT 1 FROM consolidation_edges c WHERE c.source_key=m.key)"
+            "m.id,{rank},{observed},COALESCE(m.valid_from,m.created_at),m.valid_to,{merged},m.rowid"
         );
         if let Some(keys) = changes {
             let mut stmt =
                 conn.prepare_cached(&format!("SELECT {columns} FROM memories m WHERE m.key=?1"))?;
-            // The shadow never owns a memory, only postings and tie breakers.
-            let words = self.words.take();
-            let write = words
+            // The copy never owns a memory, only postings and tie breakers.
+            let copy = self.copy.take();
+            let write = copy
                 .as_ref()
                 .map(Connection::unchecked_transaction)
                 .transpose()?;
+            let known = self.newest;
             for key in keys {
                 let mut rows = stmt.query([&key])?;
                 let Some(row) = rows.next()? else { continue };
-                let admitted = self.observe(row, reader.at)?;
+                let (number, admitted) = self.observe(row, reader.at)?;
+                if number > known {
+                    self.count(number);
+                }
                 if let Some(index) = write.as_deref() {
                     replace_document(index, conn, &key, admitted, reader.store.fusion)?;
                 }
             }
             write.map(rusqlite::Transaction::commit).transpose()?;
-            if !self.excluded.is_empty() {
-                self.words = words;
-            }
+            // Building it again costs more than a few searches.
+            self.copy = copy.filter(|_| self.needs_copy(FEW / 2));
         } else {
             self.scope = reader.scope;
             self.timed = reader.at.is_some();
             self.interval = Interval::default();
             self.excluded.clear();
-            self.words = None;
+            self.hidden.clear();
+            (self.records, self.sum, self.newest) = (0, 0, 0);
+            (self.copy, self.damaged) = (None, false);
             let mut stmt = conn.prepare_cached(&format!("SELECT {columns} FROM memories m"))?;
             let mut rows = stmt.query([])?;
             while let Some(row) = rows.next()? {
-                self.observe(row, reader.at)?;
+                let (number, _) = self.observe(row, reader.at)?;
+                self.count(number);
             }
         }
         Ok(())
     }
 
-    fn observe(&mut self, row: &rusqlite::Row<'_>, at: Option<DateTime<Utc>>) -> Result<bool> {
+    /// Count a record not seen before.
+    fn count(&mut self, number: i64) {
+        self.records += 1;
+        self.sum = self.sum.wrapping_add(number);
+    }
+
+    /// The row number of a record, and whether this reader may see it.
+    fn observe(
+        &mut self,
+        row: &rusqlite::Row<'_>,
+        at: Option<DateTime<Utc>>,
+    ) -> Result<(i64, bool)> {
         let id = row.get_ref(0)?.as_str()?;
         let mut admitted = row.get::<_, i64>(1)? >= visibility_rank(self.scope)
             && !self.active.contains(id)
@@ -642,12 +1034,16 @@ impl RecallProjection {
                 w.contains(now)
             });
         }
-        if admitted {
-            self.excluded.remove(id);
-        } else {
+        let number: i64 = row.get(6)?;
+        self.newest = self.newest.max(number);
+        if !admitted {
             self.excluded.insert(id.to_owned());
+            self.hidden.insert(number);
+        } else if !self.hidden.is_empty() {
+            self.excluded.remove(id);
+            self.hidden.remove(&number);
         }
-        Ok(admitted)
+        Ok((number, admitted))
     }
 }
 
@@ -689,6 +1085,33 @@ mod tests {
     use super::*;
     use crate::sqlite_store::SqliteStoreConfig;
     use tempfile::TempDir;
+
+    #[test]
+    fn a_short_wait_is_worth_it_and_a_vain_one_not_repeated() {
+        let (lock, in_vain) = (&Mutex::new(()), &AtomicBool::new(false));
+        let long = Duration::from_secs(60);
+        std::thread::scope(|threads| {
+            // Other threads ask while this one holds the lock.
+            let ask = |patience| {
+                threads.spawn(move || {
+                    let start = Instant::now();
+                    let free = wait_for(lock, patience, in_vain).is_some();
+                    (free, start.elapsed() < long / 2)
+                })
+            };
+            let held = lock.lock().unwrap();
+            assert_eq!(ask(Duration::from_millis(5)).join().unwrap(), (false, true));
+            assert_eq!(ask(long).join().unwrap(), (false, true));
+            drop(held);
+            assert_eq!(ask(Duration::ZERO).join().unwrap(), (true, true));
+            // The lock was free again, so the next one waits.
+            let held = lock.lock().unwrap();
+            let waiting = ask(long);
+            std::thread::sleep(Duration::from_millis(20));
+            drop(held);
+            assert_eq!(waiting.join().unwrap(), (true, true));
+        });
+    }
 
     #[test]
     fn rolled_back_changes_cannot_enter_the_shared_index() -> Result<()> {
@@ -767,7 +1190,8 @@ mod tests {
 
     #[test]
     fn edits_session_moves_and_backtracking_match_a_fresh_view() -> Result<()> {
-        for fusion in [false, true] {
+        // With many private records, the few others have an index of their own.
+        for (fusion, private) in [(false, 0), (true, 0), (false, 200), (true, 200)] {
             let dir = TempDir::new()?;
             let path = dir.path().join("memory.db");
             let store = SqliteStore::open_with_config(
@@ -785,6 +1209,11 @@ mod tests {
                    ('b','second','catalog gardens','museum','public','2023-01-01T00:00:02Z'),
                    ('p','private','restores catalogs','museum','private','2023-01-01T00:00:03Z')",
             )?;
+            for n in 0..private {
+                sql(&format!(
+                    "INSERT INTO memories(id,key,content,visibility) VALUES('x{n}','x{n}','catalog','private')"
+                ))?;
+            }
             let edits=[
                 "",
                 "INSERT INTO memories(id,key,content,wing,visibility,created_at)
@@ -804,6 +1233,21 @@ mod tests {
                 "BEGIN; UPDATE memories SET content='lost gardens' WHERE id='a'; ROLLBACK",
                 "DELETE FROM memories WHERE id='a'",
                 "DELETE FROM memories WHERE id='p'",
+                // A new note takes the row number of the newest one if that is
+                // gone.
+                "INSERT INTO memories(id,key,content,visibility) VALUES('y','y','catalog','private')",
+                "DELETE FROM memories WHERE id='y'",
+                "INSERT INTO memories(id,key,content,wing,visibility,created_at)
+                 VALUES ('r','r','catalog','museum','public','2023-01-01T00:00:04Z')",
+                "DELETE FROM memories WHERE id='r';
+                 INSERT INTO memories(id,key,content,wing,visibility,created_at)
+                 VALUES ('s','s','catalog','museum','public','2023-01-01T00:00:05Z')",
+                // The last three come from another program, which leaves no
+                // trace of what it changed.
+                "INSERT INTO memories(id,key,content,visibility) VALUES('z','z','catalog','private')",
+                "DELETE FROM memories WHERE id='z'",
+                "INSERT INTO memories(id,key,content,wing,visibility,created_at)
+                 VALUES ('t','t','catalog','museum','public','2023-01-01T00:00:06Z')",
             ];
             let query = |s: &SqliteStore, t, wing| -> Result<_> {
                 let terms = ["curator", "catalog", "gardens", "autumn"].map(String::from);
@@ -814,7 +1258,11 @@ mod tests {
                     .collect::<Vec<_>>())
             };
             for (i, edit) in edits.iter().enumerate() {
-                sql(edit)?;
+                if i + 3 < edits.len() {
+                    sql(edit)?;
+                } else {
+                    Connection::open(&path)?.execute_batch(edit)?;
+                }
                 let fresh = SqliteStore::open_with_config(
                     &path,
                     &SqliteStoreConfig {
@@ -824,40 +1272,25 @@ mod tests {
                     },
                 )?;
                 for wing in [None, Some("museum")] {
+                    let before = words::READS.get();
+                    let found = query(&store, at, wing)?;
+                    // Reading every list again would go unnoticed, because
+                    // the results stay correct.
+                    if (1..=14).contains(&i) {
+                        assert_eq!(words::READS.get(), before, "{edit}");
+                    }
                     assert_eq!(
-                        query(&store, at, wing)?,
+                        found,
                         query(&fresh, at, wing)?,
-                        "{edit}, fusion={fusion}"
+                        "{edit}, fusion={fusion}, private={private}"
                     );
-                }
-                if (1..=7).contains(&i) {
-                    // A private marker in the disposable RAM index makes a
-                    // silent rebuild observable even if results stay correct.
-                    assert_eq!(
-                        store
-                            .recall_projection
-                            .lock()
-                            .unwrap()
-                            .as_ref()
-                            .unwrap()
-                            .words
-                            .as_ref()
-                            .unwrap()
-                            .query_row("SELECT count(*) FROM marker", [], |r| r.get::<_, i64>(0))?,
-                        0
-                    );
-                }
-                if i == 0 {
-                    store
-                        .recall_projection
-                        .lock()
-                        .unwrap()
-                        .as_ref()
-                        .unwrap()
-                        .words
-                        .as_ref()
-                        .unwrap()
-                        .execute_batch("CREATE TABLE marker(id)")?;
+                    let [view, anew] = [&store, &fresh].map(|s| {
+                        let view = s.recall_projection.lock().unwrap();
+                        let p = view.as_ref().unwrap();
+                        (p.hidden.clone(), p.records, p.sum, p.copy.is_some())
+                    });
+                    assert_eq!(view, anew, "{edit}");
+                    assert_eq!(view.3, private > 0, "{edit}");
                 }
                 if edit.contains("valid_to") {
                     let end = at + chrono::Duration::nanoseconds(1);
@@ -866,6 +1299,18 @@ mod tests {
                     assert!(query(&store, at, None)?.iter().any(|h| h.0 == "first"));
                 }
             }
+            // Both have the row number of a note that is gone, and are found.
+            let rows: (i64, i64) = store.conn.lock().unwrap().query_row(
+                "SELECT s.rowid-c.rowid, t.rowid-c.rowid FROM memories c, memories s, memories t
+                 WHERE c.id='c' AND s.id='s' AND t.id='t'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?;
+            assert_eq!(rows, (1, 2));
+            let found = query(&store, at, None)?;
+            assert!(["s", "t"]
+                .iter()
+                .all(|key| found.iter().any(|h| h.0 == *key)));
         }
         Ok(())
     }

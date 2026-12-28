@@ -10,6 +10,7 @@
 //! - [`QuerySpectralTarget`]: deterministic asymmetric projection from a recall
 //!   query's epistemic intent to the cognitive dimensions expected in its answer.
 
+use crate::text::{eight, low_bytes, not_lowercase, split_label, LOWERCASE};
 use serde::{Deserialize, Serialize};
 
 /// The action type of a memory, classified by word-boundary keyword patterns.
@@ -112,24 +113,18 @@ impl CognitiveProfile {
             return Self::default();
         }
 
-        let lower = body.to_lowercase();
-        let sentences = body
-            .split(['.', '!', '?'])
-            .filter(|s| !s.trim().is_empty())
-            .count()
-            .max(1) as f32;
-
-        let cues = ProfileCues::scan(&lower);
+        let (counts, cues) = read_words(body);
+        let sentences = counts.sentences.max(1) as f32;
         let action_type = classify_action(&cues);
-        let entity_density = score_entity_density(body);
+        let entity_density = score_entity_density(&counts);
         let decision_polarity = score_decision_polarity(&cues, action_type, sentences);
         let causal_depth = score_causal_depth(&cues, sentences);
         let emotional_valence = score_emotional_valence(&cues, sentences);
-        let temporal_specificity = score_temporal_specificity(body, &lower, &cues, sentences);
+        let temporal_specificity = score_temporal_specificity(&counts, &cues, sentences);
         let change_signal = score_change_signal(&cues, sentences);
         let preference_signal = score_preference_signal(&cues, sentences);
-        let quantity_signal = score_quantity_signal(body, &cues, sentences);
-        let (assertiveness, is_question) = score_assertiveness(body, &cues);
+        let quantity_signal = score_quantity_signal(&counts, &cues, sentences);
+        let (assertiveness, is_question) = score_assertiveness(body, &counts, &cues);
 
         Self {
             action_type,
@@ -677,13 +672,12 @@ impl QuerySpectralTarget {
 }
 
 fn strip_speaker_prefix(text: &str) -> &str {
-    let Some((prefix, rest)) = text.split_once(": ") else {
+    let Some((prefix, rest)) = split_label(text) else {
         return text;
     };
-    let is_role = matches!(
-        prefix.to_ascii_lowercase().as_str(),
-        "user" | "human" | "assistant" | "ai" | "system"
-    );
+    let is_role = ["user", "human", "assistant", "ai", "system"]
+        .iter()
+        .any(|role| prefix.eq_ignore_ascii_case(role));
     let is_name = prefix.starts_with(char::is_uppercase)
         && prefix.chars().count() <= 31
         && prefix
@@ -708,9 +702,430 @@ fn has_any_phrase(text: &str, phrases: &[&str]) -> bool {
     phrases.iter().any(|p| has_phrase(text, p))
 }
 
-// Scan the lowercase body once for every profile dimension. Each entry in
-// the original lists counts once, even when two groups share a phrase or
-// different phrases overlap. Nothing about the input survives the call.
+/// What a byte says about the word it stands in.
+const SPACE: u8 = 1 << 0;
+const LOWER: u8 = 1 << 1;
+const UPPER: u8 = 1 << 2;
+const DIGIT: u8 = 1 << 3;
+/// A hyphen or an apostrophe.
+const JOINT: u8 = 1 << 4;
+/// A period, an exclamation mark or a question mark.
+const MARK: u8 = 1 << 5;
+const OTHER: u8 = 1 << 6;
+/// Part of a character beyond ASCII.
+const WIDE: u8 = 1 << 7;
+
+static CLASS: [u8; 256] = {
+    let mut class = [OTHER; 256];
+    let mut b = 0;
+    while b < 256 {
+        class[b] = match b as u8 {
+            b'\t'..=b'\r' | b' ' => SPACE,
+            b'a'..=b'z' => LOWER,
+            b'A'..=b'Z' => UPPER,
+            b'0'..=b'9' => DIGIT,
+            b'-' | b'\'' => JOINT,
+            b'.' | b'!' | b'?' => MARK,
+            0x80.. => WIDE,
+            _ => OTHER,
+        };
+        b += 1;
+    }
+    class
+};
+
+/// Visit each word that `str::split_whitespace` would yield: where it starts,
+/// where it ends, and the classes of its bytes.
+#[inline(always)]
+fn each_word(text: &str, mut visit: impl FnMut(usize, usize, u8)) {
+    let bytes = text.as_bytes();
+    let (mut start, mut seen) = (0, 0u8);
+    // Most text is lowercase letters. Stop only at the other bytes. The ones
+    // from `next` on have not been looked at.
+    let (mut at, mut next) = (0, 0);
+    while at < bytes.len() {
+        let mut others = not_lowercase(eight(bytes, at));
+        while others != 0 {
+            let i = at + others.trailing_zeros() as usize / 8;
+            others &= others - 1;
+            let Some(&b) = bytes.get(i) else { break };
+            if i < next {
+                continue; // The rest of a wide character.
+            }
+            if i > next {
+                seen |= LOWER;
+            }
+            next = i + 1;
+            let class = CLASS[usize::from(b)];
+            let space = if class == WIDE {
+                let c = text[i..].chars().next().unwrap_or(' ');
+                next = i + c.len_utf8();
+                c.is_whitespace()
+            } else {
+                class == SPACE
+            };
+            if !space {
+                seen |= class;
+                continue;
+            }
+            if seen != 0 {
+                visit(start, i, seen);
+            }
+            (start, seen) = (next, 0);
+        }
+        at += 8;
+    }
+    if next < bytes.len() {
+        seen |= LOWER;
+    }
+    if seen != 0 {
+        visit(start, bytes.len(), seen);
+    }
+}
+
+/// Count what the scores need, reading the words of a message body once.
+/// Nothing about the text survives the call.
+fn read_words(body: &str) -> (Counts, ProfileCues) {
+    let (mut tally, mut found) = (Tally::new(body), FoundCues::default());
+    if body.is_ascii() {
+        each_word(body, |start, end, seen| {
+            tally.add(start, end, seen);
+            found.look(body, start, end, seen);
+        });
+    } else {
+        // A few characters beyond ASCII have an ASCII letter as lowercase.
+        let lower = body.to_lowercase();
+        each_word(body, |start, end, seen| tally.add(start, end, seen));
+        each_word(&lower, |start, end, seen| {
+            found.look(&lower, start, end, seen)
+        });
+    }
+    (tally.finish(), found.counts())
+}
+
+/// What the words of a message body amount to.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Counts {
+    words: usize,
+    /// Stretches between periods, exclamation marks and question marks.
+    sentences: usize,
+    /// Stretches of four or more words between periods and exclamation marks
+    /// that do not end in a question mark.
+    statements: usize,
+    asks: bool,
+    /// Words with a letter, a digit, a hyphen or an apostrophe.
+    spelled: usize,
+    /// Names, abbreviations and anything with a digit.
+    entities: usize,
+    /// Durations such as "3 years" and "few weeks".
+    durations: usize,
+    /// Years, dates and times of day in digits.
+    dates: usize,
+    /// Words with a digit.
+    numbers: usize,
+}
+
+struct Tally<'a> {
+    text: &'a str,
+    counts: Counts,
+    /// Where the last word stands that is more than punctuation.
+    previous: std::ops::Range<usize>,
+    starts_sentence: bool,
+    sentence_has_text: bool,
+    statement_words: usize,
+    statement_asks: bool,
+}
+
+impl<'a> Tally<'a> {
+    fn new(text: &'a str) -> Self {
+        Self {
+            text,
+            counts: Counts::default(),
+            previous: 0..0,
+            starts_sentence: true,
+            sentence_has_text: false,
+            statement_words: 0,
+            statement_asks: false,
+        }
+    }
+
+    #[inline(always)]
+    fn add(&mut self, start: usize, end: usize, seen: u8) {
+        self.counts.words += 1;
+        if seen == LOWER {
+            // Most words. No name, digit, mark or anything to trim.
+            self.counts.spelled += 1;
+            self.add_duration(&self.text.as_bytes()[start..end]);
+            self.previous = start..end;
+            self.starts_sentence = false;
+            self.sentence_has_text = true;
+            self.statement_words += 1;
+            self.statement_asks = false;
+        } else {
+            self.add_mixed(start, end, seen);
+        }
+    }
+
+    /// Count a unit of time after a number, both without their punctuation.
+    #[inline(always)]
+    fn add_duration(&mut self, trimmed: &[u8]) {
+        if is_unit(trimmed) && is_quantity(&self.text[self.previous.clone()]) {
+            self.counts.durations += 1;
+        }
+    }
+
+    fn add_mixed(&mut self, start: usize, end: usize, seen: u8) {
+        let word = &self.text[start..end];
+        if seen & WIDE != 0 {
+            let trimmed =
+                word.trim_matches(|c: char| !c.is_alphanumeric() && c != '-' && c != '\'');
+            self.counts.spelled += usize::from(!trimmed.is_empty());
+            self.counts.entities += usize::from(is_entity(trimmed, self.starts_sentence));
+            let lower = word.to_lowercase();
+            let trimmed = trim_duration(&lower);
+            if !trimmed.is_empty() {
+                self.add_duration(trimmed.as_bytes());
+                self.previous = start..end;
+            }
+        } else {
+            let spelled = |b: u8| CLASS[usize::from(b)] & (LOWER | UPPER | DIGIT | JOINT) != 0;
+            self.counts.spelled += usize::from(word.bytes().any(spelled));
+            if seen & (UPPER | DIGIT) != 0 {
+                let entity = is_entity(trim_ascii(word, spelled), self.starts_sentence);
+                self.counts.entities += usize::from(entity);
+            }
+            let trimmed = trim_ascii(word, |b| {
+                b.is_ascii_alphanumeric() || b == b'-' || b == b'/'
+            });
+            if !trimmed.is_empty() {
+                self.add_duration(trimmed.as_bytes());
+                self.previous = start..end;
+            }
+        }
+        if seen & DIGIT != 0 {
+            self.counts.numbers += 1;
+            self.counts.dates += usize::from(is_date(word));
+        }
+
+        self.starts_sentence = word.ends_with(['.', '!', '?']);
+        if seen & MARK == 0 {
+            self.sentence_has_text = true;
+            self.statement_words += 1;
+            self.statement_asks = false;
+            return;
+        }
+        // Marks may stand anywhere in a word, as in "v2.3" and "well...no".
+        let mut counted = false;
+        for b in word.bytes() {
+            if let b'.' | b'!' = b {
+                self.end_statement();
+                counted = false;
+            } else {
+                self.statement_words += usize::from(!counted);
+                self.statement_asks = b == b'?';
+                counted = true;
+            }
+            if let b'.' | b'!' | b'?' = b {
+                self.end_sentence();
+            } else {
+                self.sentence_has_text = true;
+            }
+        }
+        self.counts.asks |= word.contains('?');
+    }
+
+    fn end_sentence(&mut self) {
+        self.counts.sentences += usize::from(self.sentence_has_text);
+        self.sentence_has_text = false;
+    }
+
+    fn end_statement(&mut self) {
+        self.counts.statements += usize::from(self.statement_words >= 4 && !self.statement_asks);
+        self.statement_words = 0;
+        self.statement_asks = false;
+    }
+
+    fn finish(mut self) -> Counts {
+        self.end_sentence();
+        self.end_statement();
+        self.counts
+    }
+}
+
+/// Whether a word without its surrounding punctuation reads as a name, an
+/// abbreviation or a number.
+fn is_entity(trimmed: &str, starts_sentence: bool) -> bool {
+    let is_pronoun_i = trimmed == "I" || trimmed.starts_with("I'");
+    let is_abbrev = trimmed.len() >= 2
+        && trimmed.bytes().all(|b| b.is_ascii_uppercase() || b == b'-')
+        && trimmed.bytes().any(|b| b.is_ascii_uppercase());
+    let is_proper = !starts_sentence
+        && !is_pronoun_i
+        && trimmed.len() >= 2
+        && trimmed.starts_with(char::is_uppercase);
+    let has_digit = trimmed.bytes().any(|b| b.is_ascii_digit());
+    is_abbrev || is_proper || has_digit
+}
+
+fn trim_duration(word: &str) -> &str {
+    word.trim_matches(|c: char| !c.is_alphanumeric() && c != '-' && c != '/')
+}
+
+/// An ASCII word from its first to its last byte that `keep` accepts.
+#[inline(always)]
+fn trim_ascii(word: &str, keep: impl Fn(u8) -> bool) -> &str {
+    let from = word.bytes().position(&keep).unwrap_or(word.len());
+    let to = word.bytes().rposition(keep).map_or(from, |last| last + 1);
+    &word[from..to]
+}
+
+/// A unit of time from minutes to decades, in any case.
+#[inline(always)]
+fn is_unit(word: &[u8]) -> bool {
+    let first = word.first().map_or(0, |b| b | 0x20);
+    matches!(first, b'y' | b'm' | b'w' | b'd' | b'h')
+        && (3..=7).contains(&word.len())
+        && is_unit_name(word)
+}
+
+fn is_unit_name(word: &[u8]) -> bool {
+    const UNITS: [&str; 7] = ["year", "month", "week", "day", "hour", "minute", "decade"];
+    let one = match word {
+        [one @ .., b's' | b'S'] => one,
+        _ => word,
+    };
+    UNITS.iter().any(|u| one.eq_ignore_ascii_case(u.as_bytes()))
+}
+
+/// Whether a word tells how many: a digit or a small number in letters.
+fn is_quantity(word: &str) -> bool {
+    let lower = word.to_lowercase();
+    let p = trim_duration(&lower);
+    p.bytes().any(|b| b.is_ascii_digit())
+        || matches!(
+            p,
+            "one"
+                | "two"
+                | "three"
+                | "four"
+                | "five"
+                | "six"
+                | "seven"
+                | "eight"
+                | "nine"
+                | "ten"
+                | "dozen"
+                | "couple"
+                | "few"
+                | "several"
+                | "half"
+        )
+}
+
+/// Whether a word is a year (19xx/20xx), a date (YYYY-MM-DD, MM/DD) or a time
+/// of day (HH:MM, 3pm). Without a digit it is none of them.
+fn is_date(word: &str) -> bool {
+    let tok = word.trim_matches(|c: char| !c.is_alphanumeric() && c != ':' && c != '-' && c != '/');
+    let year = tok.len() == 4
+        && tok.bytes().all(|b| b.is_ascii_digit())
+        && (tok.starts_with("19") || tok.starts_with("20"));
+    let clock = tok.contains(':') && tok.bytes().any(|b| b.is_ascii_digit());
+    let date = (tok.contains('-') || tok.contains('/'))
+        && tok.bytes().filter(|b| b.is_ascii_digit()).count() >= 3;
+    if year || clock || date {
+        return true;
+    }
+    let tl = tok.to_ascii_lowercase();
+    (tl.ends_with("am") || tl.ends_with("pm"))
+        && tl.len() >= 3
+        && tl[..tl.len() - 2].bytes().all(|b| b.is_ascii_digit())
+}
+
+/// One phrase to look for. `head` and `mask` hold its first eight bytes.
+#[derive(Clone, Copy)]
+struct Cue {
+    phrase: &'static str,
+    head: u64,
+    mask: u64,
+    group: u8,
+}
+
+const CUE_BUCKETS: usize = 1024;
+
+/// The phrases by a hash of their first word, so a word of the text is
+/// compared only with the few phrases it might begin.
+struct CueTable<const N: usize> {
+    /// Bucket `b` holds `cues[starts[b]..starts[b + 1]]`.
+    starts: [u16; CUE_BUCKETS + 1],
+    cues: [Cue; N],
+}
+
+/// The bucket of phrases whose first word has this many letters, given eight
+/// bytes from its start. So many phrases begin with "i" and "a" that a
+/// one-letter word counts together with the two characters after it.
+#[inline(always)]
+const fn cue_bucket(head: u64, letters: usize) -> usize {
+    let word = head & low_bytes(if letters == 1 { 3 } else { letters });
+    (word.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> (64 - CUE_BUCKETS.ilog2())) as usize
+}
+
+impl<const N: usize> CueTable<N> {
+    /// `sizes` gives how many of the phrases, in order, belong to each group.
+    const fn new(phrases: &[&'static str], sizes: &[usize]) -> Self {
+        let blank = Cue {
+            phrase: "",
+            head: 0,
+            mask: 0,
+            group: 0,
+        };
+        let (mut listed, mut buckets) = ([blank; N], [0; N]);
+        let mut starts = [0u16; CUE_BUCKETS + 1];
+        let (mut i, mut group, mut before) = (0, 0, 0);
+        while i < N {
+            while i == before + sizes[group] {
+                before += sizes[group];
+                group += 1;
+            }
+            let bytes = phrases[i].as_bytes();
+            let (mut head, mut letters, mut k) = (0u64, 0, 0);
+            while k < bytes.len() {
+                assert!(bytes[k] & 0x20 != 0 && bytes[k] < 0x80);
+                if letters == k && bytes[k].is_ascii_lowercase() {
+                    letters += 1;
+                }
+                if k < 8 {
+                    head |= (bytes[k] as u64) << (8 * k);
+                }
+                k += 1;
+            }
+            assert!(letters > 1 || letters == 1 && bytes.len() >= 3);
+            buckets[i] = cue_bucket(head, letters);
+            starts[buckets[i] + 1] += 1;
+            listed[i] = Cue {
+                phrase: phrases[i],
+                head,
+                mask: low_bytes(bytes.len()),
+                group: group as u8,
+            };
+            i += 1;
+        }
+        let mut b = 0;
+        while b < CUE_BUCKETS {
+            starts[b + 1] += starts[b];
+            b += 1;
+        }
+        let (mut cues, mut next, mut i) = ([blank; N], starts, 0);
+        while i < N {
+            cues[next[buckets[i]] as usize] = listed[i];
+            next[buckets[i]] += 1;
+            i += 1;
+        }
+        Self { starts, cues }
+    }
+}
+
+// Each entry of the lists below counts once, even when two groups share a
+// phrase or different phrases overlap.
 macro_rules! profile_cues {
     ($($field:ident: [$($phrase:literal),+ $(,)?]),+ $(,)?) => {
         #[derive(Debug, PartialEq, Eq)]
@@ -720,35 +1135,12 @@ macro_rules! profile_cues {
 
         impl ProfileCues {
             const PATTERNS: &'static [&'static str] = &[$($($phrase,)+)+];
+            const GROUPS: &'static [usize] = &[$([$($phrase),+].len(),)+];
 
-            fn scan(text: &str) -> Self {
-                static MATCHER: std::sync::OnceLock<aho_corasick::AhoCorasick> =
-                    std::sync::OnceLock::new();
-                let matcher = MATCHER.get_or_init(|| {
-                    aho_corasick::AhoCorasick::new(Self::PATTERNS)
-                        .expect("valid static profile cues")
-                });
-                let mut ends = [0usize; Self::PATTERNS.len()];
-                for m in matcher.find_overlapping_iter(text) {
-                    let end = &mut ends[m.pattern().as_usize()];
-                    // Match str::match_indices for each individual phrase,
-                    // including a rejected match overlapping the next one.
-                    if m.start() < *end {
-                        continue;
-                    }
-                    let word = |c: char| c.is_alphanumeric() || c == '_';
-                    *end = if !text[..m.start()].chars().next_back().is_some_and(word)
-                        && !text[m.end()..].chars().next().is_some_and(word)
-                    {
-                        usize::MAX
-                    } else {
-                        m.end()
-                    };
-                }
-                let mut flags = ends.iter();
+            fn from_groups(groups: [u8; Self::GROUPS.len()]) -> Self {
+                let [$($field),+] = groups;
                 Self {
-                    $($field: flags.by_ref().take([$($phrase),+].len())
-                        .filter(|&&end| end == usize::MAX).count(),)+
+                    $($field: usize::from($field),)+
                 }
             }
 
@@ -760,6 +1152,98 @@ macro_rules! profile_cues {
             }
         }
     };
+}
+
+static CUES: CueTable<{ ProfileCues::PATTERNS.len() }> =
+    CueTable::new(ProfileCues::PATTERNS, ProfileCues::GROUPS);
+
+/// The phrases found so far in a text, which must be lowercase where it goes
+/// beyond ASCII.
+struct FoundCues {
+    groups: [u8; ProfileCues::GROUPS.len()],
+    phrases: [u64; ProfileCues::PATTERNS.len().div_ceil(64)],
+}
+
+impl Default for FoundCues {
+    fn default() -> Self {
+        Self {
+            groups: [0; ProfileCues::GROUPS.len()],
+            phrases: [0; ProfileCues::PATTERNS.len().div_ceil(64)],
+        }
+    }
+}
+
+impl FoundCues {
+    /// Look for phrases that begin in the word at `start..end`. Letters,
+    /// digits and underscores may touch neither end of a phrase.
+    #[inline(always)]
+    fn look(&mut self, text: &str, start: usize, end: usize, seen: u8) {
+        if seen & !(LOWER | UPPER) == 0 {
+            let head = eight(text.as_bytes(), start) | LOWERCASE;
+            self.look_at(text, start, head, end - start);
+        } else {
+            self.look_inside(text, start, end);
+        }
+    }
+
+    fn look_inside(&mut self, text: &str, start: usize, end: usize) {
+        let bytes = text.as_bytes();
+        let (mut at, mut free) = (start, true);
+        while at < end {
+            // No word runs past its end, where a space or nothing follows.
+            let head = eight(bytes, at) | LOWERCASE;
+            let letters = not_lowercase(head).trailing_zeros() as usize / 8;
+            if letters > 0 {
+                if free {
+                    self.look_at(text, at, head, letters);
+                }
+                (at, free) = (at + letters, false);
+            } else if bytes[at] >= 0x80 {
+                let c = text[at..].chars().next().unwrap_or(' ');
+                (at, free) = (at + c.len_utf8(), !c.is_alphanumeric());
+            } else {
+                free = !bytes[at].is_ascii_digit() && bytes[at] != b'_';
+                at += 1;
+            }
+        }
+    }
+
+    /// Look for the phrases that begin with the `letters` letters at `at`,
+    /// where `head` holds eight bytes in lowercase.
+    #[inline(always)]
+    fn look_at(&mut self, text: &str, at: usize, head: u64, letters: usize) {
+        let bucket = cue_bucket(head, letters);
+        let (from, to) = (CUES.starts[bucket], CUES.starts[bucket + 1]);
+        if from != to {
+            self.compare(text, at, head, from, to);
+        }
+    }
+
+    #[inline(never)]
+    fn compare(&mut self, text: &str, at: usize, head: u64, from: u16, to: u16) {
+        for i in usize::from(from)..usize::from(to) {
+            let cue = &CUES.cues[i];
+            if head & cue.mask != cue.head {
+                continue;
+            }
+            let after = at + cue.phrase.len();
+            let same = (text.as_bytes().get(at..after))
+                .is_some_and(|b| b.eq_ignore_ascii_case(cue.phrase.as_bytes()));
+            let new = self.phrases[i / 64] & (1 << (i % 64)) == 0;
+            if same && new && !starts_with_word_character(&text[after..]) {
+                self.phrases[i / 64] |= 1 << (i % 64);
+                self.groups[usize::from(cue.group)] += 1;
+            }
+        }
+    }
+
+    fn counts(self) -> ProfileCues {
+        ProfileCues::from_groups(self.groups)
+    }
+}
+
+fn starts_with_word_character(text: &str) -> bool {
+    text.starts_with(|c: char| c.is_alphanumeric() || c == '_')
 }
 
 profile_cues! {
@@ -882,35 +1366,11 @@ fn classify_action(cues: &ProfileCues) -> ActionType {
     ActionType::Observation
 }
 
-fn score_entity_density(body: &str) -> f32 {
-    let mut entities = 0usize;
-    let mut total_words = 0usize;
-    let mut sentence_start = true;
-
-    for raw in body.split_whitespace() {
-        let trimmed = raw.trim_matches(|c: char| !c.is_alphanumeric() && c != '-' && c != '\'');
-        if !trimmed.is_empty() {
-            total_words += 1;
-            let is_pronoun_i = trimmed == "I" || trimmed.starts_with("I'");
-            let is_abbrev = trimmed.len() >= 2
-                && trimmed.chars().all(|c| c.is_ascii_uppercase() || c == '-')
-                && trimmed.chars().any(|c| c.is_ascii_uppercase());
-            let is_proper = !sentence_start
-                && !is_pronoun_i
-                && trimmed.len() >= 2
-                && trimmed.chars().next().is_some_and(char::is_uppercase);
-            let has_digit = trimmed.chars().any(|c| c.is_ascii_digit());
-            if is_abbrev || is_proper || has_digit {
-                entities += 1;
-            }
-        }
-        sentence_start = raw.ends_with(['.', '!', '?']);
-    }
-
-    if total_words == 0 {
+fn score_entity_density(counts: &Counts) -> f32 {
+    if counts.spelled == 0 {
         return 0.0;
     }
-    let raw = entities as f32 / (total_words as f32).sqrt();
+    let raw = counts.entities as f32 / (counts.spelled as f32).sqrt();
     (raw / (raw + 0.75)).min(1.0)
 }
 
@@ -975,84 +1435,8 @@ fn score_emotional_valence(cues: &ProfileCues, sentences: f32) -> f32 {
     (polarity * intensity).clamp(-1.0, 1.0)
 }
 
-fn score_temporal_specificity(body: &str, lower: &str, cues: &ProfileCues, sentences: f32) -> f32 {
-    let mut total = cues.temporal;
-    // Count general duration phrases ("3 years", "two months", "few weeks", "six days").
-    let mut prev: Option<&str> = None;
-    for raw in lower.split_whitespace() {
-        let w = raw.trim_matches(|c: char| !c.is_alphanumeric() && c != '-' && c != '/');
-        if w.is_empty() {
-            continue;
-        }
-        if let Some(p) = prev {
-            let is_unit = matches!(
-                w,
-                "year"
-                    | "years"
-                    | "month"
-                    | "months"
-                    | "week"
-                    | "weeks"
-                    | "day"
-                    | "days"
-                    | "hour"
-                    | "hours"
-                    | "minute"
-                    | "minutes"
-                    | "decade"
-                    | "decades"
-            );
-            if is_unit {
-                let is_qty = p.bytes().any(|b| b.is_ascii_digit())
-                    || matches!(
-                        p,
-                        "one"
-                            | "two"
-                            | "three"
-                            | "four"
-                            | "five"
-                            | "six"
-                            | "seven"
-                            | "eight"
-                            | "nine"
-                            | "ten"
-                            | "dozen"
-                            | "couple"
-                            | "few"
-                            | "several"
-                            | "half"
-                    );
-                if is_qty {
-                    total += 1;
-                }
-            }
-        }
-        prev = Some(w);
-    }
-    // Fast digit scan for years (19xx/20xx), dates (YYYY-MM-DD, MM/DD), and clocks (HH:MM, 3pm).
-    if body.bytes().any(|b| b.is_ascii_digit()) {
-        for raw in body.split_whitespace() {
-            let tok = raw
-                .trim_matches(|c: char| !c.is_alphanumeric() && c != ':' && c != '-' && c != '/');
-            let year = tok.len() == 4
-                && tok.bytes().all(|b| b.is_ascii_digit())
-                && (tok.starts_with("19") || tok.starts_with("20"));
-            let clock = tok.contains(':') && tok.bytes().any(|b| b.is_ascii_digit());
-            let date = (tok.contains('-') || tok.contains('/'))
-                && tok.bytes().filter(|b| b.is_ascii_digit()).count() >= 3;
-            if year || clock || date {
-                total += 1;
-            } else {
-                let tl = tok.to_ascii_lowercase();
-                if (tl.ends_with("am") || tl.ends_with("pm"))
-                    && tl.len() >= 3
-                    && tl[..tl.len() - 2].bytes().all(|b| b.is_ascii_digit())
-                {
-                    total += 1;
-                }
-            }
-        }
-    }
+fn score_temporal_specificity(counts: &Counts, cues: &ProfileCues, sentences: f32) -> f32 {
+    let total = cues.temporal + counts.durations + counts.dates;
     if total == 0 {
         return 0.0;
     }
@@ -1060,20 +1444,10 @@ fn score_temporal_specificity(body: &str, lower: &str, cues: &ProfileCues, sente
     (density / (density + 0.5)).min(1.0)
 }
 
-fn score_quantity_signal(body: &str, cues: &ProfileCues, sentences: f32) -> f32 {
+fn score_quantity_signal(counts: &Counts, cues: &ProfileCues, sentences: f32) -> f32 {
     let mut weight = 0.0_f32;
-    let mut numeric_tokens = 0u32;
-    for tok in body.split_whitespace() {
-        let trimmed = tok.trim_matches(|c: char| !c.is_alphanumeric() && c != '$' && c != '%');
-        if trimmed.is_empty() {
-            continue;
-        }
-        if trimmed.bytes().any(|b| b.is_ascii_digit()) {
-            numeric_tokens += 1;
-        }
-    }
-    if numeric_tokens > 0 {
-        weight += (numeric_tokens.min(4) as f32) * 0.9;
+    if counts.numbers > 0 {
+        weight += (counts.numbers.min(4) as f32) * 0.9;
     }
     let unit_hits = cues.quantity_units;
     weight += (unit_hits.min(4) as f32) * 0.7;
@@ -1086,18 +1460,9 @@ fn score_quantity_signal(body: &str, cues: &ProfileCues, sentences: f32) -> f32 
     (density / (density + 0.9)).min(1.0)
 }
 
-fn score_assertiveness(body: &str, cues: &ProfileCues) -> (f32, bool) {
-    let words = body.split_whitespace().count();
-    let trimmed = body.trim_end();
-    let q_count = body.bytes().filter(|&b| b == b'?').count();
-    let decl_count = body
-        .split(['.', '!'])
-        .filter(|s| {
-            let s = s.trim();
-            !s.is_empty() && !s.ends_with('?') && s.split_whitespace().count() >= 4
-        })
-        .count();
-    if q_count > 0 && decl_count == 0 {
+fn score_assertiveness(body: &str, counts: &Counts, cues: &ProfileCues) -> (f32, bool) {
+    let words = counts.words;
+    if counts.asks && counts.statements == 0 {
         // A long user prompt or a sentence carrying first-person self-disclosure
         // ("I'm working on X, can you help?", "My deadline is April 5, how should I...")
         // is a fact-bearing hybrid turn, NOT a bare non-factual question.
@@ -1118,8 +1483,8 @@ fn score_assertiveness(body: &str, cues: &ProfileCues) -> (f32, bool) {
         return (if has_entity { 0.70 } else { 0.35 }, false);
     }
     let base = if words == 3 { 0.72 } else { 1.0 };
-    if trimmed.ends_with('?') {
-        if decl_count <= 1 {
+    if body.ends_with('?') {
+        if counts.statements <= 1 {
             (base * 0.42, false)
         } else {
             (base * 0.75, false)
@@ -1133,22 +1498,129 @@ fn score_assertiveness(body: &str, cues: &ProfileCues) -> (f32, bool) {
 mod tests {
     use super::*;
 
+    /// Every count worked out on its own, straight from its definition.
+    fn reference(body: &str) -> Counts {
+        let mut counts = Counts {
+            words: body.split_whitespace().count(),
+            sentences: body
+                .split(['.', '!', '?'])
+                .filter(|s| !s.trim().is_empty())
+                .count(),
+            statements: body
+                .split(['.', '!'])
+                .filter(|s| {
+                    let s = s.trim();
+                    !s.is_empty() && !s.ends_with('?') && s.split_whitespace().count() >= 4
+                })
+                .count(),
+            asks: body.contains('?'),
+            numbers: body
+                .split_whitespace()
+                .filter(|w| w.bytes().any(|b| b.is_ascii_digit()))
+                .count(),
+            dates: body.split_whitespace().filter(|w| is_date(w)).count(),
+            ..Counts::default()
+        };
+        let mut starts_sentence = true;
+        for raw in body.split_whitespace() {
+            let trimmed = raw.trim_matches(|c: char| !c.is_alphanumeric() && c != '-' && c != '\'');
+            counts.spelled += usize::from(!trimmed.is_empty());
+            counts.entities += usize::from(is_entity(trimmed, starts_sentence));
+            starts_sentence = raw.ends_with(['.', '!', '?']);
+        }
+        let units = "year years month months week weeks day days hour hours \
+                     minute minutes decade decades";
+        let lower = body.to_lowercase();
+        let mut previous = None;
+        for w in lower.split_whitespace().map(trim_duration) {
+            if !w.is_empty() {
+                let unit = units.split_whitespace().any(|u| u == w);
+                counts.durations += usize::from(unit && previous.is_some_and(is_quantity));
+                previous = Some(w);
+            }
+        }
+        counts
+    }
+
+    fn check(text: &str) {
+        let body = text.trim();
+        let (counts, cues) = read_words(body);
+        assert_eq!(counts, reference(body), "{body:?}");
+        let lower = body.to_lowercase();
+        assert_eq!(cues, ProfileCues::reference(&lower), "{body:?}");
+    }
+
     #[test]
     fn profile_scan_matches_individual_boundary_searches() {
-        let check = |text: &str| {
-            assert_eq!(
-                ProfileCues::scan(text),
-                ProfileCues::reference(text),
-                "{text:?}"
-            );
-        };
         check("");
         check("ok okay ok! i'm going with this because i prefer a day a day.");
         check("éyes _yes yes9 東京yes yes東京 i decided? i decided! my  ");
+        check("I'M HAPPY i\u{7}m happy \u{212a}een on it. wee\u{212a}s: 3 wee\u{212a}s, my (old) boat");
         check(&ProfileCues::PATTERNS.join(" | "));
         for phrase in ProfileCues::PATTERNS {
             check(&format!("é{phrase} {phrase}_ 2{phrase} {phrase}漢"));
             check(&format!("_{phrase} ({phrase}) {phrase}"));
+            check(&phrase.to_uppercase());
+        }
+    }
+
+    /// `str::match_indices` skips a match that overlaps the one before. That
+    /// never hides a phrase as long as none can begin again, as a whole word,
+    /// inside itself.
+    #[test]
+    fn no_cue_overlaps_itself_at_a_word_boundary() {
+        for phrase in ProfileCues::PATTERNS {
+            for (i, _) in phrase.match_indices([' ', '\'', '-']) {
+                assert!(!phrase.starts_with(&phrase[i + 1..]) || i + 1 == phrase.len());
+            }
+        }
+    }
+
+    #[test]
+    fn one_pass_counts_what_separate_passes_count() {
+        // A small, seeded generator, so every failure can be replayed.
+        let mut state = 0x9E37_79B9_7F4A_7C15_u64;
+        let mut below = |n: usize| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state % n as u64) as usize
+        };
+        let words = "the harbor A Ana Reis NASA GPT-4 I I'm I'd U.S. A-B CS:GO v2.3 iPhone \
+            3 12 2.5 1,000 007 three Dozen few half couple several one ½ ² Ⅷ 1999 2024 1987 20x4 \
+            1900s 12:30 3pm 11AM am pm 05/08 2023-05-08 5/8/23 1-2 3/4 $5 50% year YEARS month \
+            Months week days Day hour hours minute Minutes decade decades days' day-to-day days/week \
+            é É café Σ ΟΔΟΣ ǅ İstanbul K weeK ſ 漢字 don’t “yes” … — 👍 e\u{301} \u{301} ﬁx _yes_ my_";
+        let words: Vec<&str> = words.split_whitespace().collect();
+        let marks: Vec<char> = "-'/:$%.,!?;()[]\"_*’”".chars().collect();
+        let gaps = [
+            "  ", "\t", "\n", "\u{b}", "\u{c}", "\u{1c}", "\u{1f}", "\0", "\u{85}", "\u{a0}",
+            "\u{2003}", "\u{200b}", "",
+        ];
+        for _ in 0..4_000 {
+            let mut text = String::new();
+            for _ in 0..below(24) {
+                if below(5) == 0 {
+                    text.push(marks[below(marks.len())]);
+                }
+                let word = match below(3) {
+                    0 => ProfileCues::PATTERNS[below(ProfileCues::PATTERNS.len())],
+                    _ => words[below(words.len())],
+                };
+                match below(12) {
+                    0 => text += &word.to_uppercase(),
+                    _ => text += word,
+                }
+                for _ in 0..below(5).saturating_sub(2) {
+                    text.push(marks[below(marks.len())]);
+                }
+                text += if below(6) == 0 {
+                    gaps[below(gaps.len())]
+                } else {
+                    " "
+                };
+            }
+            check(&text);
         }
     }
 

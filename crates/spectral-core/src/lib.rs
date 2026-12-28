@@ -10,6 +10,8 @@ pub mod error;
 pub mod identity;
 pub mod lexicon;
 pub mod review;
+#[doc(hidden)]
+pub mod text;
 pub mod visibility;
 
 pub use error::Error;

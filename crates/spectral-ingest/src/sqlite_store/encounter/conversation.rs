@@ -2,12 +2,12 @@
 //! message is read again at the caller's clearance and clock.
 use super::dialogue::{dialogue_end, dialogue_start};
 use super::{
-    connection_cutoff, fields, parse_store_time, read_memory, visibility_rank, EncounterMemory,
-    SqliteStore, VIS_RANK_SQL,
+    connection_cutoff, fields, parse_store_time, plain_utc, read_memory, visibility_rank,
+    EncounterMemory, SqliteStore, VIS_RANK_SQL,
 };
 use crate::document::{
-    ConstellationHit, ConversationChanges, ConversationIndex, ConversationMatch, ConversationQuery,
-    Embedder, KnownRow,
+    Body, ConstellationHit, ConversationChanges, ConversationIndex, ConversationMatch,
+    ConversationQuery, Embedder, KnownRow,
 };
 use crate::MemoryHit;
 use anyhow::Result;
@@ -55,6 +55,47 @@ pub(crate) struct RowTimes {
     at: Option<DateTime<Utc>>,
     enters: Option<String>,
     leaves: Option<String>,
+}
+
+impl RowTimes {
+    /// Nothing worked out yet.
+    fn of(raw: [ValueRef<'_>; 3]) -> Self {
+        Self {
+            raw: raw.map(Value::from),
+            at: None,
+            enters: None,
+            leaves: None,
+        }
+    }
+
+    /// Work out times in the forms this store writes, as SQLite would. Any
+    /// other form returns false and is left for [work].
+    fn work_plain(&mut self) -> bool {
+        let [Value::Text(observed), Value::Text(start), Value::Text(end)] = &self.raw else {
+            return false;
+        };
+        let plain = |time: &str| plain_utc(time.as_bytes());
+        let (Some(from), Some(leaves)) = (plain(observed), plain(end)) else {
+            return false;
+        };
+        let start = if start == observed {
+            None
+        } else {
+            match plain(start) {
+                None => return false,
+                start => start,
+            }
+        };
+        self.at = parse_store_time(observed);
+        self.enters = start.max(Some(from));
+        self.leaves = Some(leaves);
+        true
+    }
+
+    fn valid_at(&self, cutoff: &str) -> bool {
+        let (enters, leaves) = (self.enters.as_deref(), self.leaves.as_deref());
+        enters.is_some() && enters <= Some(cutoff) && Some(cutoff) < leaves
+    }
 }
 
 /// Fill in times from the three columns starting at `at`.
@@ -154,11 +195,15 @@ impl SqliteStore {
         // row keeps what the index worked out before.
         let mut known = std::mem::take(&mut index.times);
         let mut scanned = Vec::<Scanned>::new();
+        let mut texts = Vec::<Option<String>>::new();
         let mut pending = Vec::new();
+        // An empty index lacks every text, so this scan can bring them too.
+        let everything = index.len() == 0;
         {
+            let text = if everything { ", m.content" } else { "" };
             let mut read = snapshot.prepare(&format!(
                 "SELECT m.key, m.episode_id, m.content_hash, {observed},
-                        COALESCE(m.valid_from,m.created_at), m.valid_to
+                        COALESCE(m.valid_from,m.created_at), m.valid_to{text}
                  FROM memories m WHERE {VIS_RANK_SQL} >= ?1"
             ))?;
             let mut rows = read.query(params![rank])?;
@@ -173,15 +218,16 @@ impl SqliteStore {
                         .all(|(a, b)| ValueRef::from(a) == *b)
                 };
                 let times = known.remove(&key).filter(same).unwrap_or_else(|| {
-                    pending.push(scanned.len());
-                    RowTimes {
-                        raw: raw.map(Value::from),
-                        at: None,
-                        enters: None,
-                        leaves: None,
+                    let mut times = RowTimes::of(raw);
+                    if !times.work_plain() {
+                        pending.push(scanned.len());
                     }
+                    times
                 });
-                let hash = r.get_ref(2)?.as_str_or_null()?;
+                let read_now = everything && times.valid_at(&cutoff);
+                texts.push(read_now.then(|| r.get(6)).transpose()?);
+                // It only says whether the index holds this text already.
+                let hash = r.get_ref(2)?.as_str_or_null()?.filter(|_| !everything);
                 scanned.push(Scanned {
                     key,
                     episode: r.get(1)?,
@@ -190,8 +236,8 @@ impl SqliteStore {
                 });
             }
         }
-        // Work out the times of new and changed rows: one at a time if they
-        // are few, otherwise in a single scan.
+        // Work out the other times of new and changed rows: one at a time if
+        // they are few, otherwise in a single scan.
         let times = format!("{observed}, max({from}, {start}), {end}");
         if pending.len() * 8 <= scanned.len() {
             let sql = format!("SELECT {times} FROM memories m WHERE m.key = ?1");
@@ -233,14 +279,12 @@ impl SqliteStore {
                     until = Some(moment.to_owned());
                 }
             }
-            let cutoff = Some(&*cutoff);
-            if enters.is_some() && enters <= cutoff && cutoff < leaves {
+            if row.times.valid_at(&cutoff) {
                 valid.push(i);
             }
         }
-        // Read the text of rows the index does not hold at their hash: one
-        // at a time if they are few, otherwise in a single scan.
-        let mut texts = vec![None::<String>; scanned.len()];
+        // Rows the index does not hold at their hash need their text. Read
+        // what is missing: one at a time if few, otherwise in a single scan.
         let wanted: Vec<usize> = {
             let held = index.digests();
             let unheld = |&&i: &&usize| {
@@ -249,14 +293,16 @@ impl SqliteStore {
             };
             valid.iter().filter(unheld).copied().collect()
         };
-        if wanted.len() * 8 <= valid.len() {
+        let unread = wanted.iter().filter(|&&i| texts[i].is_none()).copied();
+        let unread: Vec<usize> = unread.collect();
+        if unread.len() * 8 <= valid.len() {
             let mut read =
                 snapshot.prepare_cached("SELECT content FROM memories WHERE key = ?1")?;
-            for &i in &wanted {
+            for i in unread {
                 texts[i] = Some(read.query_row(params![scanned[i].key], |r| r.get(0))?);
             }
         } else {
-            let place: HashMap<&str, usize> = wanted
+            let place: HashMap<&str, usize> = unread
                 .iter()
                 .map(|&i| (scanned[i].key.as_str(), i))
                 .collect();
@@ -305,11 +351,10 @@ impl SqliteStore {
                 conversation: row.episode.as_deref(),
                 at: row.times.at,
                 // A row read again is indexed by its text, not its stored hash.
-                digest: match text {
-                    Some(text) => blake3::hash(text.as_bytes()),
-                    None => row.hash.expect("unread rows have a hash"),
+                body: match text {
+                    Some(text) => Body::Text(text),
+                    None => Body::Held(row.hash.expect("unread rows have a hash")),
                 },
-                text,
                 vector: cached_vectors.remove(&i),
             }
         });
@@ -395,12 +440,7 @@ impl SqliteStore {
                 found.push((key, None, None));
                 continue;
             };
-            let mut times = RowTimes {
-                raw: [r.get_ref(2)?, r.get_ref(3)?, r.get_ref(4)?].map(Value::from),
-                at: None,
-                enters: None,
-                leaves: None,
-            };
+            let mut times = RowTimes::of([r.get_ref(2)?, r.get_ref(3)?, r.get_ref(4)?]);
             work(&mut times, r, 5)?;
             let (enters, leaves) = (times.enters.as_deref(), times.leaves.as_deref());
             for moment in [enters, leaves].into_iter().flatten() {
@@ -412,7 +452,7 @@ impl SqliteStore {
                     until = Some(moment.to_owned());
                 }
             }
-            let valid = enters.is_some() && enters <= Some(cutoff) && Some(cutoff) < leaves;
+            let valid = times.valid_at(cutoff);
             let row = if valid {
                 let episode: Option<String> = r.get(0)?;
                 let hash = r.get_ref(1)?.as_str_or_null()?;
@@ -481,11 +521,10 @@ impl SqliteStore {
                     conversation: episode.as_deref(),
                     at: times.as_ref().and_then(|t| t.at),
                     // A row read again is indexed by its text, not its stored hash.
-                    digest: match content {
-                        Some(text) => blake3::hash(text.as_bytes()),
-                        None => hash.expect("unread rows have a hash"),
+                    body: match content {
+                        Some(text) => Body::Text(text),
+                        None => Body::Held(hash.expect("unread rows have a hash")),
                     },
-                    text: content.as_deref(),
                     vector: cached_vectors.remove(&idx),
                 })
             });

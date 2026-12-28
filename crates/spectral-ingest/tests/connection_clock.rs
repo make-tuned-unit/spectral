@@ -143,8 +143,18 @@ fn a_legacy_connection_history_survives_upgrade_and_late_edits() -> anyhow::Resu
           FROM turn_events CROSS JOIN memories m;",
     )?;
     let cutoff = "2026-01-01T00:00:00.100000001Z".parse()?;
-    let lookup =
-        |store: &SqliteStore| store.used_together_in_context("a", Public, cutoff, Some("live"), 3);
+    let lookup = |store: &SqliteStore| {
+        // Counting uses by their clock agrees with reading every delivery.
+        let (keys, live) = (["a", "b", "c"], Some("live"));
+        let all = store.ledger_outcomes_for_keys(&keys, Public, cutoff, live)?;
+        let mut used = store.ledger_verdicts_for_keys(&keys, Public, cutoff, live, 9)?;
+        for (key, summary) in all.iter().filter(|(_, summary)| summary.used_sessions > 0) {
+            let found = used.remove(key).map(|found| found.used_sessions);
+            assert_eq!(found, Some(summary.used_sessions), "{key}");
+        }
+        assert!(used.is_empty(), "{used:?}");
+        store.used_together_in_context("a", Public, cutoff, live, 3)
+    };
     let read_only = SqliteStoreConfig {
         read_only: true,
         ..Default::default()

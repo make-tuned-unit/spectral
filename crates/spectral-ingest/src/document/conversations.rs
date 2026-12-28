@@ -10,9 +10,13 @@ use spectral_core::cognitive::CognitiveProfile;
 use spectral_core::lexicon::{
     all_target_terms, expand_query_terms, morphology_variants, ExpansionKind,
 };
+use spectral_core::text::split_label;
 use spectral_core::visibility::Visibility;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex, OnceLock};
+
+mod postings;
+use postings::{Counts, Postings};
 
 mod vectors;
 use vectors::{DebiasBasis, VectorTiles, MAX_DEBIAS_COMPONENTS};
@@ -220,7 +224,7 @@ impl EvidenceSelection {
     // Use only the explicit, single-token transcript prefix. A prose mention
     // or a speaker name containing "user" is not a labeled source.
     fn role(text: &str) -> Option<Self> {
-        let (label, _) = text.split_once(": ")?;
+        let (label, _) = split_label(text)?;
         if label.eq_ignore_ascii_case("user") || label.eq_ignore_ascii_case("human") {
             Some(Self::UserMessages)
         } else if label.eq_ignore_ascii_case("tool") {
@@ -253,12 +257,33 @@ pub(crate) struct KnownRow<'a> {
     pub key: &'a str,
     pub conversation: Option<&'a str>,
     pub at: Option<DateTime<Utc>>,
-    /// The BLAKE3 digest of the text.
-    pub digest: blake3::Hash,
-    pub text: Option<&'a str>,
+    pub body: Body<'a>,
     /// Optional precomputed embedding vector (e.g. from the persistent
     /// `memory_vectors` cache), avoiding a redundant `Embedder::embed` call.
     pub vector: Option<Vec<f32>>,
+}
+
+/// What a row says, or the BLAKE3 digest of the text the index holds for it.
+#[derive(Clone, Copy)]
+pub(crate) enum Body<'a> {
+    Text(&'a str),
+    Held(blake3::Hash),
+}
+
+impl<'a> Body<'a> {
+    fn digest(self) -> blake3::Hash {
+        match self {
+            Self::Text(text) => blake3::hash(text.as_bytes()),
+            Self::Held(digest) => digest,
+        }
+    }
+
+    fn text(self) -> Option<&'a str> {
+        match self {
+            Self::Text(text) => Some(text),
+            Self::Held(_) => None,
+        }
+    }
 }
 
 /// Why a message was selected. The parts add up to its ranking score.
@@ -379,6 +404,7 @@ pub struct QueryFacetCoverage {
 /// postings name slots directly so small updates touch only affected
 /// conversations instead of laying out the whole corpus again.
 #[derive(Clone)]
+#[cfg_attr(test, derive(PartialEq))]
 struct Slot {
     key: Arc<str>,
     digest: blake3::Hash,
@@ -415,6 +441,95 @@ struct Slot {
     dialogue_flags: u8,
     /// Precomputed compact cognitive spectrography signature (36 bytes, Copy).
     profile: CognitiveProfile,
+}
+
+impl Slot {
+    /// A message as its own text describes it, still without [Self::count].
+    /// The caller places it.
+    fn read(key: &str, text: &str, words: &mut exchange::Words) -> Self {
+        Self {
+            key: Arc::from(key),
+            digest: blake3::hash(text.as_bytes()),
+            bytes: text.len(),
+            words: 0,
+            grams: 0,
+            speaker_words: label(text),
+            role: EvidenceSelection::role(text),
+            reply_label: exchange::Reply::parse(text),
+            speaker: None,
+            first_person: 0,
+            conv: 0,
+            pos: 0,
+            at: None,
+            day: None,
+            mentioned_periods: Vec::new(),
+            relative_dates: 0,
+            follows: false,
+            dialogue_flags: exchange::dialogue_flags(text, words),
+            profile: CognitiveProfile::from_text(text),
+        }
+    }
+
+    /// Add what the words of its text come to.
+    fn count(&mut self, text: &str, counts: Counts) {
+        self.words = counts.words;
+        self.grams = counts.grams;
+        self.first_person = counts.first_person;
+        if counts.may_name_date {
+            (self.mentioned_periods, self.relative_dates) = extract_event_dates(text);
+        }
+    }
+}
+
+/// A slot for the key and text of each new message, not placed yet, and the
+/// posting lists of their words. Two more threads may help with much text,
+/// one build at a time. The result does not depend on them.
+fn read_messages(messages: &[(&str, &str)]) -> anyhow::Result<(Vec<Slot>, Postings)> {
+    const MUCH: usize = 1 << 20;
+    static HELPERS: Mutex<()> = Mutex::new(());
+    let bytes: usize = messages.iter().map(|(_, text)| text.len()).sum();
+    let lease = (bytes >= MUCH).then(|| HELPERS.try_lock().ok()).flatten();
+    let threads = lease.as_ref().map_or(1, |_| {
+        std::thread::available_parallelism().map_or(1, |n| n.get().min(3))
+    });
+    read_messages_on(threads, messages)
+}
+
+fn read_messages_on(
+    threads: usize,
+    messages: &[(&str, &str)],
+) -> anyhow::Result<(Vec<Slot>, Postings)> {
+    const PART: usize = 64;
+    let mut slots = Vec::<Option<Slot>>::new();
+    slots.resize_with(messages.len(), || None);
+    let parts = Mutex::new(messages.chunks(PART).zip(slots.chunks_mut(PART)));
+    let next = || parts.lock().expect("only takes a part").next();
+    let read = || {
+        let mut words = exchange::Words::default();
+        while let Some((messages, slots)) = next() {
+            for ((key, text), slot) in messages.iter().zip(slots) {
+                *slot = Some(Slot::read(key, text, &mut words));
+            }
+        }
+    };
+    let postings = std::thread::scope(|scope| {
+        for _ in 1..threads {
+            // What a helper that cannot start leaves is read below.
+            let _ = std::thread::Builder::new().spawn_scoped(scope, read);
+        }
+        let texts: Vec<_> = messages.iter().map(|&(_, text)| text).collect();
+        let postings = Postings::of(&texts);
+        read();
+        postings
+    })?;
+    drop(parts);
+    let slots = slots.into_iter().zip(messages).zip(&postings.counts);
+    let slots = slots.map(|((slot, (_, text)), &counts)| {
+        let mut slot = slot.expect("every part was read");
+        slot.count(text, counts);
+        slot
+    });
+    Ok((slots.collect(), postings))
 }
 
 #[derive(Clone)]
@@ -864,8 +979,7 @@ impl ConversationIndex {
             key: row.key,
             conversation: row.conversation,
             at: row.at,
-            digest: blake3::hash(row.text.as_bytes()),
-            text: Some(row.text),
+            body: Body::Text(row.text),
             vector: None,
         });
         self.apply(rows.collect())
@@ -896,7 +1010,7 @@ impl ConversationIndex {
         for row in &rows {
             anyhow::ensure!(keys.insert(row.key), "duplicate message key");
             let slot = self.key_to_slot.get(row.key).copied();
-            sources.push(slot.filter(|&slot| self.slots[slot].digest == row.digest));
+            sources.push(slot.filter(|&slot| self.slots[slot].digest == row.body.digest()));
         }
         self.apply_sorted(&mut rows, sources)
     }
@@ -1240,14 +1354,14 @@ impl ConversationIndex {
             let reused = held
                 .get(row.key)
                 .map(|&(slot, _)| slot)
-                .filter(|&slot| self.slots[slot].digest == row.digest);
+                .filter(|&slot| self.slots[slot].digest == row.body.digest());
             match reused {
                 Some(slot) => {
                     kept_slots.insert(slot);
                     kept_rows.push((slot, row.conversation, row.at));
                 }
                 None => {
-                    anyhow::ensure!(row.text.is_some(), "text needed");
+                    anyhow::ensure!(row.body.text().is_some(), "text needed");
                     fresh_rows.push(i);
                 }
             }
@@ -1261,12 +1375,16 @@ impl ConversationIndex {
         anyhow::ensure!(u32::try_from(final_len).is_ok(), "too many messages");
 
         // Tokenize and embed before mutating anything so errors leave `self` intact.
-        let fresh_texts: Vec<_> = fresh_rows
+        let (fresh, vectors): (Vec<_>, Vec<_>) = fresh_rows
             .iter()
-            .map(|&i| (rows[i].text.expect("checked"), rows[i].vector.take()))
-            .collect();
-        let words = word_postings(fresh_texts.iter().map(|&(t, _)| t))?;
-        let vectors = self.vectors_for(fresh_texts)?;
+            .map(|&i| {
+                let row = &mut rows[i];
+                let text = row.body.text().expect("checked");
+                ((row.key, text), row.vector.take())
+            })
+            .unzip();
+        let (slots, postings) = read_messages(&fresh)?;
+        let vectors = self.vectors_for(&fresh, vectors)?;
 
         // Nothing below can fail.
         self.stamp = None;
@@ -1297,7 +1415,7 @@ impl ConversationIndex {
                 }
             }
             let base = self.slots.len();
-            self.append_fresh(&rows, &fresh_rows, words, vectors, base);
+            self.append_fresh(&rows, &fresh_rows, slots, postings, vectors, base);
             if let Some(postings) = self.digest_slots.get_mut() {
                 postings.extend(&self.slots[base..]);
             }
@@ -1386,7 +1504,7 @@ impl ConversationIndex {
             self.slots[slot_idx].day = new_day;
             self.attach_to_conv(slot_idx, new_conv);
         }
-        self.append_fresh(&rows, &fresh_rows, words, vectors, next);
+        self.append_fresh(&rows, &fresh_rows, slots, postings, vectors, next);
         Ok(changes)
     }
 
@@ -1394,67 +1512,32 @@ impl ConversationIndex {
         &mut self,
         rows: &[KnownRow<'_>],
         fresh_rows: &[usize],
-        words: HashMap<String, Vec<Posting>>,
+        slots: Vec<Slot>,
+        postings: Postings,
         vectors: Vec<Vec<f32>>,
         base: usize,
     ) {
-        let mut word_counts = vec![0u64; fresh_rows.len()];
-        for (word, mut list) in words {
-            for p in &mut list {
-                word_counts[p.slot as usize] += u64::from(p.count);
-                p.slot += base as u32;
-            }
-            self.words.entry(word).or_default().append(&mut list);
-        }
         self.vectors.extend(vectors);
-        for (&row_idx, wcount) in fresh_rows.iter().zip(word_counts) {
+        for (&row_idx, mut slot) in fresh_rows.iter().zip(slots) {
             let row = &rows[row_idx];
-            let text = row.text.expect("fresh text");
+            slot.speaker = self.intern_speaker(&slot.speaker_words);
+            slot.at = row.at;
+            slot.day = row.at.map(|t| t.date_naive());
+            self.add_year(slot.day);
             let slot_idx = self.slots.len();
-            let mut gcount = 0u64;
-            grams(text, |g| {
-                gcount += 1;
-                count(self.grams.entry(g).or_default(), slot_idx);
-            });
-            let speaker_words = label(text);
-            let speaker = self.intern_speaker(&speaker_words);
-            let day = row.at.map(|t| t.date_naive());
-            let (mentioned_periods, relative_dates) = extract_event_dates(text);
-            let profile = CognitiveProfile::from_text(text);
-            self.add_year(day);
-            let key: Arc<str> = Arc::from(row.key);
-            self.total_words += wcount;
-            self.total_grams += gcount;
-            self.key_to_slot.insert(Arc::clone(&key), slot_idx);
-            self.slots.push(Slot {
-                key,
-                digest: row.digest,
-                bytes: text.len(),
-                role: EvidenceSelection::role(text),
-                reply_label: exchange::Reply::parse(text),
-                words: wcount,
-                grams: gcount,
-                speaker_words,
-                speaker,
-                first_person: first_person(text),
-                conv: 0,
-                pos: 0,
-                at: row.at,
-                day,
-                mentioned_periods,
-                relative_dates,
-                follows: false,
-                dialogue_flags: exchange::dialogue_flags(text),
-                profile,
-            });
-            self.slot_words.push(wcount as u32);
-            self.slot_grams.push(gcount as u32);
+            self.total_words += slot.words;
+            self.total_grams += slot.grams;
+            self.key_to_slot.insert(Arc::clone(&slot.key), slot_idx);
+            self.slot_words.push(slot.words as u32);
+            self.slot_grams.push(slot.grams as u32);
             self.slot_conv.push(0);
-            self.slot_bytes.push(text.len() as u32);
+            self.slot_bytes.push(slot.bytes as u32);
             self.slot_follows.push(false);
-            self.slot_voices.push(Voice::of(&self.slots[slot_idx]));
+            self.slot_voices.push(Voice::of(&slot));
+            self.slots.push(slot);
             self.attach_to_conv(slot_idx, row.conversation);
         }
+        postings.append_to(&mut self.words, &mut self.grams, base);
     }
 
     /// Lay out rows sorted by [order], where `sources` gives the slot that
@@ -1468,21 +1551,17 @@ impl ConversationIndex {
         for (row, slot) in rows.iter().zip(&sources) {
             match slot {
                 Some(slot) => kept[*slot] = true,
-                None => anyhow::ensure!(row.text.is_some(), "text needed"),
+                None => anyhow::ensure!(row.body.text().is_some(), "text needed"),
             }
         }
-        let mut fresh: Vec<_> = rows
+        let (fresh, vectors): (Vec<_>, Vec<_>) = rows
             .iter_mut()
             .zip(&sources)
             .filter(|(_, slot)| slot.is_none())
-            .filter_map(|(row, _)| Some((row.text?, row.digest, row.vector.take())))
-            .collect();
-        let words = word_postings(fresh.iter().map(|&(text, _, _)| text))?;
-        let fresh_for_embed = fresh
-            .iter_mut()
-            .map(|(text, _, vec)| (*text, vec.take()))
-            .collect();
-        let vectors = self.vectors_for(fresh_for_embed)?;
+            .filter_map(|(row, _)| Some(((row.key, row.body.text()?), row.vector.take())))
+            .unzip();
+        let (slots, postings) = read_messages(&fresh)?;
+        let vectors = self.vectors_for(&fresh, vectors)?;
 
         // Nothing below can fail, so the index never holds half an update.
         self.stamp = None;
@@ -1512,44 +1591,12 @@ impl ConversationIndex {
             self.grams.retain(|_, list| renumber(list, &moved));
         }
         self.vectors.extend(vectors);
-        for (text, digest, _) in fresh {
-            let slot_idx = self.slots.len();
-            let mut gcount = 0u64;
-            grams(text, |g| {
-                gcount += 1;
-                count(self.grams.entry(g).or_default(), slot_idx);
-            });
-            let (mentioned_periods, relative_dates) = extract_event_dates(text);
-            let profile = CognitiveProfile::from_text(text);
-            self.slots.push(Slot {
-                key: Arc::from(""),
-                digest,
-                bytes: text.len(),
-                words: 0,
-                grams: gcount,
-                role: EvidenceSelection::role(text),
-                reply_label: exchange::Reply::parse(text),
-                speaker_words: label(text),
-                speaker: None,
-                first_person: first_person(text),
-                conv: 0,
-                pos: 0,
-                at: None,
-                day: None,
-                mentioned_periods,
-                relative_dates,
-                follows: false,
-                dialogue_flags: exchange::dialogue_flags(text),
-                profile,
-            });
+        if self.slots.is_empty() {
+            self.slots = slots;
+        } else {
+            self.slots.extend(slots);
         }
-        for (word, mut list) in words {
-            for p in &mut list {
-                p.slot += next as u32;
-                self.slots[p.slot as usize].words += u64::from(p.count);
-            }
-            self.words.entry(word).or_default().append(&mut list);
-        }
+        postings.append_to(&mut self.words, &mut self.grams, next);
         self.arrange(rows, |i| {
             sources[i].and_then(|slot| moved[slot]).unwrap_or_else(|| {
                 next += 1;
@@ -1565,14 +1612,18 @@ impl ConversationIndex {
 
     /// One unit vector per text, reusing any precomputed cached vector before
     /// falling back to `self.embedder`. No rows without an embedder.
-    fn vectors_for(&self, fresh: Vec<(&str, Option<Vec<f32>>)>) -> anyhow::Result<Vec<Vec<f32>>> {
+    fn vectors_for(
+        &self,
+        fresh: &[(&str, &str)],
+        cached: Vec<Option<Vec<f32>>>,
+    ) -> anyhow::Result<Vec<Vec<f32>>> {
         let Some(embedder) = self.embedder.as_ref().filter(|_| !fresh.is_empty()) else {
             return Ok(Vec::new());
         };
         let mut out: Vec<Option<Vec<f32>>> = Vec::with_capacity(fresh.len());
         let mut missing_indices = Vec::new();
         let mut missing_texts = Vec::new();
-        for (i, (text, pre)) in fresh.into_iter().enumerate() {
+        for (i, (&(_, text), pre)) in fresh.iter().zip(cached).enumerate() {
             match pre {
                 Some(v) => out.push(Some(v)),
                 None => {
@@ -1658,7 +1709,7 @@ impl ConversationIndex {
                 }
             }
             let conv_idx = self.convs.len() - 1;
-            let speaker_words = self.slots[s].speaker_words.clone();
+            let speaker_words = std::mem::take(&mut self.slots[s].speaker_words);
             let speaker = self.intern_speaker(&speaker_words);
             let day = row.at.map(|at| at.date_naive());
             self.add_year(day);
@@ -1688,6 +1739,7 @@ impl ConversationIndex {
             let bytes = self.slots[s].bytes;
             let slot = &mut self.slots[s];
             slot.key = key;
+            slot.speaker_words = speaker_words;
             slot.speaker = speaker;
             slot.conv = conv_idx;
             slot.pos = pos;
@@ -4157,7 +4209,7 @@ fn lowercase_words(text: &str) -> impl Iterator<Item = String> + '_ {
 
 /// The words of a leading speaker label, such as "Ana Reis" in "Ana Reis: Yes."
 fn label(text: &str) -> Vec<String> {
-    let Some((label, _)) = text.split_once(": ") else {
+    let Some((label, _)) = split_label(text) else {
         return Vec::new();
     };
     let role = ROLES.contains(&label);
@@ -4175,7 +4227,7 @@ fn label(text: &str) -> Vec<String> {
 }
 
 fn strip_leading_speaker(text: &str) -> &str {
-    let Some((prefix, rest)) = text.split_once(": ") else {
+    let Some((prefix, rest)) = split_label(text) else {
         return text;
     };
     let role = ROLES.contains(&prefix.to_ascii_lowercase().as_str());
@@ -4393,6 +4445,15 @@ fn named_periods(query: &str) -> Vec<(u32, Option<u32>, Option<i32>)> {
     periods
 }
 
+/// Whether [extract_event_dates] may find anything in a text with these words.
+fn may_name_date(words: &str) -> bool {
+    let relative = ["yesterday", "tomorrow", "month"];
+    words.split(|c: char| !c.is_alphanumeric()).any(|word| {
+        let mut names = relative.iter().chain(&MONTHS);
+        names.any(|name| word.eq_ignore_ascii_case(name))
+    })
+}
+
 /// Fast single-pass scan of message text for explicit mentioned date periods
 /// and relative day/month references ("yesterday", "tomorrow", "last month",
 /// "next month"). Avoids regex work on messages that mention no month name.
@@ -4543,14 +4604,6 @@ fn addresses_reader(words: &[String]) -> bool {
     })
 }
 
-fn count(list: &mut Vec<Posting>, slot: usize) {
-    let slot = slot as u32;
-    match list.last_mut() {
-        Some(p) if p.slot == slot => p.count += 1,
-        _ => list.push(Posting { slot, count: 1 }),
-    }
-}
-
 /// Follow the surviving slots to their new numbers. False if none is left.
 fn renumber(list: &mut Vec<Posting>, moved: &[Option<usize>]) -> bool {
     list.retain_mut(|p| match moved[p.slot as usize] {
@@ -4684,24 +4737,6 @@ fn order(a: &KnownRow<'_>, b: &KnownRow<'_>) -> std::cmp::Ordering {
     (a.conversation, a.at, a.key).cmp(&(b.conversation, b.at, b.key))
 }
 
-/// Stemmed words, numbering the texts from zero.
-fn word_postings<'a>(
-    texts: impl Iterator<Item = &'a str>,
-) -> anyhow::Result<HashMap<String, Vec<Posting>>> {
-    let mut words = HashMap::<String, Vec<Posting>>::new();
-    let items = texts.collect::<Vec<_>>();
-    super::visit_terms(&items, |i, term| {
-        if let Some(list) = words.get_mut(term) {
-            count(list, i);
-        } else {
-            let mut list = Vec::new();
-            count(&mut list, i);
-            words.insert(term.to_owned(), list);
-        }
-    })?;
-    Ok(words)
-}
-
 /// Drop function words unless the question has nothing else.
 fn content_words(query: &str) -> String {
     let words = || {
@@ -4723,6 +4758,34 @@ fn content_words(query: &str) -> String {
 mod tests {
     use super::*;
     use crate::document::Gram;
+
+    #[test]
+    fn messages_are_read_alike_by_any_number_of_threads() {
+        let texts: Vec<_> = (0..400)
+            .map(|i| match i % 5 {
+                0 => format!("Ana: can you confirm row {i} for May {}?", 1 + i % 28),
+                1 => format!("Ben: Yes, I booked {i} yesterday."),
+                2 => format!("user: what did my note {i} say?"),
+                3 => String::new(),
+                _ => format!("TODO: {} pears", "very ripe ".repeat(i)),
+            })
+            .collect();
+        let messages: Vec<_> = texts.iter().map(|text| (&text[..], &text[..])).collect();
+        let (alone, _) = read_messages_on(1, &messages).unwrap();
+        assert_eq!(alone.len(), texts.len());
+        for (slot, text) in alone.iter().zip(&texts) {
+            assert_eq!((&*slot.key, slot.bytes), (&text[..], text.len()));
+            assert_eq!(slot.digest, blake3::hash(text.as_bytes()));
+            assert_eq!(slot.first_person, first_person(text));
+            let dates = (slot.mentioned_periods.clone(), slot.relative_dates);
+            assert_eq!(dates, extract_event_dates(text));
+        }
+        assert!(alone.iter().any(|slot| !slot.mentioned_periods.is_empty()));
+        for threads in [2, 3, 8] {
+            assert!(read_messages_on(threads, &messages).unwrap().0 == alone);
+        }
+        assert!(read_messages(&[]).unwrap().0.is_empty());
+    }
 
     fn at(second: i64) -> Option<DateTime<Utc>> {
         DateTime::from_timestamp(1_700_000_000 + second, 0)
@@ -4882,8 +4945,7 @@ mod tests {
             key: "c",
             conversation: Some("one"),
             at: at(3),
-            digest: blake3::hash(b"same"),
-            text: Some("same"),
+            body: Body::Text("same"),
             vector: None,
         };
         idx.apply_changes(&HashMap::new(), vec![new]).unwrap();
@@ -6234,7 +6296,7 @@ mod tests {
 
     #[test]
     fn an_update_reads_only_what_changed_and_a_failed_one_changes_nothing() {
-        let first = || row("a", "x", 0, "cobalt shipment");
+        let first = || row("a", "x", 0, "cobalt shipment ");
         let mut index = build(vec![first(), row("b", "x", 1, "yes")]);
         // A message in the same second makes the order around it unknown.
         let tie = || {

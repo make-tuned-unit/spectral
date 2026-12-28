@@ -76,16 +76,16 @@ fn stemmed_match_term(word: &str) -> String {
     format!("\"{}\"", word.replace('"', ""))
 }
 
-/// One query word as a MATCH expression against the **unstemmed** fusion index
+/// One query word as phrases for the **unstemmed** fusion index
 /// (`memories_fts_raw`), with a CONSERVATIVE regular-plural singular added
-/// (`engineers` → `"engineers" OR "engineer"`). This makes the exact channel
+/// (`engineers` → `"engineers"`, `"engineer"`). This makes the exact channel
 /// S-stemmer-like: it bridges regular plural↔singular (which pure-unstemmed
 /// misses) WITHOUT porter's aggressive over-stemming that floods on shared
 /// stems (`engineers`/`engineering` → `engin`). Only a single trailing `s` is
 /// stripped, and only for len>3 words not ending in `ss`/`us`/`is` — so
 /// `university`, `policy`, `class`, `status` are untouched and the collision
 /// fixes are preserved.
-fn raw_match_term(word: &str) -> String {
+fn raw_match_terms(word: &str) -> Vec<String> {
     let cleaned = word.replace('"', "");
     let lower = cleaned.to_lowercase();
     if lower.len() > 3
@@ -94,9 +94,10 @@ fn raw_match_term(word: &str) -> String {
         && !lower.ends_with("us")
         && !lower.ends_with("is")
     {
-        format!("\"{cleaned}\" OR \"{}\"", &cleaned[..cleaned.len() - 1])
+        let singular = format!("\"{}\"", &cleaned[..cleaned.len() - 1]);
+        vec![format!("\"{cleaned}\""), singular]
     } else {
-        format!("\"{cleaned}\"")
+        vec![format!("\"{cleaned}\"")]
     }
 }
 
@@ -212,8 +213,14 @@ pub struct SqliteStore {
     pattern_postings: Mutex<Option<encounter::PatternPostings>>,
     // Protected during installation by the primary connection lock.
     evidence_tracking: std::sync::OnceLock<()>,
-    // Reusable word statistics for a restricted TACT or turn search.
+    // The notes a restricted TACT or turn search leaves out.
     recall_projection: Mutex<Option<encounter::recall::RecallProjection>>,
+    // Which notes hold a word, for words already searched. Lock conn first.
+    kept_words: Mutex<Option<encounter::recall::KeptWords>>,
+    // The last search that waited for the primary connection did so in vain.
+    writer_is_slow: std::sync::atomic::AtomicBool,
+    // Installed with the first of the two, under the primary connection lock.
+    location_tracking: std::sync::OnceLock<()>,
     /// Session pairs are worked out from `memory_sessions` when read. False
     /// only on a read-only handle to a file that still stores them as rows.
     session_pairs_derived: bool,
@@ -378,7 +385,7 @@ impl SqliteStore {
                      PRAGMA query_only = ON;"
                 ))
                 .and_then(|_| c.busy_timeout(BUSY_TIMEOUT))
-                .and_then(|_| encounter::register_utc(&c))
+                .and_then(|_| encounter::set_up_connection(&c))
                 .map(|_| c)
             });
             match opened {
@@ -426,7 +433,7 @@ impl SqliteStore {
             return Self::open_read_only(path, config);
         }
         let conn = Connection::open(path)?;
-        encounter::register_utc(&conn)?;
+        encounter::set_up_connection(&conn)?;
 
         let mmap_size = match config.mmap_size {
             Some(explicit) => explicit,
@@ -483,6 +490,9 @@ impl SqliteStore {
             pattern_postings: Mutex::default(),
             evidence_tracking: Default::default(),
             recall_projection: Mutex::default(),
+            kept_words: Mutex::default(),
+            writer_is_slow: Default::default(),
+            location_tracking: Default::default(),
             has_use_clock: true,
             session_pairs_derived: true,
             conn: Arc::new(Mutex::new(conn)),
@@ -510,7 +520,7 @@ impl SqliteStore {
             OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )?;
         conn.busy_timeout(BUSY_TIMEOUT)?;
-        encounter::register_utc(&conn)?;
+        encounter::set_up_connection(&conn)?;
         let mmap_size = match config.mmap_size {
             Some(explicit) => explicit,
             None => Self::compute_mmap_size(path),
@@ -541,6 +551,9 @@ impl SqliteStore {
             pattern_postings: Mutex::default(),
             evidence_tracking: Default::default(),
             recall_projection: Mutex::default(),
+            kept_words: Mutex::default(),
+            writer_is_slow: Default::default(),
+            location_tracking: Default::default(),
             has_use_clock,
             session_pairs_derived,
             conn: Arc::new(Mutex::new(conn)),
@@ -554,7 +567,7 @@ impl SqliteStore {
     pub fn open_in_memory() -> anyhow::Result<Self> {
         let conn = Connection::open_in_memory()?;
         conn.busy_timeout(BUSY_TIMEOUT)?;
-        encounter::register_utc(&conn)?;
+        encounter::set_up_connection(&conn)?;
         let fts_tokenizer = Self::resolve_fts_tokenizer(&SqliteStoreConfig::default());
         Self::init_schema(&conn, fts_tokenizer.as_deref())?;
         Self::migrate_provenance_columns(&conn, fts_tokenizer.as_deref())?;
@@ -570,6 +583,9 @@ impl SqliteStore {
             pattern_postings: Mutex::default(),
             evidence_tracking: Default::default(),
             recall_projection: Mutex::default(),
+            kept_words: Mutex::default(),
+            writer_is_slow: Default::default(),
+            location_tracking: Default::default(),
             has_use_clock: true,
             session_pairs_derived: true,
             conn: Arc::new(Mutex::new(conn)),
@@ -1945,7 +1961,7 @@ impl SqliteStore {
         // The conversation change log, kept in memory, may name notes that
         // another connection deleted. The next refresh reads every row.
         conn.execute_batch("DELETE FROM temp.memory_changes")?;
-        self.clear_pattern_postings();
+        self.clear_kept_postings();
         rebuild(&conn)?;
         Ok(())
     }
@@ -2078,35 +2094,67 @@ fn visible_clause(visibility: spectral_core::visibility::Visibility) -> String {
     }
 }
 
-/// The same words as a MATCH expression for each full-text index.
+/// The same words as phrases for each full-text index.
 struct WordQuery {
-    stemmed: String,
-    raw: String,
+    stemmed: Vec<String>,
+    raw: Vec<String>,
 }
 
 impl WordQuery {
     /// See [`MAX_FTS_TERMS`]: this is the single chokepoint that caps them.
     fn new(words: &[String], fusion: bool) -> Self {
-        let mut stemmed = String::new();
-        let mut raw = String::new();
-        for word in words.iter().take(MAX_FTS_TERMS).filter(|w| !w.is_empty()) {
-            if !stemmed.is_empty() {
-                stemmed.push_str(" OR ");
-            }
-            stemmed.push_str(&stemmed_match_term(word));
+        let words = words.iter().take(MAX_FTS_TERMS).filter(|w| !w.is_empty());
+        let mut query = Self {
+            stemmed: Vec::new(),
+            raw: Vec::new(),
+        };
+        for word in words {
+            query.stemmed.push(stemmed_match_term(word));
             if fusion {
-                if !raw.is_empty() {
-                    raw.push_str(" OR ");
-                }
-                raw.push_str(&raw_match_term(word));
+                query.raw.extend(raw_match_terms(word));
             }
         }
-        Self { stemmed, raw }
+        query
     }
 }
 
+/// A MATCH expression for notes that hold any of the phrases.
+fn any_phrase(phrases: &[String]) -> String {
+    phrases.join(" OR ")
+}
+
+/// How deep to read each index when two rankings are fused. A deeper list
+/// lets fusion promote a winner of one channel that sits just past
+/// `max_results` in the other.
+fn fusion_depth(max_results: usize) -> usize {
+    max_results.saturating_mul(2).max(50)
+}
+
+/// Fuse two rankings of memory IDs by rank and keep the best `max_results`.
+fn fuse_rankings(porter: &[String], raw: &[String], max_results: usize) -> Vec<String> {
+    // RRF (Cormack 2009), k=60. Rank-based → no normalization across the
+    // two BM25 scales. Deterministic tie-break by id.
+    const RRF_K: f64 = 60.0;
+    let mut score: std::collections::HashMap<&str, f64> = std::collections::HashMap::new();
+    for list in [porter, raw] {
+        for (rank, id) in list.iter().enumerate() {
+            *score.entry(id).or_insert(0.0) += 1.0 / (RRF_K + (rank + 1) as f64);
+        }
+    }
+    let mut fused: Vec<(&str, f64)> = score.into_iter().collect();
+    fused.sort_by(|a, b| {
+        b.1.partial_cmp(&a.1)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then(a.0.cmp(b.0))
+    });
+    fused.truncate(max_results);
+    fused.into_iter().map(|(id, _)| id.to_owned()).collect()
+}
+
 /// Rank by words with BM25, over everything or within one wing. Notes already
-/// merged into a summary are left out.
+/// merged into a summary are left out. `restricted` is an index of only the
+/// notes a reader may see. [`encounter::recall`] mostly gives the same answer
+/// from memory and does not ask here.
 fn word_search(
     conn: &Connection,
     fusion: bool,
@@ -2150,64 +2198,40 @@ fn word_search(
 
     if !fusion && restricted.is_none() {
         let mut stmt = conn.prepare_cached(&search("memories_fts", WEIGHTS, &columns))?;
-        let limit = max_results as i64;
-        let mut bound: Vec<&dyn rusqlite::ToSql> = vec![&words.stemmed, &limit];
+        let (text, limit) = (any_phrase(&words.stemmed), max_results as i64);
+        let mut bound: Vec<&dyn rusqlite::ToSql> = vec![&text, &limit];
         bound.extend(wing.iter().map(|w| w as &dyn rusqlite::ToSql));
         let rows = stmt.query_map(bound.as_slice(), |row| memory_hit_from_row(row, 0))?;
         return Ok(rows.collect::<rusqlite::Result<_>>()?);
     }
 
     // ── Stemmed + unstemmed RRF fusion ──
-    // Pull a deeper list from each channel so fusion can promote a
-    // channel-specific winner that sits just past `max_results` in the
-    // other channel, then fuse by rank and take the top `max_results`.
-    let depth = if fusion {
-        (max_results.saturating_mul(2)).max(50)
-    } else {
-        max_results
+    let depth = match fusion {
+        true => fusion_depth(max_results),
+        false => max_results,
     };
     let depth = i64::try_from(depth).unwrap_or(i64::MAX);
     // Each channel's RESULT POSITION is the RRF input, so an
     // untiebroken channel ORDER BY perturbs the fused score for every
     // tied document — the `.then(a.0.cmp(&b.0))` below only breaks
     // ties in the fused score, one layer too late. Same `m.id` key.
-    let ranked_ids = |table: &str, weights: &str, query: &str| -> anyhow::Result<Vec<String>> {
-        let mut stmt = restricted
-            .unwrap_or(conn)
-            .prepare_cached(&search(table, weights, "m.id"))?;
-        let mut bound: Vec<&dyn rusqlite::ToSql> = vec![&query, &depth];
-        bound.extend(wing.iter().map(|w| w as &dyn rusqlite::ToSql));
-        let rows = stmt.query_map(bound.as_slice(), |r| r.get::<_, String>(0))?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
-    };
+    let ranked_ids =
+        |table: &str, weights: &str, phrases: &[String]| -> anyhow::Result<Vec<String>> {
+            let mut stmt = restricted
+                .unwrap_or(conn)
+                .prepare_cached(&search(table, weights, "m.id"))?;
+            let text = any_phrase(phrases);
+            let mut bound: Vec<&dyn rusqlite::ToSql> = vec![&text, &depth];
+            bound.extend(wing.iter().map(|w| w as &dyn rusqlite::ToSql));
+            let rows = stmt.query_map(bound.as_slice(), |r| r.get::<_, String>(0))?;
+            Ok(rows.collect::<rusqlite::Result<_>>()?)
+        };
     let porter = ranked_ids("memories_fts", WEIGHTS, &words.stemmed)?;
     if !fusion {
         return encounter::recall::fetch_ids(conn, &porter);
     }
     let raw = ranked_ids("memories_fts_raw", "", &words.raw)?;
-
-    // RRF (Cormack 2009), k=60. Rank-based → no normalization across the
-    // two BM25 scales. Deterministic tie-break by id.
-    const RRF_K: f64 = 60.0;
-    let mut score: std::collections::HashMap<String, f64> = std::collections::HashMap::new();
-    for list in [&porter, &raw] {
-        for (rank, id) in list.iter().enumerate() {
-            *score.entry(id.clone()).or_insert(0.0) += 1.0 / (RRF_K + (rank + 1) as f64);
-        }
-    }
-    let mut fused: Vec<(String, f64)> = score.into_iter().collect();
-    fused.sort_by(|a, b| {
-        b.1.partial_cmp(&a.1)
-            .unwrap_or(std::cmp::Ordering::Equal)
-            .then(a.0.cmp(&b.0))
-    });
-    fused.truncate(max_results);
-    if fused.is_empty() {
-        return Ok(Vec::new());
-    }
-
-    let ids: Vec<_> = fused.into_iter().map(|(id, _)| id).collect();
-    encounter::recall::fetch_ids(conn, &ids)
+    encounter::recall::fetch_ids(conn, &fuse_rankings(&porter, &raw, max_results))
 }
 
 /// Memories retrieved with `?1`, one row per stored pair and one per shared
@@ -3346,7 +3370,7 @@ impl MemoryStore for SqliteStore {
             // the FTS AFTER DELETE trigger.
             receipt.memory_rows =
                 tx.execute("DELETE FROM memories WHERE key = ?1", params![key])?;
-            self.clear_pattern_postings();
+            self.clear_kept_postings();
 
             // Keep the deleted memory's episode row honest: drop it when this
             // was its last memory, otherwise recount. (After the row delete so
@@ -4053,7 +4077,8 @@ impl MemoryStore for SqliteStore {
         Box::pin(async move {
             let conn = conn.lock().map_err(|e| anyhow::anyhow!("lock: {e}"))?;
             let sql = format!("SELECT {MEMORY_COLUMNS} FROM memories WHERE id = ?1");
-            match conn.query_row(&sql, params![id], memory_from_row) {
+            let mut stmt = conn.prepare_cached(&sql)?;
+            match stmt.query_row(params![id], memory_from_row) {
                 Ok(mem) => Ok(Some(mem)),
                 Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
                 Err(e) => Err(e.into()),

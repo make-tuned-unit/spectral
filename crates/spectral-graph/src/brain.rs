@@ -2558,7 +2558,7 @@ impl Brain {
         config: &RecallTopKConfig,
         visibility: Visibility,
     ) -> Result<Vec<spectral_ingest::MemoryHit>, Error> {
-        self.run_topk_fts(query, config, visibility, true, None)
+        self.run_topk_fts(query, config, visibility, Purpose::Recall, None)
     }
 
     /// Read-only candidate selection for turns with deferred feedback.
@@ -2568,7 +2568,7 @@ impl Brain {
         config: &RecallTopKConfig,
         visibility: Visibility,
     ) -> Result<Vec<spectral_ingest::MemoryHit>, Error> {
-        self.run_topk_fts(query, config, visibility, false, None)
+        self.run_topk_fts(query, config, visibility, Purpose::Turn, None)
     }
 
     /// A query in a turn must honor active-session and time exclusions
@@ -2580,7 +2580,7 @@ impl Brain {
         visibility: Visibility,
         context: &spectral_cascade::RecognitionContext,
     ) -> Result<Vec<MemoryHit>, Error> {
-        self.run_topk_fts(query, config, visibility, false, Some(context))
+        self.run_topk_fts(query, config, visibility, Purpose::Turn, Some(context))
     }
 
     fn run_topk_fts(
@@ -2588,7 +2588,7 @@ impl Brain {
         query: &str,
         config: &RecallTopKConfig,
         visibility: Visibility,
-        log_event: bool,
+        purpose: Purpose,
         context: Option<&spectral_cascade::RecognitionContext>,
     ) -> Result<Vec<spectral_ingest::MemoryHit>, Error> {
         // Sanitize: strip possessives / FTS5 special characters / short words.
@@ -2596,7 +2596,10 @@ impl Brain {
             self.sqlite
                 .recall_reader(visibility, ctx.now, ctx.session_id.as_deref())
         });
-        let reader = scoped.unwrap_or_else(|| self.sqlite.visible_reader(visibility));
+        let mut reader = scoped.unwrap_or_else(|| self.sqlite.visible_reader(visibility));
+        if matches!(purpose, Purpose::DeletionCheck) {
+            reader = reader.keeping_nothing();
+        }
         let words = self.fts_query_words(query, reader);
 
         if words.is_empty() {
@@ -2690,7 +2693,7 @@ impl Brain {
         // Best-effort retrieval event logging. Skipped read-only: recall
         // over a brain you don't own must not write your query metadata
         // into its store.
-        if log_event && !self.read_only {
+        if matches!(purpose, Purpose::Recall) && !self.read_only {
             let memory_ids: Vec<&str> = results.iter().map(|h| h.id.as_str()).collect();
             let event = spectral_ingest::RetrievalEvent {
                 query_hash: spectral_ingest::hash_query(query),
@@ -3332,11 +3335,14 @@ impl Brain {
             (VerificationStatus::VerifiedClear, residue())
         } else {
             // A verification probe is not a read by an agent. Never put a
-            // hash of the just-deleted content back in the retrieval log.
-            let recall_verification = match self.topk_candidates(
+            // hash of the just-deleted content back in the retrieval log,
+            // nor its words in memory.
+            let recall_verification = match self.run_topk_fts(
                 &content,
                 &RecallTopKConfig::default(),
                 Visibility::Private,
+                Purpose::DeletionCheck,
+                None,
             ) {
                 Ok(hits) if hits.iter().any(|h| h.key == key) => VerificationStatus::ResidualFound,
                 Ok(_) => VerificationStatus::VerifiedClear,
@@ -5613,6 +5619,13 @@ fn number_word_candidates(raw_query: &str, words: &[String]) -> Vec<String> {
         }
     }
     additions
+}
+
+/// What a word search is for. Only a recall is logged.
+enum Purpose {
+    Recall,
+    Turn,
+    DeletionCheck,
 }
 
 /// Sanitize a query into FTS terms.

@@ -74,7 +74,7 @@ impl SqliteStore {
         let rows = stmt.query_map(params![wing, cutoff], |row| row.get(0))?;
         let removed = rows.collect::<rusqlite::Result<Vec<_>>>()?;
         if !removed.is_empty() {
-            self.clear_pattern_postings();
+            self.clear_kept_postings();
         }
         Ok(removed)
     }

@@ -441,35 +441,68 @@ impl SqliteStore {
         before: DateTime<Utc>,
         active_session: Option<&str>,
     ) -> anyhow::Result<HashMap<String, LedgerOutcomeSummary>> {
+        self.read_ledger(keys, visibility, before, active_session, None)
+    }
+
+    /// What ranking needs of [Self::ledger_outcomes_for_keys], without
+    /// reading every delivery these sources ever had. Uses of a source that
+    /// no session rejected are counted up to `enough` sessions. Ignored
+    /// sessions are not counted at all.
+    #[doc(hidden)]
+    pub fn ledger_verdicts_for_keys(
+        &self,
+        keys: &[&str],
+        visibility: Visibility,
+        before: DateTime<Utc>,
+        active_session: Option<&str>,
+        enough: usize,
+    ) -> anyhow::Result<HashMap<String, LedgerOutcomeSummary>> {
+        // A read-only file from before the use clock lacks its index.
+        let enough = self.has_use_clock.then_some(enough);
+        self.read_ledger(keys, visibility, before, active_session, enough)
+    }
+
+    fn read_ledger(
+        &self,
+        keys: &[&str],
+        visibility: Visibility,
+        before: DateTime<Utc>,
+        active_session: Option<&str>,
+        enough: Option<usize>,
+    ) -> anyhow::Result<HashMap<String, LedgerOutcomeSummary>> {
+        let mut out = HashMap::new();
         if keys.is_empty() {
-            return Ok(HashMap::new());
+            return Ok(out);
         }
         let conn = self.read_conn();
         let conn = conn.lock().map_err(|e| anyhow::anyhow!("lock: {e}"))?;
         if !has_ledger_entries(&conn)? {
-            return Ok(HashMap::new());
+            return Ok(out);
         }
 
         // IDs are opaque. Trimming the value changes which session is excluded.
         let active = active_session.filter(|s| !s.trim().is_empty());
-        let mut out = HashMap::new();
-        let mut stmt = conn.prepare_cached(self.ledger_summary_sql())?;
-        let mut rows = stmt.query(params![
-            visibility_rank(visibility),
-            active,
-            connection_cutoff(before),
-            serde_json::to_string(keys)?,
-        ])?;
+        let (rank, cutoff) = (visibility_rank(visibility), connection_cutoff(before));
+        let keys = serde_json::to_string(keys)?;
+        let queries = self.ledger_queries();
+        let mut stmt = conn.prepare_cached(match enough {
+            Some(_) => &queries.verdicts,
+            None => &queries.summary,
+        })?;
+        let mut rows = match enough {
+            Some(enough) => stmt.query(params![rank, active, cutoff, keys, enough])?,
+            None => stmt.query(params![rank, active, cutoff, keys])?,
+        };
         while let Some(row) = rows.next()? {
-            out.insert(
-                row.get(0)?,
-                LedgerOutcomeSummary {
-                    used_sessions: row.get(1)?,
-                    wrong_sessions: row.get(2)?,
-                    mixed_sessions: row.get(3)?,
-                    ignored_sessions: row.get(4)?,
-                },
-            );
+            let summary = LedgerOutcomeSummary {
+                used_sessions: row.get(1)?,
+                wrong_sessions: row.get(2)?,
+                mixed_sessions: row.get(3)?,
+                ignored_sessions: row.get(4)?,
+            };
+            if summary != LedgerOutcomeSummary::default() {
+                out.insert(row.get(0)?, summary);
+            }
         }
         Ok(out)
     }
@@ -488,7 +521,7 @@ impl SqliteStore {
             return Ok(HashSet::new());
         }
         let active = active_session.filter(|s| !s.trim().is_empty());
-        let mut stmt = conn.prepare_cached(&self.ledger_queries().1)?;
+        let mut stmt = conn.prepare_cached(&self.ledger_queries().disputed)?;
         let rows = stmt.query_map(
             params![
                 visibility_rank(visibility),
@@ -543,7 +576,7 @@ impl SqliteStore {
             return Ok(HashMap::new());
         }
         let active = active_session.filter(|s| !s.trim().is_empty());
-        let mut stmt = conn.prepare_cached(&self.ledger_queries().2)?;
+        let mut stmt = conn.prepare_cached(&self.ledger_queries().records)?;
         let mut rows = stmt.query(params![
             visibility_rank(visibility),
             active,
@@ -578,14 +611,10 @@ impl SqliteStore {
         Ok(out)
     }
 
-    fn ledger_summary_sql(&self) -> &'static str {
-        &self.ledger_queries().0
-    }
-
-    fn ledger_queries(&self) -> &'static (String, String, String) {
+    fn ledger_queries(&self) -> &'static LedgerQueries {
         use std::sync::OnceLock;
-        static OBSERVED: OnceLock<(String, String, String)> = OnceLock::new();
-        static LEGACY: OnceLock<(String, String, String)> = OnceLock::new();
+        static OBSERVED: OnceLock<LedgerQueries> = OnceLock::new();
+        static LEGACY: OnceLock<LedgerQueries> = OnceLock::new();
         let cache = if self.has_observed_at {
             &OBSERVED
         } else {
@@ -603,20 +632,25 @@ impl SqliteStore {
             let tables = "FROM turn_members t
                     JOIN turn_events e USING(occurrence_id)
                     JOIN memories m ON m.id = t.memory_id AND m.content_hash = t.delivered_hash";
-            let eligible = format!(
-                "t.scope_rank >= ?1 AND {VIS_RANK_SQL} >= ?1
-                      AND e.voided_at IS NULL AND e.committed_at IS NOT NULL
+            let reported = |observed: &str| {
+                format!(
+                    "t.scope_rank >= ?1 AND e.voided_at IS NULL AND e.committed_at IS NOT NULL
                       AND (?2 IS NULL OR e.session_id IS NULL OR e.session_id <> ?2)
                       AND {observed} <= {delivered} AND {delivered} <= {committed}
-                      AND {committed} < ?3 AND {since} <= ?3 AND ?3 < {until}"
-            );
+                      AND {committed} < ?3"
+                )
+            };
+            let since_observed = reported(&observed);
+            let current = format!("{VIS_RANK_SQL} >= ?1 AND {since} <= ?3 AND ?3 < {until}");
+            let eligible = format!("{since_observed} AND {current}");
+            const BUCKET: &str =
+                "CASE WHEN e.session_id IS NOT NULL AND length(trim(e.session_id)) > 0
+                      THEN 's:' || e.session_id
+                      ELSE 'o:' || e.occurrence_id
+                 END";
             let summary = format!(
                 "WITH sessions AS (
-                    SELECT m.key AS mem_key,
-                           CASE WHEN e.session_id IS NOT NULL AND length(trim(e.session_id)) > 0
-                                THEN 's:' || e.session_id
-                                ELSE 'o:' || e.occurrence_id
-                           END AS bucket,
+                    SELECT m.key AS mem_key, {BUCKET} AS bucket,
                            MAX(CASE WHEN t.outcome = 'used' THEN 1 ELSE 0 END) AS has_u,
                            MAX(CASE WHEN t.outcome = 'wrong' THEN 1 ELSE 0 END) AS has_w,
                            MAX(CASE WHEN t.outcome = 'ignored' THEN 1 ELSE 0 END) AS has_i
@@ -632,6 +666,47 @@ impl SqliteStore {
                         SUM(CASE WHEN has_u = 1 AND has_w = 1 THEN 1 ELSE 0 END),
                         SUM(CASE WHEN has_i = 1 AND has_u = 0 AND has_w = 0 THEN 1 ELSE 0 END)
                  FROM sessions
+                 GROUP BY mem_key"
+            );
+            // The same without ignored sessions, and with a limit ?5 on the
+            // uses of a source that nobody rejected. Most deliveries of a
+            // ledger that has seen much use were never reported or ignored.
+            // The two indexes lead past them. Every ID is at least '': that
+            // bound only makes SQLite prefer the index that starts with the
+            // memory to an old one on the outcome alone.
+            const LEDGER: &str = "turn_members t CROSS JOIN turn_events e USING(occurrence_id)";
+            const USED: &str = "t.memory_id = m.id AND t.delivered_hash = m.content_hash
+                      AND t.used_at_utc > '' AND +t.outcome = 'used'";
+            const WRONG: &str = "t.memory_id = m.id AND t.delivered_hash = m.content_hash
+                      AND t.occurrence_id >= '' AND t.outcome = 'wrong'";
+            let since_seen = reported("m.observed");
+            let verdicts = format!(
+                "WITH notes AS MATERIALIZED (
+                    SELECT m.id, m.key, m.content_hash, {observed} AS observed,
+                           EXISTS (SELECT 1 FROM {LEDGER}
+                                   WHERE {WRONG} AND {since_observed}) AS rejected
+                    FROM memories m
+                    WHERE m.key IN (SELECT value FROM json_each(?4) WHERE value <> '')
+                      AND {current}
+                 )
+                 SELECT m.key,
+                        (SELECT COUNT(*) FROM (
+                            SELECT DISTINCT {BUCKET} FROM {LEDGER}
+                            WHERE {USED} AND {since_seen} LIMIT ?5)),
+                        0, 0, 0
+                 FROM notes m WHERE NOT m.rejected
+                 UNION ALL
+                 SELECT mem_key, SUM(has_u AND NOT has_w), SUM(has_w AND NOT has_u),
+                        SUM(has_u AND has_w), 0
+                 FROM (SELECT mem_key, MAX(used) AS has_u, MAX(NOT used) AS has_w
+                       FROM (SELECT m.key AS mem_key, {BUCKET} AS bucket, 1 AS used
+                             FROM notes m CROSS JOIN {LEDGER}
+                             WHERE m.rejected AND {USED} AND {since_seen}
+                             UNION ALL
+                             SELECT m.key, {BUCKET}, 0
+                             FROM notes m CROSS JOIN {LEDGER}
+                             WHERE m.rejected AND {WRONG} AND {since_seen})
+                       GROUP BY mem_key, bucket)
                  GROUP BY mem_key"
             );
             let disputed = format!(
@@ -726,9 +801,21 @@ impl SqliteStore {
                  FROM marks k JOIN runs USING(mem_key)
                  GROUP BY k.mem_key"
             );
-            (summary, disputed, records)
+            LedgerQueries {
+                summary,
+                verdicts,
+                disputed,
+                records,
+            }
         })
     }
+}
+
+struct LedgerQueries {
+    summary: String,
+    verdicts: String,
+    disputed: String,
+    records: String,
 }
 
 fn has_ledger_entries(conn: &Connection) -> anyhow::Result<bool> {
@@ -747,12 +834,13 @@ fn has_ledger_entries(conn: &Connection) -> anyhow::Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sqlite_store::{parse_store_time, VALID_TO_SENTINEL};
 
     #[test]
     fn disputed_lookup_uses_the_partial_index() -> anyhow::Result<()> {
         let store = SqliteStore::open_in_memory()?;
         let conn = store.conn();
-        let sql = format!("EXPLAIN QUERY PLAN {}", store.ledger_queries().1);
+        let sql = format!("EXPLAIN QUERY PLAN {}", store.ledger_queries().disputed);
         let plan = conn
             .prepare(&sql)?
             .query_map(params![3, "live", "2025-06-01 00:00:00"], |r| {
@@ -768,7 +856,7 @@ mod tests {
     fn ledger_summary_seeks_only_the_requested_memories_and_their_receipts() -> anyhow::Result<()> {
         let store = SqliteStore::open_in_memory()?;
         let conn = store.conn();
-        let sql = format!("EXPLAIN QUERY PLAN {}", store.ledger_summary_sql());
+        let sql = format!("EXPLAIN QUERY PLAN {}", store.ledger_queries().summary);
         for old_schema in [false, true] {
             if old_schema {
                 conn.execute_batch(
@@ -798,10 +886,196 @@ mod tests {
     }
 
     #[test]
+    fn verdicts_agree_with_the_full_summary() -> anyhow::Result<()> {
+        let store = SqliteStore::open_in_memory()?;
+        let mut seed = 0x9E37_79B9_7F4A_7C15_u64;
+        let mut pick = |n: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 20) as usize % n
+        };
+        let clock = |hour: usize| format!("2025-01-{:02}T{:02}:00:00Z", 1 + hour / 24, hour % 24);
+        let keys = ["m0", "m1", "m2", "m3", "m4", "m5", "absent", ""];
+        // Uses below and above the limit, plain rejections, contradictions.
+        let mut seen = [0; 4];
+        for _ in 0..50 {
+            {
+                let conn = store.conn();
+                conn.execute_batch("DELETE FROM turn_events; DELETE FROM memories;")?;
+                for (m, key) in keys.iter().take(6).enumerate() {
+                    let until = [VALID_TO_SENTINEL.to_owned(), clock(100 + pick(100))];
+                    conn.execute(
+                        "INSERT INTO memories(id,key,content,visibility,content_hash,created_at,valid_to)
+                         VALUES(?1,?2,'text',?3,'h',?4,?5)",
+                        params![
+                            format!("id{m}"),
+                            key,
+                            ["private", "team", "public"][pick(3)],
+                            clock(pick(60)),
+                            until[usize::from(pick(6) == 0)],
+                        ],
+                    )?;
+                }
+                for n in 0..60 {
+                    let (turn, at) = (format!("t{n:02}"), 40 + pick(100));
+                    let session = [None, Some(String::new()), Some(" ".into())];
+                    let session = match pick(8) {
+                        none @ 0..=2 => session[none].clone(),
+                        _ => Some(format!("run-{}", pick(12))),
+                    };
+                    let committed = (pick(8) > 0).then(|| clock(at + pick(12)));
+                    // Reports arrive before or after the delivery closes.
+                    let early = pick(2) == 0;
+                    conn.execute(
+                        "INSERT INTO turn_events(occurrence_id,delivery_digest,session_id,policy,
+                             delivered_at,committed_at,voided_at)
+                         VALUES(?1,'d',?2,'p',?3,?4,?5)",
+                        params![
+                            turn,
+                            session,
+                            clock(at),
+                            committed.as_ref().filter(|_| early),
+                            (pick(10) == 0).then(|| clock(at + 1)),
+                        ],
+                    )?;
+                    for (m, key) in keys.iter().take(6).enumerate() {
+                        let outcome = match pick(6) {
+                            0 => continue,
+                            1 if m % 2 == 0 => "wrong",
+                            1 | 2 => "ignored",
+                            3 => "unreported",
+                            _ => "used",
+                        };
+                        conn.execute(
+                            "INSERT INTO turn_members(occurrence_id,rank,memory_id,memory_key,
+                                 outcome,delivered_hash,scope_rank)
+                             VALUES(?1,?2,?3,?4,?5,?6,?7)",
+                            params![
+                                turn,
+                                m,
+                                format!("id{m}"),
+                                key,
+                                outcome,
+                                ["h", "h", "h", "old"][pick(4)],
+                                pick(4),
+                            ],
+                        )?;
+                    }
+                    if !early {
+                        conn.execute(
+                            "UPDATE turn_events SET committed_at=?2 WHERE occurrence_id=?1",
+                            params![turn, committed],
+                        )?;
+                    }
+                }
+            }
+            let before = parse_store_time(&clock(80 + pick(80))).unwrap();
+            for scope in [Visibility::Private, Visibility::Team, Visibility::Public] {
+                for live in [None, Some("run-3"), Some(" ")] {
+                    let full = store.ledger_outcomes_for_keys(&keys, scope, before, live)?;
+                    for enough in [1, 2, 3, 1000] {
+                        let verdicts =
+                            store.ledger_verdicts_for_keys(&keys, scope, before, live, enough)?;
+                        for key in keys {
+                            let full = full.get(key).copied().unwrap_or_default();
+                            let known = full.used_sessions.min(enough);
+                            let rejected = full.wrong_sessions + full.mixed_sessions > 0;
+                            let expected = LedgerOutcomeSummary {
+                                used_sessions: if rejected { full.used_sessions } else { known },
+                                ignored_sessions: 0,
+                                ..full
+                            };
+                            assert_eq!(
+                                verdicts.get(key).copied().unwrap_or_default(),
+                                expected,
+                                "{key} {scope:?} {live:?} {enough}"
+                            );
+                            seen[0] += usize::from(!rejected && known > 0 && known < enough);
+                            seen[1] += usize::from(!rejected && full.used_sessions > enough);
+                            seen[2] += usize::from(full.wrong_sessions > 0);
+                            seen[3] += usize::from(full.mixed_sessions > 0);
+                        }
+                    }
+                }
+            }
+        }
+        assert!(seen.iter().all(|n| *n > 500), "{seen:?}");
+        Ok(())
+    }
+
+    /// Ranking must not get slower with every delivery there ever was.
+    #[test]
+    fn verdicts_take_no_more_work_after_long_use() -> anyhow::Result<()> {
+        let store = SqliteStore::open_in_memory()?;
+        let conn = store.conn();
+        conn.execute_batch(
+            "INSERT INTO memories(id,key,content,visibility,content_hash,created_at)
+             VALUES('good','good','text','team','h','2025-01-01T00:00:00Z'),
+                   ('bad','bad','text','team','h','2025-01-01T00:00:00Z'),
+                   ('other','other','text','team','h','2025-01-01T00:00:00Z')",
+        )?;
+        let deliver = |id: &str, outcome: &str, turns: std::ops::Range<usize>| {
+            turns.into_iter().try_for_each(|n| -> anyhow::Result<()> {
+                let turn = format!("{id} {outcome} {n:04}");
+                conn.execute(
+                    "INSERT INTO turn_events(occurrence_id,delivery_digest,session_id,policy,
+                         delivered_at,committed_at)
+                     VALUES(?1,'d',?1,'p','2025-01-02T00:00:00Z','2025-01-02T01:00:00Z')",
+                    [&turn],
+                )?;
+                conn.execute(
+                    "INSERT INTO turn_members(occurrence_id,rank,memory_id,memory_key,outcome,
+                         delivered_hash,scope_rank)
+                     VALUES(?1,0,?2,?2,?3,'h',3)",
+                    [&turn, id, outcome],
+                )?;
+                Ok(())
+            })
+        };
+        let steps = || -> anyhow::Result<i32> {
+            let mut stmt = conn.prepare(&store.ledger_queries().verdicts)?;
+            let mut found = stmt
+                .query_map(
+                    params![0, "live", "2025-06-01 00:00:00", r#"["good","bad"]"#, 3],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )?
+                .collect::<rusqlite::Result<Vec<(String, usize, usize)>>>()?;
+            found.sort();
+            assert_eq!(found, [("bad".into(), 4, 4), ("good".into(), 3, 0)]);
+            Ok(stmt.get_status(rusqlite::StatementStatus::VmStep))
+        };
+        for id in ["good", "bad", "other"] {
+            for outcome in ["used", "ignored", "unreported", "wrong"] {
+                if (id, outcome) != ("good", "wrong") {
+                    deliver(id, outcome, 0..4)?;
+                }
+            }
+        }
+        let few = steps()?;
+        for (id, outcome) in [
+            ("good", "used"),
+            ("good", "ignored"),
+            ("good", "unreported"),
+            ("bad", "ignored"),
+            ("bad", "unreported"),
+            ("other", "used"),
+            ("other", "wrong"),
+        ] {
+            deliver(id, outcome, 4..400)?;
+            assert_eq!(steps()?, few, "after more of {id} {outcome}");
+        }
+        // An older program can put its index on the outcome alone back.
+        conn.execute_batch("CREATE INDEX idx_turn_members_outcome ON turn_members(outcome)")?;
+        assert_eq!(steps()?, few);
+        Ok(())
+    }
+
+    #[test]
     fn dispute_records_seek_only_the_requested_memories_and_their_receipts() -> anyhow::Result<()> {
         let store = SqliteStore::open_in_memory()?;
         let conn = store.conn();
-        let sql = format!("EXPLAIN QUERY PLAN {}", store.ledger_queries().2);
+        let sql = format!("EXPLAIN QUERY PLAN {}", store.ledger_queries().records);
         let window = [0_u8; 32];
         // A pre-upgrade index on the outcome alone must not drive the join.
         for old_schema in [false, true] {
@@ -843,7 +1117,6 @@ mod tests {
     /// The function alone, then every ledger read with it and without it.
     #[test]
     fn the_fast_clock_changes_no_answer() -> anyhow::Result<()> {
-        use super::super::super::parse_store_time;
         use super::super::utc_sql;
         use rusqlite::functions::FunctionFlags;
         let store = SqliteStore::open_in_memory()?;
@@ -1041,7 +1314,7 @@ mod tests {
                 |_| Ok(None::<String>),
             )?;
             let old = read()?;
-            super::super::register_utc(&store.conn())?;
+            super::super::set_up_connection(&store.conn())?;
             assert_eq!(new, old);
             for (count, text) in seen.iter_mut().zip(&new) {
                 *count += usize::from(!text.is_empty());

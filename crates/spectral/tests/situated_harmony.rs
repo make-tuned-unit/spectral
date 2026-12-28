@@ -138,6 +138,49 @@ fn a_repeated_situation_can_recover_a_missing_source_before_packing() -> anyhow:
     Ok(())
 }
 
+/// Ranking stops counting uses where no more of them can change a score.
+/// Neither a precedent nor the counts shown to the caller may be cut short.
+#[test]
+fn every_use_that_matters_is_counted() -> anyhow::Result<()> {
+    let dir = TempDir::new()?;
+    let brain = fixture(&dir)?;
+    let ask = |steps: &[&str], shown: bool| {
+        let mut request = live(steps, "live");
+        request.query = Some("cobalt spindle");
+        let words_and_reports = HarmonyConfig {
+            enable_ledger_veto: true,
+            ..HarmonyConfig::lexical_only()
+        };
+        let plan =
+            brain
+                .prepare_turn(&request)
+                .with_situated_harmony(None, words_and_reports, 1, 500);
+        match shown {
+            true => plan.with_ledger_outcomes().deliver(),
+            false => plan.deliver(),
+        }
+    };
+    let elsewhere = ["inspect hinge", "close hatch"];
+    let score = || -> anyhow::Result<f64> {
+        let found = ask(&elsewhere, false)?.harmony.remove(0);
+        assert_eq!((found.key.as_str(), found.situation), ("guide", None));
+        Ok(found.fused_score)
+    };
+    let unused = score()?;
+    for uses in 1..=5 {
+        report(&brain, A, &format!("run {uses}"), "guide", Used, Public)?;
+        let bonus = 1.0 + 0.14 * f64::from(uses.min(3)).ln_1p();
+        let ratio = score()? / unused;
+        assert!((ratio - bonus).abs() < 1e-9, "{uses} uses: {ratio}");
+        let precedent = ask(A, false)?.harmony[0].situation.unwrap();
+        assert_eq!(precedent.used_sessions, uses as usize);
+    }
+    report(&brain, A, "run 6", "guide", Ignored, Public)?;
+    let shown = &ask(&elsewhere, true)?.outcome_adjustments[0];
+    assert_eq!((shown.used_sessions, shown.ignored_sessions), (5, 1));
+    Ok(())
+}
+
 #[test]
 fn a_template_requires_independent_support_and_yields_to_exact_reports() -> anyhow::Result<()> {
     let dir = TempDir::new()?;

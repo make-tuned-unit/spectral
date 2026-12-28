@@ -954,9 +954,13 @@ fn utc_read(column: &str) -> String {
     format!("COALESCE(spectral_utc({column}), {})", utc_sql(column))
 }
 
-/// Every connection of the store needs this before its first ledger read.
-pub(super) fn register_utc(conn: &rusqlite::Connection) -> rusqlite::Result<()> {
-    use rusqlite::{functions::FunctionFlags, types::ValueRef};
+/// Every connection of the store needs this before its first query.
+pub(super) fn set_up_connection(conn: &rusqlite::Connection) -> rusqlite::Result<()> {
+    use rusqlite::{config::DbConfig, functions::FunctionFlags, types::ValueRef};
+    // A plan that may depend on bound values is out of date with each new
+    // one. SQLite then compiles a kept statement again on every run, which
+    // for `LIMIT ?` can cost more than the query itself.
+    conn.set_db_config(DbConfig::SQLITE_DBCONFIG_ENABLE_QPSG, true)?;
     conn.create_scalar_function(
         "spectral_utc",
         1,
@@ -1290,6 +1294,39 @@ impl SqliteStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// SQLite may compile a kept statement again for every new value of a
+    /// parameter, which can cost more than the query.
+    #[test]
+    fn a_kept_statement_is_compiled_once() -> anyhow::Result<()> {
+        use crate::sqlite_store::SqliteStoreConfig;
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("memory.db");
+        let read_only = SqliteStoreConfig {
+            read_only: true,
+            ..Default::default()
+        };
+        let stores = [
+            SqliteStore::open(&path)?,
+            SqliteStore::open_with_config(&path, &read_only)?,
+            SqliteStore::open_in_memory()?,
+        ];
+        assert!(!stores[0].readers.is_empty());
+        let query = "SELECT id FROM memories ORDER BY id LIMIT ?1";
+        for conn in stores
+            .iter()
+            .flat_map(|s| s.readers.iter().chain([&s.conn]))
+        {
+            let conn = conn.lock().unwrap();
+            for limit in 1..9 {
+                conn.prepare_cached(query)?.exists([limit])?;
+            }
+            let kept = conn.prepare_cached(query)?;
+            assert_eq!(kept.get_status(rusqlite::StatementStatus::Run), 8);
+            assert_eq!(kept.get_status(rusqlite::StatementStatus::RePrepare), 0);
+        }
+        Ok(())
+    }
 
     #[test]
     fn co_use_probe_starts_at_the_anchor_and_follows_only_its_turns() -> anyhow::Result<()> {

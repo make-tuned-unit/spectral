@@ -6,16 +6,19 @@ use super::{
     pick_ranked, ConversationIndex, ConversationMatch, ConversationQuery, DebiasBasis,
     EvidenceSelection, Posting, MAX_DEBIAS_COMPONENTS,
 };
+use spectral_core::text::split_label;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, OnceLock};
 
 mod clarifications;
 mod details;
 mod followups;
+mod words;
 pub(crate) use clarifications::dialogue_flags;
 pub use clarifications::ClarificationWitness;
 pub use details::ExchangeDetail;
 pub use followups::FollowUpWitness;
+pub(crate) use words::Words;
 
 /// Names from an operation that the caller has independently selected.
 /// Supply only the operation and required input names, never guessed
@@ -231,7 +234,7 @@ pub(super) enum Reply {
 
 impl Reply {
     pub(super) fn parse(text: &str) -> Option<Self> {
-        let (label, _) = text.split_once(": ")?;
+        let (label, _) = split_label(text)?;
         if label.eq_ignore_ascii_case("assistant") || label.eq_ignore_ascii_case("agent") {
             Some(Self::Assistant)
         } else if label.eq_ignore_ascii_case("tool") || label.eq_ignore_ascii_case("tool call") {

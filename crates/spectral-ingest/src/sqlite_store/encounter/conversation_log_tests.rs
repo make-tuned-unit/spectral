@@ -219,6 +219,138 @@ fn a_write_by_another_handle_or_an_old_stamp_reads_every_row() -> Result<()> {
     Ok(())
 }
 
+/// A first build takes its rows in one scan, a refresh in up to three.
+#[test]
+fn a_first_build_takes_any_time_a_row_can_hold() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("brain.db");
+    let store = SqliteStore::open(&path)?;
+    let other = SqliteStore::open(&path)?;
+    let add = |key: &str, created: &str, from: Option<&str>, to: &str| -> Result<()> {
+        let content = format!("Ana: the ferry leaves from pier {key}");
+        let hash = blake3::hash(content.as_bytes()).to_hex().to_string();
+        other.conn.lock().unwrap().execute(
+            "INSERT INTO memories(id, key, content, created_at, valid_from, valid_to, content_hash)
+             VALUES (?1, ?1, ?2, ?3, ?4, ?5, ?6)",
+            params![key, content, created, from, to, hash],
+        )?;
+        Ok(())
+    };
+    add("first", "2025-05-01T09:00:00Z", None, VALID_TO_SENTINEL)?;
+    let now = parse_store_time("2025-06-01T00:00:00Z").expect("a time");
+    let mut refreshed = store.conversation_index(Visibility::Private, now, None)?;
+    assert_eq!(refreshed.len(), 1);
+    let created = [
+        "2025-05-01T09:00:00Z",
+        "2025-05-01 09:00:00",
+        "2025-05-01T09:00:00.123456789+00:00",
+        "2025-05-01T11:30:00+02:00",
+        "2025-05-01T09:00:00.5z",
+        "2025-05-01",
+        "2025-06-01T00:00:00Z",
+        "2025-06-01T00:00:00.000000001Z",
+        "2025-02-30T00:00:00Z",
+        "soon",
+        "",
+    ];
+    let from = [
+        None,
+        Some("2025-05-31T23:59:59Z"),
+        Some("2025-06-01T01:00:00+01:00"),
+        Some("later"),
+    ];
+    let to = [
+        VALID_TO_SENTINEL,
+        "2025-06-01T00:00:00.000Z",
+        "2025-06-01T09:00:00+05:30",
+        "never",
+    ];
+    for (i, created) in created.iter().enumerate() {
+        for (j, from) in from.iter().enumerate() {
+            for (k, to) in to.iter().enumerate() {
+                add(&format!("k{i}-{j}-{k}"), created, *from, to)?;
+            }
+        }
+    }
+    let first = store.conversation_index(Visibility::Private, now, None)?;
+    store.refresh_conversation_index(&mut refreshed, now)?;
+    assert_eq!(first.describe(), refreshed.describe());
+    let valid: usize = store.conn.lock().unwrap().query_row(
+        &format!(
+            "SELECT count(*) FROM memories m WHERE max({}, {}) <= ?1 AND ?1 < {}",
+            dialogue_start(store.observation_time()),
+            dialogue_start("COALESCE(m.valid_from,m.created_at)"),
+            dialogue_end("m.valid_to"),
+        ),
+        [connection_cutoff(now)],
+        |r| r.get(0),
+    )?;
+    assert_eq!(first.len(), valid);
+    // Seven of these clocks can be read and have come, as have three of the
+    // starts. Two of the ends are still to come.
+    assert_eq!(valid, 1 + 7 * 3 * 2);
+    Ok(())
+}
+
+#[test]
+fn plain_times_are_worked_out_as_sqlite_does() -> Result<()> {
+    let mut state = 0x9E37_79B9_7F4A_7C15u64;
+    let mut pick = |n: usize| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        (state >> 33) as usize % n
+    };
+    // Mostly clocks this store could write, some that are nearly right.
+    let mut clock = || {
+        let odd = usize::from(pick(6) == 0);
+        let year = [2025, 2024, 1900, 2000, 0, 9999, pick(10_000)][pick(7)];
+        let (month, day) = (1 - odd + pick(12 + 2 * odd), 1 - odd + pick(31 + 2 * odd));
+        let (hour, minute, second) = (pick(24 + odd), pick(60 + odd), pick(60 + odd));
+        let between = ["T", " ", "t"][pick(2 + odd)];
+        let digits = pick(1_000_000_000).to_string().repeat(2);
+        let digits = &digits[..1 - odd + pick(digits.len())];
+        let fraction = [String::new(), format!(".{digits}")];
+        let zones = ["", "Z", "+00:00", "+00:00", "-00:00", "+05:30", "z", "Z "];
+        let (fraction, zone) = (&fraction[pick(2)], zones[pick(4 + 4 * odd)]);
+        format!("{year:04}-{month:02}-{day:02}{between}{hour:02}:{minute:02}:{second:02}{fraction}{zone}")
+    };
+    let conn = rusqlite::Connection::open_in_memory()?;
+    let (observed, start) = (dialogue_start("m.a"), dialogue_start("m.b"));
+    let mut read = conn.prepare(&format!(
+        "SELECT m.a, max({observed}, {start}), {} FROM (SELECT ?1 AS a, ?2 AS b, ?3 AS c) m",
+        dialogue_end("m.c")
+    ))?;
+    let mut plain = 0;
+    for i in 0..20_000 {
+        let observed = clock();
+        let start = if i % 3 == 0 {
+            observed.clone()
+        } else {
+            clock()
+        };
+        let end = if i % 2 == 0 {
+            VALID_TO_SENTINEL.to_owned()
+        } else {
+            clock()
+        };
+        let raw = [&observed, &start, &end].map(|time| ValueRef::from(time.as_str()));
+        let (mut quick, mut slow) = (RowTimes::of(raw), RowTimes::of(raw));
+        let mut rows = read.query([&observed, &start, &end])?;
+        work(&mut slow, rows.next()?.expect("one row"), 0)?;
+        if quick.work_plain() {
+            plain += 1;
+            assert_eq!(quick.at, slow.at, "{raw:?}");
+            assert_eq!(quick.enters, slow.enters, "{raw:?}");
+            assert_eq!(quick.leaves, slow.leaves, "{raw:?}");
+        } else {
+            assert!(quick.at.is_none() && quick.enters.is_none() && quick.leaves.is_none());
+        }
+    }
+    assert!((8_000..18_000).contains(&plain), "{plain}");
+    Ok(())
+}
+
 #[tokio::test]
 async fn a_deleted_key_never_stays_in_the_change_log() -> Result<()> {
     use crate::MemoryStore;

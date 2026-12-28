@@ -107,8 +107,15 @@ impl SqliteStore {
         Ok(result)
     }
 
-    pub(crate) fn clear_pattern_postings(&self) {
+    /// Keep nothing in memory that was read from a deleted note.
+    pub(crate) fn clear_kept_postings(&self) {
         self.pattern_postings
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        self.kept_words().take();
+        // Deletions leave the next read no way to patch this either.
+        self.recall_projection
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .take();

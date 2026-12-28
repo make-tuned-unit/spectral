@@ -1260,7 +1260,18 @@ impl Brain {
                 keys.extend(hit.reply_keys());
             }
             keys.extend(priors.iter().map(|&(key, _)| key));
-            self.ledger_outcomes_for_keys(&keys, visibility, context)
+            if deferred.is_some() {
+                return self.ledger_outcomes_for_keys(&keys, visibility, context);
+            }
+            // Three uses earn the full bonus, and a precedent only needs as
+            // many as it counts itself. No score depends on more.
+            let counted = priors.iter().map(|(_, prior)| prior.used_sessions);
+            let enough = counted.max().unwrap_or(0).max(3);
+            self.flush_turn_deliveries()?;
+            let session = context.session_id.as_deref();
+            self.sqlite
+                .ledger_verdicts_for_keys(&keys, visibility, context.now, session, enough)
+                .map_err(schema)
         };
         let mut ledger_outcomes = read_ledger(&acr_hits)?;
         let disputed_in = |ledger: &HashMap<String, LedgerOutcomeSummary>, key: &str| {
