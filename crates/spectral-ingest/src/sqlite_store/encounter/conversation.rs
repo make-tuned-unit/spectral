@@ -9,13 +9,15 @@ use crate::document::{
     Body, ConstellationHit, ConversationChanges, ConversationIndex, ConversationMatch,
     ConversationQuery, Embedder, KnownRow,
 };
+use crate::sqlite_store::VALID_TO_SENTINEL;
 use crate::MemoryHit;
 use anyhow::Result;
 use chrono::{DateTime, Utc};
 use rusqlite::types::{Value, ValueRef};
 use rusqlite::{params, OptionalExtension};
 use spectral_core::visibility::Visibility;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::ops::Bound::{Excluded, Included, Unbounded};
 use std::sync::{Arc, Mutex, Weak};
 
 /// The interval over which the same rows stay eligible at this revision.
@@ -26,6 +28,70 @@ pub(crate) struct ConversationStamp {
     revision: (u64, i64, u64),
     since: Option<String>,
     until: Option<String>,
+    floor: String,
+    boundaries: BTreeMap<String, HashSet<String>>,
+}
+
+impl ConversationStamp {
+    // Allow nearby requests to arrive out of order.
+    fn history_floor(before: DateTime<Utc>) -> String {
+        connection_cutoff(
+            before
+                .checked_sub_signed(chrono::Duration::minutes(5))
+                .unwrap_or(before),
+        )
+    }
+
+    fn track(&mut self, key: &str, times: &RowTimes, end: &str) {
+        for t in times.moments() {
+            if t > self.floor.as_str() && t != end {
+                self.boundaries
+                    .entry(t.to_owned())
+                    .or_default()
+                    .insert(key.to_owned());
+            }
+        }
+    }
+
+    fn untrack(&mut self, key: &str, times: &RowTimes) {
+        for t in times.moments() {
+            if let Some(keys) = self.boundaries.get_mut(t) {
+                keys.remove(key);
+                if keys.is_empty() {
+                    self.boundaries.remove(t);
+                }
+            }
+        }
+    }
+
+    fn interval(&mut self, cutoff: &str, end: &str) {
+        // Only discard old crossings after applying them to the index.
+        if let Some(floor) = parse_store_time(cutoff).map(Self::history_floor) {
+            if floor > self.floor {
+                self.floor = floor;
+                while self
+                    .boundaries
+                    .first_key_value()
+                    .is_some_and(|(t, _)| t <= &self.floor)
+                {
+                    self.boundaries.pop_first();
+                }
+            }
+        }
+        let mut past = self
+            .boundaries
+            .range::<str, _>((Unbounded, Included(cutoff)));
+        let mut future = self
+            .boundaries
+            .range::<str, _>((Excluded(cutoff), Unbounded));
+        self.since = Some(past.next_back().map_or(&self.floor, |(t, _)| t).clone());
+        self.until = Some(
+            future
+                .next()
+                .map_or(end, |(t, _)| t.as_str().min(end))
+                .to_owned(),
+        );
+    }
 }
 
 /// Live messages in ranking order, with the reason each was selected.
@@ -90,6 +156,10 @@ impl RowTimes {
         self.enters = start.max(Some(from));
         self.leaves = Some(leaves);
         true
+    }
+
+    fn moments(&self) -> impl Iterator<Item = &str> {
+        self.enters.iter().chain(&self.leaves).map(String::as_str)
     }
 
     fn valid_at(&self, cutoff: &str) -> bool {
@@ -193,6 +263,7 @@ impl SqliteStore {
         let snapshot = conn.unchecked_transaction()?;
         // A row's times depend only on its stored columns, so an unchanged
         // row keeps what the index worked out before.
+        index.stamp = None;
         let mut known = std::mem::take(&mut index.times);
         let mut scanned = Vec::<Scanned>::new();
         let mut texts = Vec::<Option<String>>::new();
@@ -264,19 +335,25 @@ impl SqliteStore {
                 }
             }
         }
-        // Rows enter at the later of observation and validity, and leave
-        // when they expire. Nothing changes between two such moments.
-        let (mut since, mut until) = (None::<String>, None::<String>);
+        let sentinel = plain_utc(VALID_TO_SENTINEL.as_bytes()).expect("UTC sentinel");
+        let mut stamp = ConversationStamp {
+            owner: Arc::downgrade(&self.conn),
+            revision,
+            since: None,
+            until: None,
+            floor: ConversationStamp::history_floor(before),
+            boundaries: BTreeMap::new(),
+        };
         let mut valid = Vec::new();
         for (i, row) in scanned.iter().enumerate() {
-            let (enters, leaves) = (row.times.enters.as_deref(), row.times.leaves.as_deref());
-            for moment in [enters, leaves].into_iter().flatten() {
+            stamp.track(&row.key, &row.times, &sentinel);
+            for moment in row.times.moments() {
                 if moment <= &*cutoff {
-                    if !since.as_deref().is_some_and(|t| moment <= t) {
-                        since = Some(moment.to_owned());
+                    if !stamp.since.as_deref().is_some_and(|t| moment <= t) {
+                        stamp.since = Some(moment.to_owned());
                     }
-                } else if !until.as_deref().is_some_and(|t| t <= moment) {
-                    until = Some(moment.to_owned());
+                } else if !stamp.until.as_deref().is_some_and(|t| t <= moment) {
+                    stamp.until = Some(moment.to_owned());
                 }
             }
             if row.times.valid_at(&cutoff) {
@@ -364,32 +441,33 @@ impl SqliteStore {
             .map(|row| (row.key, row.times))
             .collect();
         if self.conversation_revision(false)? == revision {
-            index.stamp = Some(ConversationStamp {
-                owner: Arc::downgrade(&self.conn),
-                revision,
-                since,
-                until,
-            });
+            index.stamp = Some(stamp);
         }
         Ok(changes)
     }
 
-    /// Read again only the rows whose keys this connection changed since the
-    /// index was stamped, if it remembers all of them and no other handle
-    /// wrote. `None` leaves the index untouched for a full refresh.
+    /// Only logged rows and rows crossed by the clock can have changed.
+    /// `None` leaves the index untouched for a full refresh.
     fn refresh_from_log(
         &self,
         index: &mut ConversationIndex,
         visibility: Visibility,
         cutoff: &str,
     ) -> Result<Option<ConversationChanges>> {
-        let Some(stamp) = index.stamp.clone() else {
+        let Some(stamp) = &index.stamp else {
             return Ok(None);
         };
+        let sentinel = plain_utc(VALID_TO_SENTINEL.as_bytes()).expect("UTC sentinel");
+        // Any point in the stamped interval describes the old rows.
+        let old = stamp
+            .since
+            .as_deref()
+            .unwrap_or(&stamp.floor)
+            .max(&stamp.floor);
         if index.visibility() != visibility
             || !stamp.owner.ptr_eq(&Arc::downgrade(&self.conn))
-            || stamp.since.as_deref().is_some_and(|t| cutoff < t)
-            || stamp.until.as_deref().is_some_and(|t| t <= cutoff)
+            || cutoff < stamp.floor.as_str()
+            || old.max(cutoff) >= sentinel.as_str()
         {
             return Ok(None);
         }
@@ -407,13 +485,27 @@ impl SqliteStore {
         if version != stamp.revision.1 || layout != stamp.revision.2 {
             return Ok(None);
         }
-        let Some(keys) = Self::changed_keys(&conn, from, to)? else {
-            return Ok(None);
+        let keys = if from == to {
+            Vec::new()
+        } else {
+            let Some(keys) = Self::changed_keys(&conn, from, to)? else {
+                return Ok(None);
+            };
+            keys
         };
-        let changed: HashSet<&str> = keys.iter().map(String::as_str).collect();
-        // Past this share of a large index, one scan of every row costs less.
-        if changed.len() * 8 > index.len().max(512) {
-            return Ok(None);
+        // Both entry and expiry take effect at the boundary itself.
+        let crossed = (Excluded(old.min(cutoff)), Included(old.max(cutoff)));
+        let crossed = stamp
+            .boundaries
+            .range::<str, _>(crossed)
+            .flat_map(|(_, group)| group.iter().cloned());
+        // Stop before a large clock step turns into many single-row reads.
+        let mut changed = HashSet::new();
+        for key in keys.into_iter().chain(crossed) {
+            changed.insert(key);
+            if changed.len() > index.len().max(512) / 8 {
+                return Ok(None);
+            }
         }
         let held = index.held(&changed);
         let observed = self.observation_time();
@@ -430,11 +522,10 @@ impl SqliteStore {
         ))?;
         let mut text = conn.prepare_cached("SELECT content FROM memories WHERE key = ?1")?;
         let rank = visibility_rank(visibility);
-        let (mut since, mut until) = (stamp.since, stamp.until);
         // Per changed key: its row and text if it is valid now, and its times
         // if the audience can see it.
         let mut found = Vec::new();
-        for &key in &changed {
+        for key in changed.iter().map(String::as_str) {
             let mut rows = read.query(params![key, rank])?;
             let Some(r) = rows.next()?.filter(|r| r.get(8).unwrap_or(false)) else {
                 found.push((key, None, None));
@@ -442,16 +533,6 @@ impl SqliteStore {
             };
             let mut times = RowTimes::of([r.get_ref(2)?, r.get_ref(3)?, r.get_ref(4)?]);
             work(&mut times, r, 5)?;
-            let (enters, leaves) = (times.enters.as_deref(), times.leaves.as_deref());
-            for moment in [enters, leaves].into_iter().flatten() {
-                if moment <= cutoff {
-                    if !since.as_deref().is_some_and(|t| moment <= t) {
-                        since = Some(moment.to_owned());
-                    }
-                } else if !until.as_deref().is_some_and(|t| t <= moment) {
-                    until = Some(moment.to_owned());
-                }
-            }
             let valid = times.valid_at(cutoff);
             let row = if valid {
                 let episode: Option<String> = r.get(0)?;
@@ -511,36 +592,54 @@ impl SqliteStore {
                 }
             }
         }
-        let rows = found
-            .iter()
-            .enumerate()
-            .filter_map(|(idx, (key, times, row))| {
-                let (episode, hash, content) = row.as_ref()?;
-                Some(KnownRow {
-                    key,
-                    conversation: episode.as_deref(),
-                    at: times.as_ref().and_then(|t| t.at),
-                    // A row read again is indexed by its text, not its stored hash.
-                    body: match content {
-                        Some(text) => Body::Text(text),
-                        None => Body::Held(hash.expect("unread rows have a hash")),
-                    },
-                    vector: cached_vectors.remove(&idx),
-                })
-            });
-        let changes = index.apply_changes(&held, rows.collect())?;
-        for (key, times, _) in found {
-            match times {
-                Some(times) => index.times.insert(key.to_owned(), times),
-                None => index.times.remove(key),
-            };
-        }
-        index.stamp = Some(ConversationStamp {
-            owner: stamp.owner,
-            revision: (to, version, layout),
-            since,
-            until,
+        // A small step back should undo a suffix even after a batch of saves.
+        let mut valid: Vec<_> = (0..found.len()).filter(|&i| found[i].2.is_some()).collect();
+        valid.sort_unstable_by_key(|&i| {
+            let (key, times, _) = &found[i];
+            (times.as_ref().and_then(|t| t.enters.as_deref()), *key)
         });
+        let rows = valid.into_iter().map(|idx| {
+            let (key, times, row) = &found[idx];
+            let (episode, hash, content) = row.as_ref().expect("valid row");
+            KnownRow {
+                key,
+                conversation: episode.as_deref(),
+                at: times.as_ref().and_then(|t| t.at),
+                // A row read again is indexed by its text, not its stored hash.
+                body: match content {
+                    Some(text) => Body::Text(text),
+                    None => Body::Held(hash.expect("unread rows have a hash")),
+                },
+                vector: cached_vectors.remove(&idx),
+            }
+        });
+        // Applying the patch invalidates the stamp. Keep its tree without
+        // copying it, and restore the proof if tokenization fails.
+        let mut stamp = index.stamp.take().expect("checked");
+        let changes = match index.apply_changes(&held, rows.collect()) {
+            Ok(changes) => changes,
+            Err(e) => {
+                index.stamp = Some(stamp);
+                return Err(e);
+            }
+        };
+        for (key, times, _) in found {
+            if let (Some(old), Some(new)) = (index.times.get(key), &times) {
+                if old.raw == new.raw {
+                    continue;
+                }
+            }
+            if let Some(old) = index.times.remove(key) {
+                stamp.untrack(key, &old);
+            }
+            if let Some(times) = times {
+                stamp.track(key, &times, &sentinel);
+                index.times.insert(key.to_owned(), times);
+            }
+        }
+        stamp.revision = (to, version, layout);
+        stamp.interval(cutoff, &sentinel);
+        index.stamp = Some(stamp);
         Ok(Some(changes))
     }
 

@@ -375,15 +375,11 @@ impl Layout {
     fn debias_basis(&self, idx: &ConversationIndex, components: usize) -> &DebiasBasis {
         let k = components.clamp(1, MAX_DEBIAS_COMPONENTS);
         self.debias[k - 1].get_or_init(|| {
-            let mut active_slots = Vec::with_capacity(self.prompts.len() + self.replies);
-            for conv in &idx.convs {
-                for &slot in &conv.slots {
-                    if self.source[slot as usize] != NONE {
-                        active_slots.push(slot);
-                    }
-                }
-            }
-            idx.vectors.build_debias_basis(&active_slots, k)
+            // Inactive rows still determine where a fresh block starts.
+            let mut order: Vec<_> = (0..idx.slots.len() as u32).collect();
+            order.sort_unstable_by(|&a, &b| idx.cmp_slot_order(a as usize, b as usize));
+            idx.vectors
+                .build_debias_basis(&order, |s| self.source[s] != NONE, k)
         })
     }
 }

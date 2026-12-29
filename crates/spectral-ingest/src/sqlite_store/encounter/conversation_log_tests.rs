@@ -170,6 +170,57 @@ fn logged_refresh_equals_a_fresh_index() -> Result<()> {
 }
 
 #[test]
+fn logged_text_shares_the_visibility_read_snapshot() -> Result<()> {
+    use rusqlite::functions::FunctionFlags;
+
+    let now = parse_store_time("2025-05-01T09:00:00Z").unwrap();
+    for change in [
+        "DELETE FROM memories WHERE key='a'",
+        "UPDATE memories SET visibility='private', content='secret' WHERE key='a'",
+    ] {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("brain.db");
+        let store = SqliteStore::open(&path)?;
+        let other = SqliteStore::open(&path)?;
+        let mut index = store.conversation_index(Visibility::Public, now, None)?;
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let audit = seen.clone();
+        {
+            let conn = store.conn();
+            conn.execute(
+                "INSERT INTO memories(id,key,content,created_at,visibility)
+                 VALUES ('a','a','public text','2025-05-01 09:00:00','public')",
+                [],
+            )?;
+            // Commit once visibility has been read, before the text statement.
+            let flags = FunctionFlags::SQLITE_UTF8;
+            conn.create_scalar_function("on_visibility", 1, flags, move |ctx| {
+                let visibility = ctx.get::<String>(0)?;
+                other.conn().execute(change, [])?;
+                Ok(visibility)
+            })?;
+            conn.create_scalar_function("on_text", 1, flags, move |ctx| {
+                let text = ctx.get::<String>(0)?;
+                audit.lock().unwrap().push(text.clone());
+                Ok(text)
+            })?;
+            conn.execute_batch(
+                "CREATE TEMP VIEW memories AS SELECT key, episode_id, content_hash,
+                 created_at, content_observed_at, valid_from, valid_to,
+                 on_visibility(visibility) AS visibility, on_text(content) AS content
+                 FROM main.memories",
+            )?;
+        }
+        assert!(store
+            .refresh_from_log(&mut index, Visibility::Public, &connection_cutoff(now))?
+            .is_none());
+        assert_eq!(*seen.lock().unwrap(), ["public text"]);
+        assert_eq!(index.len(), 0);
+    }
+    Ok(())
+}
+
+#[test]
 fn a_write_by_another_handle_or_an_old_stamp_reads_every_row() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("brain.db");
@@ -638,6 +689,444 @@ fn vector_cache_embeds_distinct_visible_misses_once_and_repairs_bad_blobs() -> R
     assert_eq!(
         first.search("same text", 3, 6000)?,
         repaired.search("same text", 3, 6000)?
+    );
+    Ok(())
+}
+
+#[test]
+fn debiased_exchange_bits_survive_a_late_conversation() -> Result<()> {
+    let store = SqliteStore::open_in_memory()?;
+    let now = parse_store_time("2025-05-01T09:00:00Z").unwrap();
+    let later = now + Duration::seconds(1);
+    let vectors: Arc<dyn Embedder> = Arc::new(|texts: &[&str]| {
+        Ok(texts
+            .iter()
+            .map(|text| {
+                let mut v = vec![0.0_f32; 8];
+                // Opposite pairs leave a small mean sensitive to rounding.
+                match text
+                    .split_once(' ')
+                    .and_then(|(_, s)| s.parse::<usize>().ok())
+                {
+                    Some(0) => {
+                        v[0] = 1.1e-9;
+                        v[1] = 1.0;
+                    }
+                    Some(1) => {
+                        v[1] = -1.0;
+                        v[2] = 1.1e-9;
+                    }
+                    Some(2..=8) => v[0] = 1.0,
+                    Some(9..=15) => v[0] = -1.0,
+                    Some(i) => v[3 + (i / 2) % 5] = if i % 2 == 0 { 1.0 } else { -1.0 },
+                    None => v.fill(1.0 / 8.0_f32.sqrt()),
+                }
+                v
+            })
+            .collect())
+    });
+    let build = |at| store.conversation_index(Visibility::Private, at, Some(vectors.clone()));
+    for range in [0..16, 16..30, 30..272] {
+        for i in range {
+            store.conn().execute(
+                "INSERT INTO memories(id,key,episode_id,content,created_at,valid_from)
+                 VALUES (?1,?1,?2,?3,?4,?5)",
+                params![
+                    i.to_string(),
+                    format!("{:03}", i / 2),
+                    format!("{}: {i}", if i % 2 == 0 { "User" } else { "Assistant" }),
+                    (now - Duration::seconds(1 - i % 2)).to_rfc3339(),
+                    if i < 2 { later } else { now }.to_rfc3339()
+                ],
+            )?;
+        }
+        let mut patched = build(now)?;
+        store
+            .refresh_from_log(&mut patched, Visibility::Private, &connection_cutoff(later))?
+            .expect("one conversation enters");
+        let fresh = build(later)?;
+        for k in 1..=3 {
+            let query = ConversationQuery::new("probe").with_vector_debias(k);
+            let bits = |index: &ConversationIndex| -> Result<Vec<_>> {
+                Ok(index
+                    .exchange_pool(&query, 16, 5000, 0, &HashSet::new())?
+                    .into_iter()
+                    .map(|hit| (hit.key, hit.score.to_bits()))
+                    .collect())
+            };
+            let expected = bits(&fresh)?;
+            // The first 16 vectors alone span only two main directions.
+            assert!(!expected.is_empty() || (fresh.len() == 16 && k > 1));
+            assert_eq!(bits(&patched)?, expected, "k={k}, rows={}", fresh.len());
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn digest_and_landmark_order_match_after_a_clock_step() -> Result<()> {
+    let store = SqliteStore::open_in_memory()?;
+    store.conn().execute_batch(
+        "INSERT INTO memories(id,key,content,created_at,episode_id) VALUES
+            ('a','a','Ana: cobalt','2025-05-01 09:00:00','z'),
+            ('b','b','Ben: quartz','2025-05-01 09:00:01','z'),
+            ('c','c','Ana: cobalt','2025-05-01 09:00:02','a'),
+            ('d','d','Ben: quartz','2025-05-01 09:00:03','a');",
+    )?;
+    let now = parse_store_time("2025-05-01T09:00:01Z").unwrap();
+    let later = now + Duration::seconds(2);
+    let visibility = Visibility::Private;
+    let mut index = store.conversation_index(visibility, now, None)?;
+    let digests = [*blake3::hash(b"Ana: cobalt").as_bytes()];
+    assert_eq!(index.keys_for_digests(&digests), ["a"]);
+    store
+        .refresh_from_log(&mut index, visibility, &connection_cutoff(later))?
+        .expect("two messages enter");
+    let fresh = store.conversation_index(visibility, later, None)?;
+    let results = |idx: &ConversationIndex| {
+        (
+            idx.keys_for_digests(&digests),
+            idx.extract_landmark_constellations(1, 1),
+        )
+    };
+    let expected = results(&fresh);
+    assert_eq!(expected.0, ["c", "a"]);
+    assert_eq!(expected.1.len(), 2);
+    assert_eq!(results(&index), expected);
+    Ok(())
+}
+
+#[test]
+fn clock_and_log_share_boundaries_without_counting_a_key_twice() -> Result<()> {
+    let store = SqliteStore::open_in_memory()?;
+    let start = parse_store_time("2025-05-01T09:00:00Z").unwrap();
+    let at = |s| start + Duration::seconds(s);
+    store.conn().execute_batch(
+        "INSERT INTO memories(id,key,content,created_at,episode_id) VALUES
+            ('a','a','Ana: ferry','2025-05-01 09:00:02','trip'),
+            ('b','b','Ben: Lisbon','2025-05-01T09:00:02Z','trip'),
+            ('c','c','Ana: seats','2025-05-01 09:00:01','trip'),
+            ('d','d','Ben: pier','2025-05-01 09:00:00','trip');
+         UPDATE memories SET valid_from='2025-05-01 09:00:01',
+             valid_to='2025-05-01 09:00:03' WHERE key='d';",
+    )?;
+    let visibility = Visibility::Private;
+    let mut index = store.conversation_index(visibility, start, None)?;
+    store.conn().execute(
+        "UPDATE memories SET content='Ana: book seats', valid_from='2025-05-01 09:00:05'
+         WHERE key='c'",
+        [],
+    )?;
+    // The first step crosses both ends of d and the old start of c.
+    for (second, added, removed, len) in [
+        (4, 2, 0, 2),
+        (5, 1, 0, 3),
+        (3, 0, 1, 2),
+        (2, 1, 0, 3),
+        (1, 0, 2, 1),
+        (0, 0, 1, 0),
+        (5, 3, 0, 3),
+        (0, 0, 3, 0),
+    ] {
+        let cutoff = connection_cutoff(at(second));
+        let changes = store
+            .refresh_from_log(&mut index, visibility, &cutoff)?
+            .expect("patch");
+        assert_eq!(
+            (changes.added, changes.removed, index.len()),
+            (added, removed, len)
+        );
+        assert!(store.describes(&index, visibility, &cutoff)?);
+        let fresh = store.conversation_index(visibility, at(second), None)?;
+        assert_eq!(index.describe(), fresh.describe());
+        assert_eq!(search_bits(&index)?, search_bits(&fresh)?);
+        let stamp = index.stamp.as_ref().unwrap();
+        assert_eq!(stamp.boundaries, fresh.stamp.unwrap().boundaries);
+        assert_eq!(stamp.boundaries.len(), 4);
+    }
+    Ok(())
+}
+
+#[test]
+fn removed_keys_leave_no_boundaries() -> Result<()> {
+    let store = SqliteStore::open_in_memory()?;
+    let now = parse_store_time("2025-05-01T09:00:00Z").unwrap();
+    let cutoff = connection_cutoff(now);
+    let visibility = Visibility::Public;
+    for key in ["a", "b", "c"] {
+        store.conn().execute(
+            "INSERT INTO memories(id,key,content,created_at,valid_to,visibility)
+             VALUES (?1,?1,'Ana: ferry','2025-05-01 08:59:00','2025-05-01 09:01:00','public')",
+            [key],
+        )?;
+    }
+    let mut index = store.conversation_index(visibility, now, None)?;
+    assert_eq!(index.stamp.as_ref().unwrap().boundaries.len(), 2);
+    // Remove the tail, compact the middle, then force a full read on delete.
+    for (key, sql) in [
+        (
+            "c",
+            "UPDATE memories SET visibility='private' WHERE key='c'",
+        ),
+        ("a", "UPDATE memories SET key='d' WHERE key='a'"),
+        ("b", "DELETE FROM memories WHERE key='b'"),
+    ] {
+        store.conn().execute(sql, [])?;
+        let patch = store.refresh_from_log(&mut index, visibility, &cutoff)?;
+        assert_eq!(patch.is_some(), key != "b");
+        if patch.is_none() {
+            store.refresh_conversation_index(&mut index, now)?;
+        }
+        let fresh = store.conversation_index(visibility, now, None)?;
+        assert_eq!(index.describe(), fresh.describe());
+        assert!(!index.times.contains_key(key));
+        let boundaries = &index.stamp.as_ref().unwrap().boundaries;
+        assert!(boundaries.values().all(|keys| !keys.contains(key)));
+        assert_eq!(*boundaries, fresh.stamp.unwrap().boundaries);
+    }
+    Ok(())
+}
+
+#[test]
+fn the_patch_limit_counts_distinct_crossed_and_logged_keys() -> Result<()> {
+    let store = SqliteStore::open_in_memory()?;
+    let start = parse_store_time("2025-05-01T09:00:00Z").unwrap();
+    let at = |s| start + Duration::seconds(s);
+    let visibility = Visibility::Private;
+    for i in 0..65 {
+        store.conn().execute(
+            "INSERT INTO memories(id,key,content,created_at,valid_to)
+             VALUES (?1,?1,'Ana: ferry',?2,?3)",
+            params![
+                i.to_string(),
+                at(if i == 64 { 3 } else { 1 }).to_rfc3339(),
+                at(if i == 64 { 4 } else { 2 }).to_rfc3339()
+            ],
+        )?;
+    }
+    let mut index = store.conversation_index(visibility, start, None)?;
+    store
+        .conn()
+        .execute("UPDATE memories SET content=content WHERE key='0'", [])?;
+    // Both ends of 64 rows and a logged edit still count as 64.
+    assert!(store
+        .refresh_from_log(&mut index.clone(), visibility, &connection_cutoff(at(2)))?
+        .is_some());
+    assert!(store
+        .refresh_from_log(&mut index, visibility, &connection_cutoff(at(3)))?
+        .is_none());
+    assert_eq!(index.len(), 0);
+    store.refresh_conversation_index(&mut index, at(3))?;
+    let fresh = store.conversation_index(visibility, at(3), None)?;
+    assert_eq!(index.describe(), fresh.describe());
+    Ok(())
+}
+
+#[test]
+fn expired_boundaries_leave_the_five_minute_window() -> Result<()> {
+    let store = SqliteStore::open_in_memory()?;
+    let start = parse_store_time("2025-05-01T09:00:00Z").unwrap();
+    let at = |minute| start + Duration::minutes(minute);
+    let visibility = Visibility::Private;
+    let mut index = store.conversation_index(visibility, start, None)?;
+    for i in 0..12 {
+        store.conn().execute(
+            "INSERT INTO memories(id,key,content,created_at,valid_to)
+             VALUES (?1,?1,'Ana: ferry',?2,?3)",
+            params![i.to_string(), at(i).to_rfc3339(), at(i + 1).to_rfc3339()],
+        )?;
+        store
+            .refresh_from_log(&mut index, visibility, &connection_cutoff(at(i)))?
+            .expect("one new message");
+        assert_eq!(index.len(), 1);
+    }
+    let stamp = index.stamp.as_ref().unwrap();
+    assert_eq!(stamp.floor, connection_cutoff(at(6)));
+    assert_eq!(stamp.boundaries.len(), 6);
+    assert!(stamp.boundaries.keys().all(|t| t > &stamp.floor));
+    for minute in [6, 5] {
+        let patch =
+            store.refresh_from_log(&mut index, visibility, &connection_cutoff(at(minute)))?;
+        assert_eq!(patch.is_some(), minute == 6);
+        store.refresh_conversation_index(&mut index, at(minute))?;
+        let fresh = store.conversation_index(visibility, at(minute), None)?;
+        assert_eq!(index.describe(), fresh.describe());
+    }
+    Ok(())
+}
+
+#[test]
+fn a_step_below_the_tracked_history_rebuilds_it() -> Result<()> {
+    let store = SqliteStore::open_in_memory()?;
+    let visibility = Visibility::Private;
+    let now = parse_store_time("2025-05-02T09:00:00Z").unwrap();
+    store.conn().execute(
+        "INSERT INTO memories(id,key,content,created_at) VALUES
+            ('a','a','Ana: ferry','2025-05-01 09:00:00')",
+        [],
+    )?;
+    let mut index = store.conversation_index(visibility, now, None)?;
+    let before = now - Duration::days(2);
+    let cutoff = connection_cutoff(before);
+    let stamp = index.stamp.as_ref().unwrap();
+    assert!(cutoff < stamp.floor && stamp.boundaries.is_empty());
+    assert!(store
+        .refresh_from_log(&mut index, visibility, &cutoff)?
+        .is_none());
+    assert_eq!(index.len(), 1);
+    assert_eq!(
+        store
+            .refresh_conversation_index(&mut index, before)?
+            .removed,
+        1
+    );
+    assert!(store.describes(&index, visibility, &cutoff)?);
+    let changes = store
+        .refresh_from_log(&mut index, visibility, &connection_cutoff(now))?
+        .unwrap();
+    assert_eq!(changes.added, 1);
+    Ok(())
+}
+
+/// Several agents ask one brain at nearly the same moment while notes are
+/// saved, so the clock steps over new notes in both directions.
+#[test]
+fn a_moved_clock_equals_a_fresh_index() -> Result<()> {
+    let store = SqliteStore::open_in_memory()?;
+    let mut state = 0x5851_F42D_4C95_7F2Du64;
+    let mut pick = |n: usize| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        (state % n as u64) as usize
+    };
+    let start = parse_store_time("2025-05-01T09:00:00Z").expect("a time");
+    let at = |seconds: i64| start + Duration::seconds(seconds);
+    // The store holds the same moment in several forms.
+    let stored = |seconds: i64, form: usize| match form {
+        0 => at(seconds).to_rfc3339(),
+        1 => at(seconds).format("%Y-%m-%d %H:%M:%S").to_string(),
+        2 => at(seconds).format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string(),
+        _ => (at(seconds) + Duration::nanoseconds(1)).to_rfc3339(),
+    };
+    let write = |sql: &str, values: &[&dyn rusqlite::ToSql]| -> Result<()> {
+        store.conn.lock().unwrap().execute(sql, values)?;
+        Ok(())
+    };
+    let text = |i: usize, v: usize| {
+        let who = ["Ana", "Ben", "User", "Assistant", "TODO"][i % 5];
+        let what = ["the ferry to Lisbon", "seats for us", "the south pier"][(i + v) % 3];
+        format!("{who}: version {v} of note {i}, about {what}.")
+    };
+    let audiences = ["private", "team", "public"];
+    let mut next = 0;
+    let mut insert =
+        |observed: String, from: Option<String>, to: String, who: usize, run: usize| {
+            let content = text(next, 0);
+            let hash = blake3::hash(content.as_bytes()).to_hex().to_string();
+            let key = format!("k{next}");
+            next += 1;
+            write(
+                "INSERT INTO memories(id, key, content, visibility, created_at, valid_from,
+                 valid_to, episode_id, content_hash)
+             VALUES (?1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                &[
+                    &key,
+                    &content,
+                    &audiences[who],
+                    &observed,
+                    &from,
+                    &to,
+                    &format!("e{run}"),
+                    &hash,
+                ],
+            )
+            .map(|()| next)
+        };
+    let forever = || VALID_TO_SENTINEL.to_owned();
+    let mut count = 0;
+    for i in 0..60 {
+        count = insert(stored(i * 20, pick(4)), None, forever(), pick(3), pick(8))?;
+    }
+    let mut clock = 1_300;
+    let mut indexes = [Visibility::Private, Visibility::Team, Visibility::Public]
+        .map(|v| store.conversation_index(v, at(clock), None))
+        .into_iter()
+        .collect::<Result<Vec<_>>>()?;
+    let (mut crossed, mut back) = (0, 0);
+    for round in 0..160 {
+        for _ in 0..pick(3) {
+            let near = clock + pick(9) as i64 - 4;
+            let key = format!("k{}", pick(count));
+            match pick(12) {
+                0..=6 => count = insert(stored(near, pick(4)), None, forever(), pick(3), pick(8))?,
+                7 => {
+                    let from = Some(stored(near + 2, pick(4)));
+                    count = insert(
+                        stored(near, 0),
+                        from,
+                        stored(near + 5, pick(4)),
+                        pick(3),
+                        pick(8),
+                    )?;
+                }
+                8 => write(
+                    "UPDATE memories SET valid_to = ?1 WHERE key = ?2",
+                    &[&stored(near, pick(4)), &key],
+                )?,
+                9 => write(
+                    "UPDATE memories SET visibility = ?1 WHERE key = ?2",
+                    &[&audiences[pick(3)], &key],
+                )?,
+                10 => {
+                    let content = text(pick(count), 1 + pick(3));
+                    let hash = blake3::hash(content.as_bytes()).to_hex().to_string();
+                    write(
+                        "UPDATE memories SET content = ?1, content_hash = ?2 WHERE key = ?3",
+                        &[&content, &hash, &key],
+                    )?;
+                }
+                // Rare: a deletion makes the next refresh read every row.
+                _ if pick(8) == 0 => write("DELETE FROM memories WHERE key = ?1", &[&key])?,
+                _ => write(
+                    "UPDATE memories SET valid_to = ?1 WHERE key = ?2",
+                    &[&"never", &key],
+                )?,
+            }
+        }
+        let step = pick(8) as i64 - 3;
+        clock += step;
+        let cutoff = connection_cutoff(at(clock));
+        for index in &mut indexes {
+            let visibility = index.visibility();
+            let fresh = store.conversation_index(visibility, at(clock), None)?;
+            let outside = index.stamp.as_ref().is_some_and(|s| {
+                s.since.as_deref().is_some_and(|t| *cutoff < *t)
+                    || s.until.as_deref().is_some_and(|t| *t <= *cutoff)
+            });
+            let mut copy = index.clone();
+            if outside
+                && store
+                    .refresh_from_log(&mut copy, visibility, &cutoff)?
+                    .is_some()
+            {
+                crossed += 1;
+                back += usize::from(step < 0);
+                assert_eq!(copy.describe(), fresh.describe(), "round {round}");
+                assert_eq!(search_bits(&copy)?, search_bits(&fresh)?, "round {round}");
+                assert!(
+                    store.describes(&copy, visibility, &cutoff)?,
+                    "round {round}"
+                );
+            }
+            store.refresh_conversation_index(index, at(clock))?;
+            assert_eq!(index.describe(), fresh.describe(), "round {round}");
+            assert_eq!(search_bits(index)?, search_bits(&fresh)?, "round {round}");
+        }
+    }
+    assert!(
+        crossed > 150 && back > 50,
+        "crossed {crossed} times, {back} back"
     );
     Ok(())
 }

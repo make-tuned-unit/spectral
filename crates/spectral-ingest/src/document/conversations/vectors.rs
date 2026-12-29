@@ -13,6 +13,8 @@ pub(super) struct VectorTiles {
     // copies only that block. An index without a model allocates neither array.
     blocks: Vec<Arc<Vec<Component>>>,
     slots: Vec<u32>,
+    // Compaction can leave the newest logical slot in an earlier lane.
+    positions: Vec<u32>,
 }
 
 impl VectorTiles {
@@ -28,6 +30,7 @@ impl VectorTiles {
         let width = first.len();
         debug_assert!(width != 0 && self.width().unwrap_or(width) == width);
         self.slots.reserve(rows.len());
+        self.positions.reserve(rows.len());
         self.blocks.reserve(rows.len().div_ceil(LANES));
         let mut rows = rows.into_iter();
         while rows.len() > 0 {
@@ -41,6 +44,7 @@ impl VectorTiles {
                 for (component, value) in block.iter_mut().zip(row) {
                     component[lane] = value;
                 }
+                self.positions.push(self.slots.len() as u32);
                 self.slots.push(self.slots.len() as u32);
             }
         }
@@ -54,34 +58,52 @@ impl VectorTiles {
                 self.slots[i] = slot as u32;
                 continue;
             }
-            self.slots.swap_remove(i);
-            let last = self.slots.len();
-            let (to, from) = (i / LANES, last / LANES);
-            let (lane, end) = (i % LANES, last % LANES);
-            if to == from {
-                // If this was the sole remaining row in the last block
-                // there is no reason to copy the block before dropping it.
-                if end != 0 {
-                    for component in Arc::make_mut(&mut self.blocks[from]) {
-                        component[lane] = component[end];
-                        component[end] = 0.0;
-                    }
-                }
-            } else {
-                let (earlier, tail) = self.blocks.split_at_mut(from);
-                let target = Arc::make_mut(&mut earlier[to]);
-                for (out, source) in target.iter_mut().zip(tail[0].iter()) {
-                    out[lane] = source[end];
-                }
-                if end != 0 {
-                    for component in Arc::make_mut(&mut tail[0]) {
-                        component[end] = 0.0;
-                    }
+            self.remove(i);
+        }
+        self.positions.truncate(self.slots.len());
+        for (i, &slot) in self.slots.iter().enumerate() {
+            self.positions[slot as usize] = i as u32;
+        }
+    }
+
+    pub(super) fn truncate(&mut self, kept: usize) {
+        while self.slots.len() > kept {
+            let i = self.positions.pop().expect("last slot") as usize;
+            self.remove(i);
+            if let Some(&slot) = self.slots.get(i) {
+                self.positions[slot as usize] = i as u32;
+            }
+        }
+    }
+
+    fn remove(&mut self, i: usize) {
+        self.slots.swap_remove(i);
+        let last = self.slots.len();
+        let (to, from) = (i / LANES, last / LANES);
+        let (lane, end) = (i % LANES, last % LANES);
+        if to == from {
+            // If this was the sole remaining row in the last block
+            // there is no reason to copy the block before dropping it.
+            if end != 0 {
+                for component in Arc::make_mut(&mut self.blocks[from]) {
+                    component[lane] = component[end];
+                    component[end] = 0.0;
                 }
             }
-            if end == 0 {
-                self.blocks.pop();
+        } else {
+            let (earlier, tail) = self.blocks.split_at_mut(from);
+            let target = Arc::make_mut(&mut earlier[to]);
+            for (out, source) in target.iter_mut().zip(tail[0].iter()) {
+                out[lane] = source[end];
             }
+            if end != 0 {
+                for component in Arc::make_mut(&mut tail[0]) {
+                    component[end] = 0.0;
+                }
+            }
+        }
+        if end == 0 {
+            self.blocks.pop();
         }
     }
 
@@ -119,58 +141,61 @@ impl VectorTiles {
         scores
     }
 
+    // Preserve the grouping of sums on a fresh build. Gather at most one
+    // block when appends or removals have put its lanes out of order.
+    fn ordered_block<'a>(
+        &'a self,
+        slots: &[u32],
+        scratch: &'a mut Vec<Component>,
+    ) -> &'a [Component] {
+        let block = self.positions[slots[0] as usize] as usize / LANES;
+        if self.slots.chunks(LANES).nth(block) == Some(slots) {
+            return &self.blocks[block];
+        }
+        scratch.resize(self.blocks[0].len(), [0.0; LANES]);
+        for (lane, &slot) in slots.iter().enumerate() {
+            let p = self.positions[slot as usize] as usize;
+            for (out, row) in scratch.iter_mut().zip(self.blocks[p / LANES].iter()) {
+                out[lane] = row[p % LANES];
+            }
+        }
+        scratch
+    }
+
     /// Build a compact, deterministic All-but-the-Top anisotropy projection basis
-    /// strictly over the caller's visible, non-rejected `active_slots` (visited in
-    /// canonical caller order so updates and fresh rebuilds match bit-for-bit).
+    /// over eligible rows in fresh-build order.
     /// Returns an empty basis for tiny snapshots (`< 8` slots or `< 8` dims).
     pub(super) fn build_debias_basis(
         &self,
-        active_slots: &[u32],
+        order: &[u32],
+        eligible: impl Fn(usize) -> bool,
         components: usize,
     ) -> DebiasBasis {
         let Some(width) = self.width() else {
             return DebiasBasis::empty();
         };
         let k = components.min(MAX_DEBIAS_COMPONENTS);
-        if k == 0 || width < 8 || active_slots.len() < 8 {
+        if k == 0 || width < 8 || order.len() < 8 {
             return DebiasBasis::empty();
         }
         let n_slots = self.slots.len();
-        let mut active_mask = vec![false; n_slots];
-        let mut active_count = 0usize;
-        for &slot in active_slots {
-            let s = slot as usize;
-            if !active_mask[s] {
-                active_mask[s] = true;
-                active_count += 1;
-            }
-        }
+        let active_mask: Vec<_> = (0..n_slots).map(eligible).collect();
+        let active_count = active_mask.iter().filter(|&&active| active).count();
         if active_count < 8 {
             return DebiasBasis::empty();
         }
 
-        // For small snapshots (<= 256 active rows), iterate in canonical caller
-        // order so unit tests achieve exact f64 bit-parity across update/rebuild.
-        // For large snapshots, use 16-lane L1-cache-resident block passes (~20x
-        // faster on 76k rows) and quantize the converged unit basis to f32-grid
-        // f64 so block/lane ordering differences (~1e-14) never alter results.
+        // Both paths must add in the same order as a fresh index.
         let use_block_fast_path = active_count > 256;
+        let mut scratch = Vec::new();
         let mut active_locs = Vec::new();
         if !use_block_fast_path {
-            let mut loc = vec![u32::MAX; n_slots];
-            for (phys, &slot) in self.slots.iter().enumerate() {
-                loc[slot as usize] = phys as u32;
-            }
-            active_locs.reserve(active_slots.len());
-            for &slot in active_slots {
-                let phys = loc[slot as usize];
-                if phys != u32::MAX {
-                    let p = phys as usize;
+            active_locs.reserve(active_count);
+            for &slot in order {
+                if active_mask[slot as usize] {
+                    let p = self.positions[slot as usize] as usize;
                     active_locs.push((slot as usize, p / LANES, p % LANES));
                 }
-            }
-            if active_locs.len() < 8 {
-                return DebiasBasis::empty();
             }
         }
 
@@ -178,7 +203,8 @@ impl VectorTiles {
         if k == 1 {
             let mut mean = vec![0.0_f64; width];
             if use_block_fast_path {
-                for (block, slots) in self.blocks.iter().zip(self.slots.chunks(LANES)) {
+                for slots in order.chunks(LANES) {
+                    let block = self.ordered_block(slots, &mut scratch);
                     let mut mask = [false; LANES];
                     let mut any = false;
                     for (lane, &slot) in slots.iter().enumerate() {
@@ -231,7 +257,8 @@ impl VectorTiles {
                     nxt.fill(0.0);
                     if use_block_fast_path {
                         let vf: Vec<f32> = v.iter().map(|&x| x as f32).collect();
-                        for (block, slots) in self.blocks.iter().zip(self.slots.chunks(LANES)) {
+                        for slots in order.chunks(LANES) {
+                            let block = self.ordered_block(slots, &mut scratch);
                             let mut dots = [0.0_f32; LANES];
                             for (comp, &vd) in block.iter().zip(&vf) {
                                 for lane in 0..LANES {
@@ -531,6 +558,11 @@ mod tests {
                 tiles.retain(&moves);
                 rows = kept;
                 assert_scalar(&tiles, &rows, &query);
+                let mut shorter = tiles.clone();
+                for n in (0..rows.len()).rev() {
+                    shorter.truncate(n);
+                    assert_scalar(&shorter, &rows[..n], &query);
+                }
                 assert_scalar(&original, &old_rows, &query);
                 tiles.extend(old_rows[..9].to_vec());
                 rows.extend_from_slice(&old_rows[..9]);

@@ -2,10 +2,10 @@
 //! message, and neither their stems nor their fragments depend on what is
 //! around them. So work each distinct word out once, and look it up after that.
 use super::{first_person, may_name_date, Posting};
-use crate::document::{grams, visit_terms, GramMap, GramState};
+use crate::document::{grams, visit_terms, Gram, GramMap, GramState};
 use spectral_core::text::{eight, low_bytes, separators};
 use std::collections::hash_map::Entry;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::hash::{BuildHasher, Hash, Hasher};
 use std::ops::Range;
 
@@ -126,17 +126,80 @@ impl Postings {
         mut self,
         words: &mut HashMap<String, Vec<Posting>>,
         grams: &mut GramMap<Vec<Posting>>,
+        word_ends: &mut Ends<String>,
+        gram_ends: &mut Ends<Gram>,
         base: usize,
     ) {
-        append(self.words, &mut self.lists, words, base as u32);
-        append(self.grams, &mut self.lists, grams, base as u32);
+        append(self.words, &mut self.lists, words, word_ends, base as u32);
+        append(self.grams, &mut self.lists, grams, gram_ends, base as u32);
     }
 }
 
-fn append<K: Eq + Hash, S: BuildHasher>(
+/// A term occurs here just once, at its last posting. Removing a suffix
+/// only needs the lists that end in it.
+#[derive(Clone, Default)]
+pub(super) struct Ends<K>(HashMap<u32, HashSet<K>>);
+
+impl<K: Eq + Hash + Clone> Ends<K> {
+    fn add(&mut self, term: K, list: &[Posting]) {
+        let slot = list.last().expect("nonempty list").slot;
+        self.0.entry(slot).or_default().insert(term);
+    }
+
+    fn take(&mut self, term: &K, slot: u32) -> K {
+        let terms = self.0.get_mut(&slot).expect("list end");
+        let term = terms.take(term).expect("indexed term");
+        if terms.is_empty() {
+            self.0.remove(&slot);
+        }
+        term
+    }
+
+    pub fn truncate<S: BuildHasher>(
+        &mut self,
+        all: &mut HashMap<K, Vec<Posting>, S>,
+        removed: Range<usize>,
+    ) {
+        let kept = removed.start as u32;
+        for slot in removed {
+            let Some(terms) = self.0.remove(&(slot as u32)) else {
+                continue;
+            };
+            for term in terms {
+                let list = all.get_mut(&term).expect("indexed term");
+                while list.last().is_some_and(|p| p.slot >= kept) {
+                    list.pop();
+                }
+                if list.is_empty() {
+                    all.remove(&term);
+                } else {
+                    self.add(term, list);
+                }
+            }
+        }
+    }
+
+    pub fn renumber<S: BuildHasher>(
+        &mut self,
+        all: &mut HashMap<K, Vec<Posting>, S>,
+        moved: &[Option<usize>],
+    ) {
+        self.0.clear();
+        all.retain(|term, list| {
+            if !super::renumber(list, moved) {
+                return false;
+            }
+            self.add(term.clone(), list);
+            true
+        });
+    }
+}
+
+fn append<K: Eq + Hash + Clone, S: BuildHasher>(
     terms: HashMap<K, usize, S>,
     lists: &mut [List],
     all: &mut HashMap<K, Vec<Posting>, S>,
+    ends: &mut Ends<K>,
     base: u32,
 ) {
     if all.is_empty() {
@@ -152,8 +215,16 @@ fn append<K: Eq + Hash, S: BuildHasher>(
             list.iter_mut().for_each(|p| p.slot += base);
         }
         match all.entry(term) {
-            Entry::Vacant(entry) => _ = entry.insert(list),
-            Entry::Occupied(mut entry) => entry.get_mut().append(&mut list),
+            Entry::Vacant(entry) => {
+                ends.add(entry.key().clone(), &list);
+                entry.insert(list);
+            }
+            Entry::Occupied(mut entry) => {
+                let last = entry.get().last().expect("nonempty list").slot;
+                let term = ends.take(entry.key(), last);
+                ends.add(term, &list);
+                entry.get_mut().append(&mut list);
+            }
         }
     }
 }
@@ -270,7 +341,6 @@ impl Hasher for PieceHasher {
 mod tests {
     use super::super::extract_event_dates;
     use super::*;
-    use crate::document::Gram;
     use std::collections::BTreeMap;
 
     const BITS: [&str; 52] = [
@@ -389,7 +459,13 @@ mod tests {
         let read = Postings::of(&texts).unwrap();
         assert!(read.counts == whole.2);
         let (mut words, mut fragments) = Default::default();
-        read.append_to(&mut words, &mut fragments, 0);
+        read.append_to(
+            &mut words,
+            &mut fragments,
+            &mut Ends::default(),
+            &mut Ends::default(),
+            0,
+        );
         assert!(named(words) == whole.0);
         assert!(named(fragments) == whole.1);
     }
@@ -428,15 +504,47 @@ mod tests {
     }
 
     #[test]
+    fn partial_rollbacks_restore_the_previous_list_ends() {
+        let texts = ["red ferry", "ferry pier", "red pier", "pier pier"];
+        let (mut words, mut fragments) = Default::default();
+        let (mut word_ends, mut gram_ends) = Default::default();
+        for base in [0, 2] {
+            let read = Postings::of(&texts[base..base + 2]).unwrap();
+            read.append_to(
+                &mut words,
+                &mut fragments,
+                &mut word_ends,
+                &mut gram_ends,
+                base,
+            );
+        }
+        for kept in (0..texts.len()).rev() {
+            word_ends.truncate(&mut words, kept..kept + 1);
+            gram_ends.truncate(&mut fragments, kept..kept + 1);
+            let (w, g, _) = from_whole_texts(&texts[..kept]);
+            assert_eq!(named(words.clone()), w);
+            assert_eq!(named(fragments.clone()), g);
+        }
+        assert!(word_ends.0.is_empty() && gram_ends.0.is_empty());
+    }
+
+    #[test]
     fn new_lists_go_behind_the_ones_already_there() {
         let texts = mixed_texts(9_000);
         let texts: Vec<_> = texts.iter().map(String::as_str).collect();
         let (mut words, mut fragments) = Default::default();
+        let (mut word_ends, mut gram_ends) = Default::default();
         let mut base = 0;
         for part in [1, 0, 5_000, 1, 63, 64, 65, 3_806] {
             let part = &texts[base..base + part];
             let read = Postings::of(part).unwrap();
-            read.append_to(&mut words, &mut fragments, base);
+            read.append_to(
+                &mut words,
+                &mut fragments,
+                &mut word_ends,
+                &mut gram_ends,
+                base,
+            );
             base += part.len();
         }
         assert_eq!(base, texts.len());

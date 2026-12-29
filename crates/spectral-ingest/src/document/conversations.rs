@@ -16,7 +16,7 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex, OnceLock};
 
 mod postings;
-use postings::{Counts, Postings};
+use postings::{Counts, Ends, Postings};
 
 mod vectors;
 use vectors::{DebiasBasis, VectorTiles, MAX_DEBIAS_COMPONENTS};
@@ -814,10 +814,12 @@ pub struct ConversationIndex {
     free_convs: Vec<usize>,
     active_convs: usize,
     speakers: Vec<Vec<String>>,
-    speaker_ids: HashMap<Vec<String>, usize>,
+    // Keep the exact stems to release them without tokenizing on removal.
+    speaker_ids: HashMap<Vec<String>, (usize, Vec<String>)>,
     speaker_counts: Vec<usize>,
+    free_speakers: Vec<usize>,
     /// Cached lowercased + stemmed active speaker label tokens (0 alloc per query).
-    speaker_terms: HashSet<String>,
+    speaker_terms: HashMap<String, usize>,
     years: BTreeMap<i32, usize>,
     /// Active observation days -> refcount (O(1) min/max span & multi-month checks).
     obs_days: BTreeMap<NaiveDate, usize>,
@@ -825,6 +827,8 @@ pub struct ConversationIndex {
     total_grams: u64,
     words: HashMap<String, Vec<Posting>>,
     grams: GramMap<Vec<Posting>>,
+    word_ends: Ends<String>,
+    gram_ends: Ends<super::Gram>,
 }
 
 /// Text-local features only. Speaker vocabulary, frequencies, conversation
@@ -912,6 +916,14 @@ impl DigestSlots {
             self.previous.push(old.unwrap_or(u32::MAX));
         }
     }
+
+    fn pop(&mut self, slot: &Slot) {
+        let digest = slot.digest.as_bytes();
+        match self.previous.pop().expect("indexed digest") {
+            u32::MAX => self.heads.remove(digest),
+            previous => self.heads.insert(*digest, previous),
+        };
+    }
 }
 
 impl ConversationIndex {
@@ -958,13 +970,16 @@ impl ConversationIndex {
             speakers: Vec::new(),
             speaker_ids: HashMap::new(),
             speaker_counts: Vec::new(),
-            speaker_terms: HashSet::new(),
+            free_speakers: Vec::new(),
+            speaker_terms: HashMap::new(),
             years: BTreeMap::new(),
             obs_days: BTreeMap::new(),
             total_words: 0,
             total_grams: 0,
             words: HashMap::new(),
             grams: GramMap::default(),
+            word_ends: Ends::default(),
+            gram_ends: Ends::default(),
         }
     }
 
@@ -1016,9 +1031,13 @@ impl ConversationIndex {
     }
 
     /// The slot and digest of each of these keys the index holds.
-    pub(crate) fn held(&self, keys: &HashSet<&str>) -> HashMap<String, (usize, blake3::Hash)> {
+    pub(crate) fn held(
+        &self,
+        keys: &HashSet<impl AsRef<str>>,
+    ) -> HashMap<String, (usize, blake3::Hash)> {
         let mut out = HashMap::new();
-        for &key in keys {
+        for key in keys {
+            let key = key.as_ref();
             if let Some(&slot) = self.key_to_slot.get(key) {
                 out.insert(key.to_owned(), (slot, self.slots[slot].digest));
             }
@@ -1105,43 +1124,30 @@ impl ConversationIndex {
         ))
     }
 
-    fn add_speaker_terms(&mut self, words: &[String]) {
-        let mut raw = Vec::new();
-        for w in words {
-            if !w.is_empty() {
-                self.speaker_terms.insert(w.clone());
-                raw.push(w.as_str());
-            }
+    fn remove_speaker(&mut self, id: usize) {
+        self.speaker_counts[id] -= 1;
+        if self.speaker_counts[id] != 0 {
+            return;
         }
-        if !raw.is_empty() {
-            let joined = raw.join(" ");
-            if let Ok(stemmed) = query_terms(&joined) {
-                for (term, _) in stemmed {
-                    self.speaker_terms.insert(term);
-                }
+        let words = std::mem::take(&mut self.speakers[id]);
+        let (_, stems) = self.speaker_ids.remove(&words).expect("active speaker");
+        if id + 1 == self.speakers.len() {
+            while self.speaker_counts.last() == Some(&0) {
+                self.speakers.pop();
+                self.speaker_counts.pop();
             }
-        }
-    }
-
-    fn rebuild_speaker_terms(&mut self) {
-        self.speaker_terms.clear();
-        let mut raw = Vec::new();
-        for (label, &count) in self.speakers.iter().zip(&self.speaker_counts) {
-            if count > 0 {
-                for w in label {
-                    if !w.is_empty() {
-                        self.speaker_terms.insert(w.clone());
-                        raw.push(w.clone());
-                    }
-                }
+            if self.speakers.len() < id {
+                self.free_speakers.retain(|&i| i < self.speakers.len());
             }
+        } else {
+            self.free_speakers.push(id);
         }
-        if !raw.is_empty() {
-            let joined = raw.join(" ");
-            if let Ok(stemmed) = query_terms(&joined) {
-                for (term, _) in stemmed {
-                    self.speaker_terms.insert(term);
-                }
+        // Different labels can share a word or a stem.
+        for term in words.into_iter().chain(stems) {
+            let count = self.speaker_terms.get_mut(&term).expect("active label");
+            *count -= 1;
+            if *count == 0 {
+                self.speaker_terms.remove(&term);
             }
         }
     }
@@ -1150,22 +1156,28 @@ impl ConversationIndex {
         if words.is_empty() {
             return None;
         }
-        let id = match self.speaker_ids.get(words).copied() {
-            Some(id) => id,
+        let id = match self.speaker_ids.get(words) {
+            Some((id, _)) => *id,
             None => {
-                let id = self.speakers.len();
-                let owned = words.to_vec();
-                self.speakers.push(owned.clone());
-                self.speaker_counts.push(0);
-                self.speaker_ids.insert(owned, id);
+                let id = self.free_speakers.pop().unwrap_or_else(|| {
+                    self.speakers.push(Vec::new());
+                    self.speaker_counts.push(0);
+                    self.speakers.len() - 1
+                });
+                self.speakers[id] = words.to_vec();
+                let stems: Vec<_> = query_terms(&words.join(" "))
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|(term, _)| term)
+                    .collect();
+                for term in words.iter().chain(&stems) {
+                    *self.speaker_terms.entry(term.clone()).or_default() += 1;
+                }
+                self.speaker_ids.insert(words.to_vec(), (id, stems));
                 id
             }
         };
-        let was_zero = self.speaker_counts[id] == 0;
         self.speaker_counts[id] += 1;
-        if was_zero {
-            self.add_speaker_terms(words);
-        }
         Some(id)
     }
 
@@ -1324,7 +1336,18 @@ impl ConversationIndex {
                 self.named_convs.remove(&id);
             }
             self.active_convs -= 1;
-            self.free_convs.push(conv_idx);
+            if conv_idx + 1 == self.convs.len() {
+                while self.convs.last().is_some_and(|c| c.slots.is_empty()) {
+                    self.convs.pop();
+                    self.conv_words.pop();
+                    self.conv_grams.pop();
+                }
+                if self.convs.len() < conv_idx {
+                    self.free_convs.retain(|&i| i < self.convs.len());
+                }
+            } else {
+                self.free_convs.push(conv_idx);
+            }
         } else {
             for (j, &s) in self.convs[conv_idx].slots[pos..].iter().enumerate() {
                 self.slots[s as usize].pos = pos + j;
@@ -1333,11 +1356,44 @@ impl ConversationIndex {
         }
     }
 
+    fn remove_slot(&mut self, slot_idx: usize) {
+        self.detach_from_conv(slot_idx);
+        let slot = &self.slots[slot_idx];
+        self.total_words -= slot.words;
+        self.total_grams -= slot.grams;
+        self.key_to_slot.remove(&slot.key);
+        let speaker = slot.speaker;
+        self.remove_year(slot.day);
+        if let Some(id) = speaker {
+            self.remove_speaker(id);
+        }
+    }
+
+    fn truncate(&mut self, kept: usize) {
+        let tail = kept..self.slots.len();
+        self.word_ends.truncate(&mut self.words, tail.clone());
+        self.gram_ends.truncate(&mut self.grams, tail.clone());
+        for s in tail.rev() {
+            self.remove_slot(s);
+            if let Some(digests) = self.digest_slots.get_mut() {
+                digests.pop(&self.slots[s]);
+            }
+        }
+        self.vectors.truncate(kept);
+        self.slots.truncate(kept);
+        self.slot_words.truncate(kept);
+        self.slot_grams.truncate(kept);
+        self.slot_conv.truncate(kept);
+        self.slot_bytes.truncate(kept);
+        self.slot_follows.truncate(kept);
+        self.slot_voices.truncate(kept);
+    }
+
     /// [Self::apply] when only some keys may differ from what the index
     /// holds. `held` must be [Self::held] of every such key, and `rows` gives
     /// those that are still visible and valid, as they now are. Every other
     /// message keeps its conversation, time and text. The result is the same,
-    /// touching only the affected conversations when nothing is removed.
+    /// touching only affected conversations if surviving slots stay put.
     pub(crate) fn apply_changes(
         &mut self,
         held: &HashMap<String, (usize, blake3::Hash)>,
@@ -1396,8 +1452,14 @@ impl ConversationIndex {
             kept: self.slots.len() - removed_slots.len(),
         };
 
-        if removed_slots.is_empty() {
-            // Fast O(|changed| * conv_len) path: no slots vanish, no postings renumber.
+        if changes.removed > 0 {
+            self.seed_cache = SeedCache::default();
+        }
+        // Undo appends in reverse order. No surviving posting needs a new slot.
+        if removed_slots.iter().all(|&s| s >= changes.kept) {
+            if changes.removed > 0 {
+                self.truncate(changes.kept);
+            }
             for (slot_idx, new_conv, new_at) in kept_rows {
                 let same_conv = self.convs[self.slots[slot_idx].conv].id.as_deref() == new_conv;
                 let same_at = self.slots[slot_idx].at == new_at;
@@ -1422,32 +1484,12 @@ impl ConversationIndex {
             return Ok(changes);
         }
 
-        // At least one slot was removed or replaced: detach removed slots and
-        // compact so words/fragments from deleted text vanish completely.
+        // A gap in the middle requires compaction.
         self.digest_slots.take();
-        self.seed_cache = SeedCache::default();
         let mut keep_mask = vec![true; self.slots.len()];
-        let mut speaker_emptied = false;
         for &slot_idx in &removed_slots {
             keep_mask[slot_idx] = false;
-            self.detach_from_conv(slot_idx);
-            let slot = &self.slots[slot_idx];
-            self.total_words -= slot.words;
-            self.total_grams -= slot.grams;
-            let day = slot.day;
-            let sp = slot.speaker;
-            let key = Arc::clone(&slot.key);
-            self.key_to_slot.remove(&key);
-            self.remove_year(day);
-            if let Some(id) = sp {
-                self.speaker_counts[id] -= 1;
-                if self.speaker_counts[id] == 0 {
-                    speaker_emptied = true;
-                }
-            }
-        }
-        if speaker_emptied {
-            self.rebuild_speaker_terms();
+            self.remove_slot(slot_idx);
         }
         // Detach any kept rows that need re-placement before renumbering convs.
         let mut to_reattach = Vec::new();
@@ -1482,8 +1524,8 @@ impl ConversationIndex {
         self.slot_follows.retain(|_| mask_iter.next() == Some(true));
         let mut mask_iter = keep_mask.into_iter();
         self.slot_voices.retain(|_| mask_iter.next() == Some(true));
-        self.words.retain(|_, list| renumber(list, &moved));
-        self.grams.retain(|_, list| renumber(list, &moved));
+        self.word_ends.renumber(&mut self.words, &moved);
+        self.gram_ends.renumber(&mut self.grams, &moved);
         for slot_ref in self.key_to_slot.values_mut() {
             *slot_ref = moved[*slot_ref].expect("live key");
         }
@@ -1537,7 +1579,17 @@ impl ConversationIndex {
             self.slots.push(slot);
             self.attach_to_conv(slot_idx, row.conversation);
         }
-        postings.append_to(&mut self.words, &mut self.grams, base);
+        self.append_postings(postings, base);
+    }
+
+    fn append_postings(&mut self, postings: Postings, base: usize) {
+        postings.append_to(
+            &mut self.words,
+            &mut self.grams,
+            &mut self.word_ends,
+            &mut self.gram_ends,
+            base,
+        );
     }
 
     /// Lay out rows sorted by [order], where `sources` gives the slot that
@@ -1587,8 +1639,8 @@ impl ConversationIndex {
             self.vectors.retain(&moved);
             let mut kept_iter = kept.into_iter();
             self.slots.retain(|_| kept_iter.next() == Some(true));
-            self.words.retain(|_, list| renumber(list, &moved));
-            self.grams.retain(|_, list| renumber(list, &moved));
+            self.word_ends.renumber(&mut self.words, &moved);
+            self.gram_ends.renumber(&mut self.grams, &moved);
         }
         self.vectors.extend(vectors);
         if self.slots.is_empty() {
@@ -1596,7 +1648,7 @@ impl ConversationIndex {
         } else {
             self.slots.extend(slots);
         }
-        postings.append_to(&mut self.words, &mut self.grams, next);
+        self.append_postings(postings, next);
         self.arrange(rows, |i| {
             sources[i].and_then(|slot| moved[slot]).unwrap_or_else(|| {
                 next += 1;
@@ -1676,6 +1728,7 @@ impl ConversationIndex {
         self.speakers.clear();
         self.speaker_ids.clear();
         self.speaker_counts.clear();
+        self.free_speakers.clear();
         self.speaker_terms.clear();
         self.years.clear();
         self.obs_days.clear();
@@ -2337,7 +2390,9 @@ impl ConversationIndex {
         };
         let mut facets: Vec<(&str, f64, &[Posting])> = Vec::new();
         for (stem, _) in raw_terms {
-            if stem.len() < 3 || ROLES.contains(&stem.as_str()) || self.speaker_terms.contains(stem)
+            if stem.len() < 3
+                || ROLES.contains(&stem.as_str())
+                || self.speaker_terms.contains_key(stem)
             {
                 continue;
             }
@@ -2460,7 +2515,7 @@ impl ConversationIndex {
             if stem.len() < 3
                 || raw_q_terms.contains(&stem)
                 || ROLES.contains(&stem.as_str())
-                || self.speaker_terms.contains(&stem)
+                || self.speaker_terms.contains_key(&stem)
             {
                 continue;
             }
@@ -2600,8 +2655,8 @@ impl ConversationIndex {
                 }
             }
         }
-        // Match the original slot scan, independent of graph traversal order.
-        found.sort_unstable();
+        // Appended slots can precede older ones in reading order.
+        found.sort_unstable_by(|&a, &b| self.cmp_slot_order(a as usize, b as usize));
         found
             .into_iter()
             .map(|s| self.slots[s as usize].key.to_string())
@@ -2743,7 +2798,7 @@ impl ConversationIndex {
             if terms.len() >= 10
                 || term.len() < 3
                 || ROLES.contains(&term.as_str())
-                || self.speaker_terms.contains(term)
+                || self.speaker_terms.contains_key(term)
             {
                 continue;
             }
@@ -2894,7 +2949,7 @@ impl ConversationIndex {
                 || list.is_empty()
                 || list.len() > df_cap
                 || ROLES.contains(&term.as_str())
-                || self.speaker_terms.contains(term)
+                || self.speaker_terms.contains_key(term)
             {
                 continue;
             }
@@ -2920,11 +2975,14 @@ impl ConversationIndex {
             b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2))
         };
         let batch = max_pairs_per_conv.saturating_mul(2).max(128);
-        for conv in &self.convs {
-            if conv.id.is_none()
-                || conv.slots.len() < 2
-                || (self.isolate_notes && conv.labeled_count == 0)
-            {
+        let mut conversations: Vec<_> = self
+            .convs
+            .iter()
+            .filter(|c| c.id.is_some() && c.slots.len() >= 2)
+            .collect();
+        conversations.sort_unstable_by_key(|c| &c.id);
+        for conv in conversations {
+            if self.isolate_notes && conv.labeled_count == 0 {
                 continue;
             }
             pairs.clear();
@@ -3024,7 +3082,7 @@ impl ConversationIndex {
             if terms.len() >= 64
                 || term.len() < 3
                 || ROLES.contains(&term.as_str())
-                || speaker_terms.contains(term)
+                || speaker_terms.contains_key(term)
             {
                 continue;
             }
@@ -3061,7 +3119,7 @@ impl ConversationIndex {
                 if terms.len() >= 64
                     || stem.len() < 3
                     || ROLES.contains(&stem.as_str())
-                    || speaker_terms.contains(stem)
+                    || speaker_terms.contains_key(stem)
                     || seen_terms.contains(stem)
                 {
                     continue;
@@ -3301,7 +3359,7 @@ impl ConversationIndex {
             let content_seq: Vec<_> = seed
                 .terms
                 .iter()
-                .filter(|term| !speaker_terms.contains(*term))
+                .filter(|term| !speaker_terms.contains_key(*term))
                 .collect();
 
             // 1. Rare unigram cross-session bridges (from top 5 seeds to stay crisp)
@@ -4952,7 +5010,13 @@ mod tests {
         assert_eq!(idx.keys_for_digests(&[same, same]), ["a", "c"]);
         let remove = idx.held(&HashSet::from(["a"]));
         idx.apply_changes(&remove, vec![]).unwrap();
-        assert_eq!(idx.keys_for_digests(&[same, other]), ["b", "c"]);
+        let fresh = build(vec![
+            row("b", "two", 2, "other"),
+            row("c", "one", 3, "same"),
+        ]);
+        let copies = idx.keys_for_digests(&[same, other]);
+        assert_eq!(copies, ["c", "b"]);
+        assert_eq!(copies, fresh.keys_for_digests(&[same, other]));
         assert_eq!(idx.keys_for_digests(&[same]), ["c"]);
         idx.update(vec![row("c", "two", 5, "other")]).unwrap();
         assert!(idx.keys_for_digests(&[same]).is_empty());
@@ -6292,6 +6356,120 @@ mod tests {
         index.update(more()).unwrap();
         assert_eq!(asked.load(Relaxed), 1);
         assert_eq!(keys(&index, "ferry", 9), ["a", "c"]);
+    }
+
+    #[test]
+    fn freeing_the_tail_trims_conversations_and_speakers() -> anyhow::Result<()> {
+        let first = || row("a", "a", 1, "Ana: ferry");
+        let third = || row("c", "c", 3, "Cora: seats");
+        let mut idx = build(vec![
+            first(),
+            row("b", "b", 2, "Ben: pier"),
+            third(),
+            row("d", "d", 4, "Dan: tickets"),
+            row("e", "e", 5, "Eva: boat"),
+            row("f", "f", 6, "Fred: harbor"),
+        ]);
+        assert_eq!((idx.convs.len(), idx.speakers.len()), (6, 6));
+        // The hole at b must survive when d and e become trailing holes.
+        for key in ["d", "b", "e", "f"] {
+            let gone = idx.held(&HashSet::from([key]));
+            idx.apply_changes(&gone, vec![])?;
+        }
+        assert_eq!((idx.convs.len(), idx.speakers.len()), (3, 3));
+        assert_eq!(
+            (
+                idx.conv_words.len(),
+                idx.conv_grams.len(),
+                idx.speaker_counts.len()
+            ),
+            (3, 3, 3)
+        );
+        assert_eq!(idx.free_convs, [1]);
+        assert_eq!(idx.free_speakers, [1]);
+        let added = KnownRow {
+            key: "g",
+            conversation: Some("g"),
+            at: at(7),
+            body: Body::Text("Gina: ferry"),
+            vector: None,
+        };
+        idx.apply_changes(&HashMap::new(), vec![added])?;
+        assert_eq!((idx.convs.len(), idx.speakers.len()), (3, 3));
+        assert_fresh(
+            &idx,
+            vec![first(), third(), row("g", "g", 7, "Gina: ferry")],
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn undoing_appends_leaves_only_the_original_messages() -> anyhow::Result<()> {
+        let first = "Ana Reis: cobalt ferry";
+        let rows = || {
+            vec![
+                row("a", "trip", 1, first),
+                row("b", "trip", 2, "User: Lisbon"),
+            ]
+        };
+        let mut index = ConversationIndex::empty(Visibility::Private, Some(Arc::new(letters)));
+        index.update(rows())?;
+        let original = index.clone();
+        let shared = *blake3::hash(first.as_bytes()).as_bytes();
+        assert_eq!(index.keys_for_digests(&[shared]), ["a"]);
+        let extra = "Ben Reis: vermilion ferry, vermilion";
+        let added = |key, conversation, at, text| KnownRow {
+            key,
+            conversation: Some(conversation),
+            at,
+            body: Body::Text(text),
+            vector: None,
+        };
+        let later = day("2025-05-01");
+        let more = vec![
+            added("c", "trip", at(2), first),
+            added("d", "other", later, extra),
+            added("e", "other", later, "Ben Reis: vermilion pier"),
+        ];
+        let mut all = rows();
+        all.extend(more.iter().map(|r| ConversationRow {
+            key: r.key,
+            conversation: r.conversation,
+            at: r.at,
+            text: r.body.text().unwrap(),
+        }));
+        let fresh = build(all);
+        index.apply_changes(&HashMap::new(), more)?;
+        let removed = *blake3::hash(extra.as_bytes()).as_bytes();
+        let copies = index.keys_for_digests(&[shared, removed]);
+        assert_eq!(copies, ["d", "a", "c"]);
+        assert_eq!(copies, fresh.keys_for_digests(&[shared, removed]));
+        let query = ConversationQuery::new("ferry");
+        index.acr_from_index(&query, &["d"], 4, 10, 8, |_| Ok(vec![extra.into()]))?;
+        index.exchange_pool(&query, 10, 1000, 10, &HashSet::new())?;
+        assert!(index.exchange_layout.get().is_some());
+        assert!(!index.seed_cache.0.lock().unwrap().by_digest.is_empty());
+
+        let gone = index.held(&HashSet::from(["e", "c", "d"]));
+        let changes = index.apply_changes(&gone, Vec::new())?;
+        assert_eq!((changes.removed, changes.kept), (3, 2));
+        assert_fresh(&index, rows());
+        assert_eq!(index.describe(), original.describe());
+        assert!(!index.words.keys().any(|word| word.contains("vermil")));
+        assert!(!index.grams.contains_key(&['v', 'e', 'r', 'm']));
+        assert_eq!(index.speakers, original.speakers);
+        assert_eq!(index.speaker_ids, original.speaker_ids);
+        assert_eq!(index.speaker_terms, original.speaker_terms);
+        assert_eq!(index.speaker_counts, original.speaker_counts);
+        assert_eq!(index.named_convs, original.named_convs);
+        assert_eq!(index.years, original.years);
+        assert_eq!(index.obs_days, original.obs_days);
+        assert_eq!(index.key_to_slot, original.key_to_slot);
+        assert!(index.exchange_layout.get().is_none());
+        assert!(index.seed_cache.0.lock().unwrap().by_digest.is_empty());
+        assert!(index.digest_slots.get().is_some());
+        assert_eq!(index.keys_for_digests(&[shared, removed]), ["a"]);
+        Ok(())
     }
 
     #[test]

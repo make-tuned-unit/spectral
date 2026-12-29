@@ -387,6 +387,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and 44.1: it no longer opens a new tokenizer for each question, and it
   sorts only the leading candidates. Results are unchanged, on all 1,439
   LoCoMo and 661 REALTALK questions and both BEIR collections.
+- A kept conversation index now follows the clock of each turn. Whenever
+  `now` had passed the time of a message, forward or back, a refresh read
+  every row again, and that is the rule when several agents save and ask in
+  turn. It now reads only the messages in between and those that changed, as
+  long as these are at most an eighth of all, or 64, and the clock is at most
+  five minutes behind the latest one that the index has served. On a brain of
+  67,918 messages, a turn whose clock goes back over 1 to 29 messages, or
+  forward again, takes 6 to 7 ms of CPU time instead of 318 to 375. A turn
+  after a save that its clock does not reach takes 7 ms instead of 321 to
+  340. A clock further back costs about as much as before. So do the first
+  build, a turn after a write by another program, and a refresh in a brain
+  opened read-only. After 361 turns the process took 435 MB instead of 530.
+  Measured on an Intel Xeon at 2.2 GHz.
+- A kept conversation index now sums its vectors for
+  `vector_debias_components` in the order of a new index, so the last bits of
+  these scores agree. `keys_for_digests` and the landmark pairs come in that
+  order too. Default answers depend on none of this.
 - Building a conversation index costs half as much: 603 million CPU
   instructions instead of 1,201 million on a brain of about 5,000 messages,
   and 6,434 million instead of 12,985 million on one of about 57,000. A
