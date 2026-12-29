@@ -390,6 +390,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Deletion
 
+- `forget` now removes a note and its fingerprints in one step for everyone
+  who uses the same open brain. Before, a `repair_derivations` that ran on
+  another thread at that moment could store the fingerprints again, although
+  the report said that the note was fully forgotten. In a test with 300
+  deletions beside repairs, 138 notes had fingerprints again, 91 of them
+  after such a report. And a note saved under the same key between the two
+  steps lost its own fingerprints, so recognition refused every question that
+  covers it until a repair. Another program that has the brain open can still
+  get between them. It shows as an orphaned or a missing entry in
+  `derivation_health`, and a `repair_derivations` whose limit is above the
+  number of notes mends it.
 - Fixed `Brain::vacuum` returning `Ok` while forgotten text was still on
   disk. This happened when another connection kept reading for more than
   five seconds. It now finishes the databases it can and returns the new

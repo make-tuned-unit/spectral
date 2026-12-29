@@ -3302,6 +3302,11 @@ impl Brain {
     pub fn forget(&self, key: &str) -> Result<ForgetReport, Error> {
         self.ensure_writable("forget")?;
 
+        // Recognition stays locked until it has forgotten the note as well.
+        // Otherwise a note saved under the same key in between loses its own
+        // fingerprints.
+        let mut recognition = self.recognition.lock().ok();
+
         // Capture the content before deletion so the verification probe has
         // something to search for; also gives us the id for recognition.
         let (memory_id, content) = self
@@ -3313,15 +3318,15 @@ impl Brain {
             .rt
             .block_on(self.memory_store.delete_memory_by_key(key))
             .map_err(|e| Error::Schema(e.to_string()));
+        // Recognition sidecar is a separate DB with no FK to memories.
+        let recognition_removed = match (&store, &mut recognition) {
+            (Ok(_), Some(engine)) => engine.forget(&memory_id).unwrap_or(false),
+            _ => false,
+        };
+        drop(recognition);
         // After the delete, so no turn can keep an index made before it.
         self.drop_kept_conversations();
         let store = store?;
-
-        // Recognition sidecar is a separate DB with no FK to memories.
-        let recognition_removed = match self.recognition.lock() {
-            Ok(mut engine) => engine.forget(&memory_id).unwrap_or(false),
-            Err(_) => false,
-        };
 
         // Check for residue even when there is no searchable stimulus.
         let residue = || match self.recognition_residue(&memory_id) {
@@ -3955,9 +3960,10 @@ impl Brain {
                 .recognition
                 .lock()
                 .map_err(|e| Error::Schema(format!("recognition lock poisoned: {e}")))?;
-            enroll_memory(&mut engine, &memory)
+            let enrolled = self
+                .enroll_stored(&mut engine, &memory.id)
                 .map_err(|e| Error::Schema(format!("recognition repair failed: {e}")))?;
-            report.recognition_enrollments_refreshed += 1;
+            report.recognition_enrollments_refreshed += usize::from(enrolled);
         }
 
         // Prune the other direction. Re-enrolling repairs memories missing from
@@ -4029,6 +4035,24 @@ impl Brain {
         Ok(())
     }
 
+    /// Enroll what is stored under `id` now. The caller has locked
+    /// recognition, as a save and [`forget`](Self::forget) do, so nothing
+    /// they did since the caller saw the note is undone. `false` if the note
+    /// is gone.
+    fn enroll_stored(
+        &self,
+        engine: &mut spectral_recognition::RecognitionEngine<
+            spectral_recognition::SqliteRecognitionStore,
+        >,
+        id: &str,
+    ) -> anyhow::Result<bool> {
+        let Some(memory) = self.get_memory(id)? else {
+            return Ok(false);
+        };
+        enroll_memory(engine, &memory)?;
+        Ok(true)
+    }
+
     /// Retry a bounded number of memories whose enrolment previously failed,
     /// returning how many were successfully enrolled.
     ///
@@ -4069,25 +4093,18 @@ impl Brain {
 
         let mut healed = 0usize;
         for id in pending {
+            let Ok(mut engine) = self.recognition.lock() else {
+                break;
+            };
             // Content is re-read from the memory store rather than cached in
             // the queue, so no raw text is duplicated at rest.
-            let memory = match self.get_memory(&id) {
-                Ok(Some(memory)) => memory,
+            match self.enroll_stored(&mut engine, &id) {
+                Ok(true) => healed += 1,
                 // Gone: stop retrying it.
-                Ok(None) => {
-                    if let Ok(mut engine) = self.recognition.lock() {
-                        let _ = engine.store_mut().clear_pending(&id);
-                    }
-                    continue;
-                }
+                Ok(false) => {}
                 Err(_) => continue,
-            };
-            if let Ok(mut engine) = self.recognition.lock() {
-                if enroll_memory(&mut engine, &memory).is_ok() {
-                    let _ = engine.store_mut().clear_pending(&id);
-                    healed += 1;
-                }
             }
+            let _ = engine.store_mut().clear_pending(&id);
         }
         healed
     }
@@ -6278,5 +6295,61 @@ mod str_to_vis_defaults {
                 );
             }
         }
+    }
+}
+
+/// Several agents share one open brain. While one forgets a note, another may
+/// repair the brain or save under the same key.
+#[cfg(test)]
+mod forget_beside_others_tests {
+    use super::*;
+    use std::time::Duration;
+
+    const WAIT: Duration = Duration::from_millis(100);
+
+    fn brain_with_a_note() -> (tempfile::TempDir, Brain, String) {
+        let dir = tempfile::tempdir().unwrap();
+        let brain = Brain::open(BrainConfig {
+            data_dir: dir.path().to_owned(),
+            ontology_path: "tests/fixtures/brain_ontology.toml".into(),
+            ..Default::default()
+        })
+        .unwrap();
+        let note = brain.remember("a", "The harbor export stalled", Visibility::Private);
+        (dir, brain, note.unwrap().memory_id)
+    }
+
+    /// A repair reads all notes first and enrolls them one by one.
+    #[test]
+    fn a_repair_brings_no_forgotten_note_back() {
+        let (_dir, brain, id) = brain_with_a_note();
+        std::thread::scope(|s| {
+            let mut engine = brain.recognition.lock().unwrap();
+            let repair = s.spawn(|| brain.repair_derivations(99).unwrap());
+            // By now it has read the note and waits for recognition.
+            std::thread::sleep(WAIT);
+            let delete = brain.memory_store.delete_memory_by_key("a");
+            assert!(brain.rt.block_on(delete).unwrap().existed);
+            assert!(engine.forget(&id).unwrap());
+            drop(engine);
+            let report = repair.join().unwrap();
+            assert_eq!(report.recognition_enrollments_refreshed, 0);
+        });
+        assert!(!brain.recognition_residue(&id).unwrap());
+    }
+
+    /// A note saved under the same key between the two steps would lose its
+    /// fingerprints, and recognition would refuse every question.
+    #[test]
+    fn a_note_and_its_fingerprints_go_under_one_lock() {
+        let (_dir, brain, _) = brain_with_a_note();
+        std::thread::scope(|s| {
+            let engine = brain.recognition.lock().unwrap();
+            let forget = s.spawn(|| brain.forget("a").unwrap());
+            std::thread::sleep(WAIT);
+            assert!(brain.get_memory_by_key("a").unwrap().is_some());
+            drop(engine);
+            assert!(forget.join().unwrap().fully_forgotten());
+        });
     }
 }

@@ -107,6 +107,15 @@ call requires a substrate delete to fail mid-call; there is no fault-injection
 seam in the store, so the test proves probe sensitivity by re-running the
 probes over injected residue rather than by faulting the transaction.
 
+**Beside other work.** `forget` removes the note and its fingerprints under
+one lock. Saves and repairs through the same open brain take it too, so none
+of them brings the fingerprints back. Another program that has the brain open
+does not take this lock: a repair or a save there at the same moment can leave
+an orphaned entry. `derivation_health` counts these, and a
+`repair_derivations` whose limit is above the number of notes removes them.
+The unit tests `a_repair_brings_no_forgotten_note_back` and
+`a_note_and_its_fingerprints_go_under_one_lock` in `brain.rs` check the lock.
+
 ## D3 — Residue resistance (adversarial side doors)
 
 **Claim.** After `forget`, the deleted content is unreachable through every
