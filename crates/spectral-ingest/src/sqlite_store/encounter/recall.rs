@@ -978,6 +978,7 @@ impl RecallProjection {
                 .as_ref()
                 .map(Connection::unchecked_transaction)
                 .transpose()?;
+            let mut intact = true;
             let known = self.newest;
             for key in keys {
                 let mut rows = stmt.query([&key])?;
@@ -986,13 +987,13 @@ impl RecallProjection {
                 if number > known {
                     self.count(number);
                 }
-                if let Some(index) = write.as_deref() {
-                    replace_document(index, conn, &key, admitted, reader.store.fusion)?;
+                if let Some(index) = write.as_deref().filter(|_| intact) {
+                    intact = add_if_new(index, conn, &key, admitted, reader.store.fusion)?;
                 }
             }
             write.map(rusqlite::Transaction::commit).transpose()?;
             // Building it again costs more than a few searches.
-            self.copy = copy.filter(|_| self.needs_copy(FEW / 2));
+            self.copy = copy.filter(|_| intact && self.needs_copy(FEW / 2));
         } else {
             self.scope = reader.scope;
             self.timed = reader.at.is_some();
@@ -1047,26 +1048,20 @@ impl RecallProjection {
     }
 }
 
-fn replace_document(
+/// Add a record to the copy, if the reader may see it. False if the copy
+/// holds it already, and so must be built anew: in an index without content,
+/// FTS5 goes on counting the row and the words of a deleted note, and the
+/// score of every other note depends on these counts.
+fn add_if_new(
     index: &Connection,
     conn: &Connection,
     key: &str,
     admitted: bool,
     fusion: bool,
-) -> Result<()> {
-    let old: Option<i64> = index
-        .prepare_cached("DELETE FROM memories WHERE key=?1 RETURNING rowid")?
-        .query_row([key], |r| r.get(0))
-        .optional()?;
-    if let Some(rowid) = old {
-        index
-            .prepare_cached("DELETE FROM memories_fts WHERE rowid=?1")?
-            .execute([rowid])?;
-        if fusion {
-            index
-                .prepare_cached("DELETE FROM memories_fts_raw WHERE rowid=?1")?
-                .execute([rowid])?;
-        }
+) -> Result<bool> {
+    let mut held = index.prepare_cached("SELECT 1 FROM memories WHERE key=?1")?;
+    if held.exists([key])? {
+        return Ok(false);
     }
     if admitted {
         let mut stmt = conn.prepare_cached(
@@ -1077,7 +1072,7 @@ fn replace_document(
             add_document(index, row, fusion)?;
         }
     }
-    Ok(())
+    Ok(true)
 }
 
 #[cfg(test)]
@@ -1185,6 +1180,248 @@ mod tests {
         let past = store.recall_reader(Public, "2023-01-01T00:00:01Z".parse()?, None);
         assert!(past.search(&query, 1, None)?.is_empty());
         assert_eq!(reader.search(&query, 1, None)?.len(), 1);
+        Ok(())
+    }
+
+    /// Notes in order, each with its score to the last bit.
+    type Ranks = Vec<(String, u64)>;
+
+    fn questions(fusion: bool) -> Vec<(Index, Vec<String>)> {
+        let mut all = Vec::new();
+        for words in ["catalog", "gardens", "ferry", "catalog harbour autumn"] {
+            let words: Vec<_> = words.split(' ').map(String::from).collect();
+            let query = WordQuery::new(&words, fusion);
+            all.push((Index::Stemmed, query.stemmed));
+            if fusion {
+                all.push((Index::Raw, query.raw));
+            }
+        }
+        all
+    }
+
+    /// What a small index answers, scored and sorted as in `word_search`.
+    fn ranks(index: &Connection, fusion: bool) -> Result<Ranks> {
+        let mut ranks = Vec::new();
+        for (channel, phrases) in questions(fusion) {
+            let table = channel.table();
+            let bm25 = match channel {
+                Index::Stemmed => format!("bm25({table}, 1.0, 1.0, 0.5)"),
+                Index::Raw => format!("bm25({table})"),
+            };
+            let mut read = index.prepare(&format!(
+                "SELECT m.id,{bm25} FROM {table} f JOIN memories m ON m.rowid = f.rowid
+                 WHERE {table} MATCH ?1 ORDER BY {bm25}, m.id"
+            ))?;
+            let rows = read.query_map([any_phrase(&phrases)], |r| {
+                Ok((r.get(0)?, r.get::<_, f64>(1)?.to_bits()))
+            })?;
+            ranks.extend(rows.collect::<rusqlite::Result<Vec<_>>>()?);
+        }
+        Ok(ranks)
+    }
+
+    /// The same for the small index of the last search. `true` if it is the
+    /// one that this function saw before.
+    fn small_index(store: &SqliteStore, fusion: bool) -> Result<(Ranks, bool)> {
+        let view = store.recall_projection.lock().unwrap();
+        let index = view.as_ref().unwrap().copy.as_ref();
+        let index = index.expect("a small index");
+        let seen = index.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))? == 1;
+        index.pragma_update(None, "user_version", 1)?;
+        Ok((ranks(index, fusion)?, seen))
+    }
+
+    /// Notes of two to seven words, one a minute, all but every `few`th private.
+    fn add_notes(conn: &Connection, notes: std::ops::Range<usize>, few: usize) -> Result<()> {
+        let words = ["catalog", "gardens", "autumn", "harbour", "ferry"];
+        let tx = conn.unchecked_transaction()?;
+        for n in notes {
+            let text: Vec<_> = (0..2 + n % 6).map(|w| words[(n / 3 + w * w) % 5]).collect();
+            let at = "2023-01-01T00:00:00Z".parse::<DateTime<Utc>>()?
+                + chrono::Duration::minutes(n as i64);
+            tx.execute(
+                "INSERT INTO memories(id,key,content,visibility,created_at) VALUES(?1,?1,?2,?3,?4)",
+                params![
+                    format!("n{n:04}"),
+                    text.join(" "),
+                    if n % few == 0 { "public" } else { "private" },
+                    at.to_rfc3339(),
+                ],
+            )?;
+        }
+        Ok(tx.commit()?)
+    }
+
+    /// FTS5 counts a deleted row for ever in an index without content, and
+    /// every score depends on that count. So the small index may grow, but
+    /// once a note leaves it, it must be built anew.
+    #[test]
+    fn a_small_index_scores_as_if_built_anew() -> Result<()> {
+        let mut wrong = Vec::new();
+        for fusion in [false, true] {
+            let dir = TempDir::new()?;
+            let path = dir.path().join("memory.db");
+            let open = |read_only| {
+                let config = SqliteStoreConfig {
+                    read_only,
+                    fts_fusion: fusion,
+                    ..Default::default()
+                };
+                SqliteStore::open_with_config(&path, &config)
+            };
+            let store = open(false)?;
+            add_notes(&store.conn.lock().unwrap(), 0..900, 31)?;
+            store.conn.lock().unwrap().execute_batch(
+                "INSERT INTO memory_sessions(memory_id,session_id)
+                 VALUES('n0000','now'),('n0031','now'),('n0062','now')",
+            )?;
+            // The clock never moves.
+            let clock = "2100-01-01T00:00:00Z".parse::<DateTime<Utc>>()?;
+            let ask = |s: &SqliteStore, session| -> Result<_> {
+                let terms = ["catalog", "gardens", "harbour"].map(String::from);
+                let reader = s.recall_reader(Visibility::Public, clock, Some(session));
+                let found = reader.search(&terms, 8, None)?;
+                let found: Vec<_> = found.into_iter().map(|h| (h.key, h.content)).collect();
+                let (ranks, seen) = small_index(s, fusion)?;
+                Ok((found, ranks, seen))
+            };
+            let steps = [
+                ("a first question", "", "other"),
+                (
+                    "a new note",
+                    "INSERT INTO memories(id,key,content,visibility)
+                     VALUES('new','new','ferry gardens','public')",
+                    "other",
+                ),
+                ("a question in a session", "", "now"),
+                ("a question after it", "", "other"),
+                ("a second question in the session", "", "now"),
+                (
+                    "a correction",
+                    "UPDATE memories SET content='catalog ferry' WHERE id='n0310'",
+                    "now",
+                ),
+                (
+                    "a correction dated after the clock",
+                    "UPDATE memories SET content='harbour',created_at='2200-01-01T00:00:00Z'
+                     WHERE id='n0279'",
+                    "now",
+                ),
+                (
+                    "a note that ended",
+                    "UPDATE memories SET valid_to='2024-01-01T00:00:00Z' WHERE id='n0248'",
+                    "now",
+                ),
+                (
+                    "a description",
+                    "UPDATE memories SET description='harbour lights' WHERE id='n0341'",
+                    "now",
+                ),
+                (
+                    "a note made private",
+                    "UPDATE memories SET visibility='private' WHERE id='n0372'",
+                    "now",
+                ),
+                (
+                    "a deleted note",
+                    "DELETE FROM memories WHERE id='n0403'",
+                    "now",
+                ),
+                // Both are read before the next question, the one that is
+                // new to the small index last.
+                (
+                    "a note made private and a new one",
+                    "UPDATE memories SET visibility='private' WHERE id='n0434';
+                     INSERT INTO memories(id,key,content,visibility)
+                     VALUES('z','z','ferry gardens','public')",
+                    "now",
+                ),
+            ];
+            for (what, change, session) in steps {
+                store.conn.lock().unwrap().execute_batch(change)?;
+                let (found, ranks, seen) = ask(&store, session)?;
+                let fresh = ask(&open(true)?, session)?;
+                if (&found, &ranks) != (&fresh.0, &fresh.1) {
+                    let scores = ranks.iter().zip(&fresh.1).filter(|(a, b)| a.1 != b.1);
+                    wrong.push((what, fusion, scores.count(), ranks.len(), found == fresh.0));
+                }
+                // Growth alone is no reason to build it again.
+                if what == "a new note" {
+                    assert!(seen, "{what}, fusion={fusion}");
+                }
+            }
+        }
+        let shape = "(after, fusion, other scores, of, same answer)";
+        assert!(wrong.is_empty(), "{shape}: {wrong:?}");
+        Ok(())
+    }
+
+    /// The small index is built for at most one note in 24 and may grow to
+    /// one in 12. A view built anew at that size reads the shared lists. Both
+    /// score as an index of just these notes does.
+    #[test]
+    fn a_small_index_that_grew_scores_as_the_shared_lists() -> Result<()> {
+        for fusion in [false, true] {
+            let dir = TempDir::new()?;
+            let path = dir.path().join("memory.db");
+            let open = |read_only| {
+                let config = SqliteStoreConfig {
+                    read_only,
+                    fts_fusion: fusion,
+                    ..Default::default()
+                };
+                SqliteStore::open_with_config(&path, &config)
+            };
+            let store = open(false)?;
+            let clock = "2100-01-01T00:00:00Z".parse::<DateTime<Utc>>()?;
+            let ask = |s: &SqliteStore| -> Result<Vec<_>> {
+                let terms = ["catalog", "gardens", "harbour"].map(String::from);
+                let reader = s.recall_reader(Visibility::Public, clock, None);
+                let found = reader.search(&terms, 8, None)?;
+                Ok(found.into_iter().map(|h| (h.key, h.content)).collect())
+            };
+            add_notes(&store.conn.lock().unwrap(), 0..900, 31)?;
+            ask(&store)?;
+            small_index(&store, fusion)?;
+            add_notes(&store.conn.lock().unwrap(), 900..925, 1)?;
+            let found = ask(&store)?;
+            let (grown, seen) = small_index(&store, fusion)?;
+            assert!(seen);
+            let anew = {
+                let view = store.recall_projection.lock().unwrap();
+                let p = view.as_ref().unwrap();
+                assert!(p.needs_copy(FEW / 2) && !p.needs_copy(FEW));
+                build_index(&store.conn.lock().unwrap(), &p.excluded, fusion)?
+            };
+            assert_eq!(ranks(&anew, fusion)?, grown, "fusion={fusion}");
+
+            let fresh = open(true)?;
+            assert_eq!(ask(&fresh)?, found, "fusion={fusion}");
+            let reader = fresh.recall_reader(Visibility::Public, clock, None);
+            let lists = reader.view(true, |conn, p| {
+                assert!(p.copy(conn, fusion)?.is_none());
+                let mut find = conn.prepare("SELECT id FROM memories WHERE rowid=?1")?;
+                let mut ranks = Ranks::new();
+                for (channel, phrases) in questions(fusion) {
+                    let question = reader.question(conn, p, channel, &phrases)?;
+                    let question = question.expect("scores as bm25()");
+                    let mut best = Vec::new();
+                    for (row, score) in question.best(&p.hidden, None, 1000) {
+                        best.push((-score, find.query_row([row], |r| r.get::<_, String>(0))?));
+                    }
+                    best.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+                    ranks.extend(best.into_iter().map(|(score, id)| (id, score.to_bits())));
+                }
+                Ok(ranks)
+            })?;
+            assert_eq!(lists, grown, "fusion={fusion}");
+
+            // A note that leaves it ends the small index for good.
+            assert!(store.invalidate_at("n0310", "2024-01-01T00:00:00Z")?);
+            assert_eq!(ask(&store)?, ask(&open(true)?)?, "fusion={fusion}");
+            let view = store.recall_projection.lock().unwrap();
+            assert!(view.as_ref().unwrap().copy.is_none());
+        }
         Ok(())
     }
 

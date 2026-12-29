@@ -264,6 +264,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Retrieval
 
+- Fixed the ranking for a reader with a limited view after a note leaves that
+  view. Someone who may see at most one note in 24, such as a `Public` reader
+  of a mostly private memory or a turn whose clock lies before most notes,
+  gets a small index of just those notes, and it was changed in place. FTS5
+  goes on counting a note that is deleted from such an index, and every score
+  depends on that count. So after a correction to one of these notes, after
+  the end of its validity, or after a question from the session it belongs
+  to, a brain that stayed open ranked the others differently from one opened
+  anew. In a test with 100 public among 4,000 notes, one corrected note
+  changed 12 of 150 `recall` answers and 127 of 150 `recall_topk_fts`
+  answers, and 4 and 24 of these returned other notes. The small index is now
+  built again when a note leaves it, and still grows in place.
 - Fixed `Brain::recall` returning too few results, or none, to a `Team`,
   `Org` or `Public` audience when notes it may not see matched better. The
   link and topic tiers filled their limit first and filtered afterwards.
