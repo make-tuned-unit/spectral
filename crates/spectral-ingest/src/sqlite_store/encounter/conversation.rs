@@ -2,7 +2,7 @@
 //! message is read again at the caller's clearance and clock.
 use super::dialogue::{dialogue_end, dialogue_start};
 use super::{
-    connection_cutoff, fields, parse_store_time, plain_utc, read_memory, visibility_rank,
+    connection_cutoff, fields, parse_store_time, plain_utc, read_memory, visibility_rank, Changed,
     EncounterMemory, SqliteStore, VIS_RANK_SQL,
 };
 use crate::document::{
@@ -671,6 +671,27 @@ impl SqliteStore {
         self.describes(index, visibility, &cutoff)
     }
 
+    /// An index of another store or for another audience never fits. One
+    /// that is out of date fits again once it is refreshed.
+    fn ensure_current(
+        &self,
+        index: &ConversationIndex,
+        visibility: Visibility,
+        before: DateTime<Utc>,
+    ) -> Result<()> {
+        let store = Arc::downgrade(&self.conn);
+        let ours = index.stamp.as_ref().is_none_or(|s| s.owner.ptr_eq(&store));
+        anyhow::ensure!(
+            ours && index.visibility() == visibility,
+            "foreign conversation index"
+        );
+        anyhow::ensure!(
+            self.conversation_index_is_current(index, visibility, before)?,
+            Changed("stale conversation index")
+        );
+        Ok(())
+    }
+
     /// Reuse visible profiles but read session membership and source bytes
     /// together. A session link can change without a content revision.
     pub fn structural_analogies(
@@ -686,10 +707,7 @@ impl SqliteStore {
             return Ok(Vec::new());
         }
         let cutoff = connection_cutoff(before);
-        anyhow::ensure!(
-            self.describes(index, visibility, &cutoff)?,
-            "stale analogy index"
-        );
+        self.ensure_current(index, visibility, before)?;
         let rank = visibility_rank(visibility);
         let active = active_session.filter(|s| !s.trim().is_empty());
         let target = spectral_core::cognitive::CognitiveProfile::from_text(observation);
@@ -730,13 +748,12 @@ impl SqliteStore {
             ))?;
             for (key, digest, similarity) in selected {
                 let mut rows = read.query(params![key, rank, cutoff, active])?;
-                let row = rows
-                    .next()?
-                    .ok_or_else(|| anyhow::anyhow!("unavailable analogy"))?;
+                // The index describes this very state unless a write landed.
+                let row = rows.next()?.ok_or(Changed("unavailable analogy"))?;
                 let memory = read_memory(row)?;
                 anyhow::ensure!(
                     blake3::hash(memory.content.as_bytes()) == digest,
-                    "analogy version changed"
+                    Changed("analogy version changed")
                 );
                 result.push(StructuralAnalogy {
                     memory,
@@ -747,7 +764,7 @@ impl SqliteStore {
         }
         anyhow::ensure!(
             self.describes(index, visibility, &cutoff)?,
-            "analogy snapshot changed"
+            Changed("analogy snapshot changed")
         );
         Ok(result)
     }
@@ -825,10 +842,7 @@ impl SqliteStore {
         max_pairs_per_conv: usize,
     ) -> Result<usize> {
         let scope = index.visibility();
-        anyhow::ensure!(
-            self.conversation_index_is_current(index, scope, before)?,
-            "stale or foreign landmark index"
-        );
+        self.ensure_current(index, scope, before)?;
         let revision = index
             .stamp
             .as_ref()
@@ -854,7 +868,7 @@ impl SqliteStore {
         let prefix = if let Some((scope, revision)) = snapshot {
             anyhow::ensure!(
                 Self::projection_revision(&tx)? == revision,
-                "memory revision changed during landmark extraction"
+                Changed("memory changed during landmark extraction")
             );
             format!("lmfp|{}|", visibility_rank(scope))
         } else {
@@ -977,10 +991,7 @@ impl SqliteStore {
             return Ok(Vec::new());
         }
         let visibility = index.visibility();
-        anyhow::ensure!(
-            self.conversation_index_is_current(index, visibility, before)?,
-            "stale or foreign landmark index"
-        );
+        self.ensure_current(index, visibility, before)?;
         index.persisted_landmark_hits(query, max_turn_gap, limit, |hashes| {
             self.landmark_pairs(hashes, visibility, before, false)
         })
@@ -1069,10 +1080,10 @@ impl SqliteStore {
                      WHERE m.key = ?1 AND {VIS_RANK_SQL} >= ?3"
                 ))?;
                 for (idx, &(key, _, digest)) in items.iter().enumerate() {
-                    let (id, cached): (String, _) =
-                        stmt.query_row(params![key, model_id, rank], |r| {
-                            // A malformed cache value is a miss. Database errors
-                            // and vanished or hidden source rows are not misses.
+                    let row: Option<(String, _)> = stmt
+                        .query_row(params![key, model_id, rank], |r| {
+                            // A malformed cache value is a miss, a database
+                            // error is not.
                             let cached =
                                 if r.get_ref(1)?.as_str().ok() == Some(digest.to_hex().as_str()) {
                                     let dims = r
@@ -1086,7 +1097,11 @@ impl SqliteStore {
                                     None
                                 };
                             Ok((r.get(0)?, cached))
-                        })?;
+                        })
+                        .optional()?;
+                    // A row that vanished or was hidden since then is a write
+                    // that the check below would find too.
+                    let (id, cached) = row.ok_or(Changed("changed embedding snapshot"))?;
                     ids.push(id);
                     if let Some(vector) = cached {
                         if *width.get_or_insert(vector.len()) == vector.len() {
@@ -1102,7 +1117,7 @@ impl SqliteStore {
         }
         anyhow::ensure!(
             self.conversation_revision(false)? == revision,
-            "changed embedding snapshot"
+            Changed("changed embedding snapshot")
         );
         if inconsistent {
             resolved.fill(None);
@@ -1162,7 +1177,7 @@ impl SqliteStore {
             let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
             anyhow::ensure!(
                 Self::projection_revision(&tx)? == revision,
-                "changed embedding snapshot"
+                Changed("changed embedding snapshot")
             );
             {
                 let mut insert = tx.prepare_cached(
@@ -1185,7 +1200,7 @@ impl SqliteStore {
         } else {
             anyhow::ensure!(
                 Self::projection_revision(&conn)? == revision,
-                "changed embedding snapshot"
+                Changed("changed embedding snapshot")
             );
         }
         Ok(resolved)
@@ -1217,3 +1232,47 @@ fn decode_vector(dims: usize, blob: &[u8]) -> Option<Vec<f32>> {
 #[cfg(test)]
 #[path = "conversation_log_tests.rs"]
 mod log_tests;
+
+#[cfg(test)]
+mod changed_tests {
+    use super::*;
+
+    struct Unasked;
+
+    impl Embedder for Unasked {
+        fn embed(&self, _: &[&str]) -> Result<Vec<Vec<f32>>> {
+            panic!("the change is noticed before any text is embedded")
+        }
+    }
+
+    /// A write that lands before the kept vectors are read is a change to
+    /// read again, not a failure. So is one that takes a note away.
+    #[test]
+    fn a_write_before_the_vectors_are_read_is_a_change() -> Result<()> {
+        let store = SqliteStore::open_in_memory()?;
+        store.conn.lock().unwrap().execute(
+            "INSERT INTO memories(id, key, content, visibility, created_at, valid_to,
+                 content_hash)
+             VALUES ('a', 'a', 'Ana: the ferry leaves at nine.', 'public',
+                 '2025-05-01T09:00:00+00:00', ?1, 'h')",
+            [crate::sqlite_store::VALID_TO_SENTINEL],
+        )?;
+        let index = store.conversation_index(Visibility::Public, Utc::now(), None)?;
+        let (count, version, layout) = store.conversation_revision(false)?;
+        let item = [("a", "text", blake3::hash(b"text"))];
+        let earlier = (count.wrapping_sub(1), version, layout);
+        let current = store.conversation_revision(false)?;
+        for (write, revision) in [
+            ("", earlier),
+            ("UPDATE memories SET visibility = 'private'", current),
+            ("DELETE FROM memories", current),
+        ] {
+            store.conn.lock().unwrap().execute_batch(write)?;
+            let error = store
+                .resolve_cached_vectors("letters", &Unasked, &index, revision, &item)
+                .expect_err("the memory moved on");
+            assert!(error.downcast_ref::<Changed>().is_some(), "{error:#}");
+        }
+        Ok(())
+    }
+}

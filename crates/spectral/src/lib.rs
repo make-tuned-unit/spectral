@@ -370,7 +370,8 @@ impl Brain {
         &self,
         memory_id: &str,
     ) -> Result<Vec<spectral_graph::graph_store::Triple>, Error> {
-        self.inner.triples_from_memory(memory_id)
+        self.inner
+            .settled(|| self.inner.triples_from_memory(memory_id))
     }
 
     /// Returns the device ID associated with this brain instance.
@@ -476,8 +477,10 @@ impl Brain {
         model_id: &str,
         embedder: std::sync::Arc<dyn Embedder>,
     ) -> Result<ConversationIndex, Error> {
-        self.inner
-            .conversation_index_cached(visibility, context, model_id, embedder)
+        self.inner.settled(|| {
+            self.inner
+                .conversation_index_cached(visibility, context, model_id, embedder.clone())
+        })
     }
 
     /// Run unified Spectral Harmony search fusing Lexical/Dialogue recall with
@@ -495,15 +498,17 @@ impl Brain {
         max_messages: usize,
         max_bytes: usize,
     ) -> Result<HarmonyHits, Error> {
-        self.inner.harmony_hits(
-            index,
-            query,
-            visibility,
-            context,
-            config,
-            max_messages,
-            max_bytes,
-        )
+        self.inner.settled(|| {
+            self.inner.harmony_hits(
+                index,
+                query,
+                visibility,
+                context,
+                config,
+                max_messages,
+                max_bytes,
+            )
+        })
     }
 
     /// Like [`Self::harmony_search`], additionally returning a development-only
@@ -519,15 +524,17 @@ impl Brain {
         max_messages: usize,
         max_bytes: usize,
     ) -> Result<(HarmonyHits, HarmonyStageTrace), Error> {
-        self.inner.harmony_hits_traced(
-            index,
-            query,
-            visibility,
-            context,
-            config,
-            max_messages,
-            max_bytes,
-        )
+        self.inner.settled(|| {
+            self.inner.harmony_hits_traced(
+                index,
+                query,
+                visibility,
+                context,
+                config,
+                max_messages,
+                max_bytes,
+            )
+        })
     }
 
     /// Find structurally analogous prior experiences for a live *observation*
@@ -540,13 +547,17 @@ impl Brain {
         context: &RecognitionContext,
         limit: usize,
     ) -> Result<Vec<StructuralAnalogy>, Error> {
-        self.inner
-            .structural_analogies(observation, visibility, context, limit)
+        self.inner.settled(|| {
+            self.inner
+                .structural_analogies(observation, visibility, context, limit)
+        })
     }
 
     /// Persist Shazam-style temporal landmark constellation pairs from visible
     /// conversations into SQLite (`constellation_fingerprints`, inheriting
     /// `ON DELETE CASCADE` so `Brain::forget` purges them automatically).
+    /// When a write lands before they are stored, it starts over and nothing
+    /// of the overtaken try is kept.
     pub fn persist_landmark_constellations(
         &self,
         visibility: Visibility,
@@ -554,12 +565,14 @@ impl Brain {
         max_turn_gap: usize,
         max_pairs_per_conv: usize,
     ) -> Result<usize, Error> {
-        self.inner.persist_landmark_constellations(
-            visibility,
-            context,
-            max_turn_gap,
-            max_pairs_per_conv,
-        )
+        self.inner.settled(|| {
+            self.inner.persist_landmark_constellations(
+                visibility,
+                context,
+                max_turn_gap,
+                max_pairs_per_conv,
+            )
+        })
     }
 
     /// Deterministically distill high-salience cognitive milestones (decisions,
@@ -586,7 +599,8 @@ impl Brain {
         index: &mut ConversationIndex,
         context: &RecognitionContext,
     ) -> Result<ConversationChanges, Error> {
-        self.inner.refresh_conversation_index(index, context)
+        self.inner
+            .settled(|| self.inner.refresh_conversation_index(index, context))
     }
 
     /// Find messages by their own words, who said them, the messages around
@@ -607,8 +621,10 @@ impl Brain {
         max_messages: usize,
         max_bytes: usize,
     ) -> Result<ConversationHits, Error> {
-        self.inner
-            .conversation_hits(index, query, visibility, context, max_messages, max_bytes)
+        self.inner.settled(|| {
+            self.inner
+                .conversation_hits(index, query, visibility, context, max_messages, max_bytes)
+        })
     }
 
     /// Hybrid recall filtered by visibility context.
@@ -625,7 +641,7 @@ impl Brain {
         context_visibility: Visibility,
     ) -> Result<HybridRecallResult, Error> {
         self.inner
-            .recall(query, context_visibility)
+            .settled(|| self.inner.recall(query, context_visibility))
             .map(|r| Self::regroup_context_block(r, None))
     }
 
@@ -640,7 +656,7 @@ impl Brain {
         now: DateTime<Utc>,
     ) -> Result<HybridRecallResult, Error> {
         self.inner
-            .recall_at(query, context_visibility, now)
+            .settled(|| self.inner.recall_at(query, context_visibility, now))
             .map(|r| Self::regroup_context_block(r, Some(now)))
     }
 
@@ -700,7 +716,7 @@ impl Brain {
 
     pub fn recall_local(&self, query: &str) -> Result<HybridRecallResult, Error> {
         self.inner
-            .recall_local(query)
+            .settled(|| self.inner.recall_local(query))
             .map(|r| Self::regroup_context_block(r, None))
     }
 
@@ -711,7 +727,7 @@ impl Brain {
         now: DateTime<Utc>,
     ) -> Result<HybridRecallResult, Error> {
         self.inner
-            .recall_local_at(query, now)
+            .settled(|| self.inner.recall_local_at(query, now))
             .map(|r| Self::regroup_context_block(r, Some(now)))
     }
 
@@ -768,7 +784,8 @@ impl Brain {
         query: &str,
         context_visibility: Visibility,
     ) -> Result<RecallResult, Error> {
-        self.inner.recall_graph(query, context_visibility)
+        self.inner
+            .settled(|| self.inner.recall_graph(query, context_visibility))
     }
 
     /// Traverse in one recognition context, excluding extractions from
@@ -779,8 +796,10 @@ impl Brain {
         visibility: Visibility,
         context: &RecognitionContext,
     ) -> Result<RecallResult, Error> {
-        self.inner
-            .recall_graph_in_context(query, visibility, context)
+        self.inner.settled(|| {
+            self.inner
+                .recall_graph_in_context(query, visibility, context)
+        })
     }
 
     /// Extract triples from natural-language text via LLM, validate against
@@ -834,7 +853,8 @@ impl Brain {
         stimulus: &str,
         visibility: Visibility,
     ) -> Result<RecognitionResult, Error> {
-        self.inner.recognize_scoped(stimulus, visibility)
+        self.inner
+            .settled(|| self.inner.recognize_scoped(stimulus, visibility))
     }
 
     /// Inspect word order in earlier visible recognition candidates. This
@@ -846,8 +866,10 @@ impl Brain {
         context: &RecognitionContext,
         model: &spectral_recognition::order::OrderModel,
     ) -> Result<(RecognitionResult, spectral_recognition::order::TraceReviews), Error> {
-        self.inner
-            .review_recognition(observed, visibility, context, model)
+        self.inner.settled(|| {
+            self.inner
+                .review_recognition(observed, visibility, context, model)
+        })
     }
 
     /// Inspect word order across the top 12 earlier candidates, completing
@@ -860,8 +882,10 @@ impl Brain {
         context: &RecognitionContext,
         model: &spectral_recognition::order::OrderModel,
     ) -> Result<(RecognitionResult, spectral_recognition::order::Consensus), Error> {
-        self.inner
-            .review_consensus(observed, visibility, context, model)
+        self.inner.settled(|| {
+            self.inner
+                .review_consensus(observed, visibility, context, model)
+        })
     }
 
     /// Review prior, visible memories for duplicates, gaps, placement and
@@ -902,8 +926,10 @@ impl Brain {
         observation_wing: &str,
         action_wing: &str,
     ) -> Result<WorkflowIndex, Error> {
-        self.inner
-            .workflow_index(visibility, context, observation_wing, action_wing)
+        self.inner.settled(|| {
+            self.inner
+                .workflow_index(visibility, context, observation_wing, action_wing)
+        })
     }
 
     /// Compare runs using an explicit observation ranking and action basis.
@@ -917,8 +943,15 @@ impl Brain {
         action_wing: &str,
         config: WorkflowConfig,
     ) -> Result<WorkflowIndex, Error> {
-        self.inner
-            .workflow_index_with(visibility, context, observation_wing, action_wing, config)
+        self.inner.settled(|| {
+            self.inner.workflow_index_with(
+                visibility,
+                context,
+                observation_wing,
+                action_wing,
+                config,
+            )
+        })
     }
 
     /// Verify that a streaming tracker still refers to the same eligible
@@ -941,7 +974,8 @@ impl Brain {
         visibility: Visibility,
         context: &RecognitionContext,
     ) -> Result<RoutineTracker, Error> {
-        self.inner.routine_tracker(visibility, context)
+        self.inner
+            .settled(|| self.inner.routine_tracker(visibility, context))
     }
 
     /// Like [`Self::routine_tracker`] with custom [`spectral_recognition::StreamConfig`].
@@ -951,8 +985,10 @@ impl Brain {
         context: &RecognitionContext,
         config: spectral_recognition::StreamConfig,
     ) -> Result<RoutineTracker, Error> {
-        self.inner
-            .routine_tracker_with_config(visibility, context, config)
+        self.inner.settled(|| {
+            self.inner
+                .routine_tracker_with_config(visibility, context, config.clone())
+        })
     }
 
     /// Fast, read-only ordered recognition over 3–16 observations. Returns
@@ -982,8 +1018,10 @@ impl Brain {
         context: &RecognitionContext,
         limit: usize,
     ) -> Result<Situation, Error> {
-        self.inner
-            .recognize_situation(observations, visibility, context, limit)
+        self.inner.settled(|| {
+            self.inner
+                .recognize_situation(observations, visibility, context, limit)
+        })
     }
 
     /// Read-only answer to "have I seen this, and what followed?" Exact
@@ -998,7 +1036,8 @@ impl Brain {
         visibility: Visibility,
         max_following: usize,
     ) -> Result<Encounter, Error> {
-        self.inner.encounter(stimulus, visibility, max_following)
+        self.inner
+            .settled(|| self.inner.encounter(stimulus, visibility, max_following))
     }
 
     /// True when a read-only open had to substitute an empty recognition index.
@@ -1051,7 +1090,8 @@ impl Brain {
     /// query-initiated: "what do I know about X?"), probe is system-initiated:
     /// "given what the user is doing, what related knowledge exists?"
     pub fn probe(&self, context: &str, opts: ProbeOpts) -> Result<Vec<RecognizedMemory>, Error> {
-        self.inner.probe(context, opts)
+        self.inner
+            .settled(|| self.inner.probe(context, opts.clone()))
     }
 
     /// Probe recent activity: synthesizes recent activity-wing memories into
@@ -1065,7 +1105,8 @@ impl Brain {
         window: ProbeWindow,
         opts: ProbeOpts,
     ) -> Result<Vec<RecognizedMemory>, Error> {
-        self.inner.probe_recent(window, opts)
+        self.inner
+            .settled(|| self.inner.probe_recent(window.clone(), opts.clone()))
     }
 
     /// Expand a query into FTS terms **and** report what expansion did:

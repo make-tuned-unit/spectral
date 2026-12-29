@@ -4,6 +4,7 @@
 //! graph, remembering free-text observations via TACT ingestion, and
 //! recalling relevant context from both stores.
 
+mod again;
 #[cfg(test)]
 mod deferred_tests;
 mod deliveries;
@@ -1076,6 +1077,8 @@ pub struct Brain {
     recognition: Mutex<
         spectral_recognition::RecognitionEngine<spectral_recognition::SqliteRecognitionStore>,
     >,
+    /// Questions asked again because a write landed in the middle of them.
+    again: again::Again,
     /// Opened with `read_only = true`: write APIs return [`Error::ReadOnly`]
     /// and recall paths skip their ambient writes (auto-reinforce,
     /// retrieval-event logging).
@@ -1379,6 +1382,7 @@ impl Brain {
             recognition,
             recognition_scope: Mutex::new(None),
             kept_conversations: Mutex::new(Vec::new()),
+            again: again::Again::default(),
             read_only: config.read_only,
             recognition_degraded,
             // Off by default; opt in per-brain via `set_async_writeback`.
@@ -1432,7 +1436,16 @@ impl Brain {
 
     /// Guard for write APIs: returns [`Error::ReadOnly`] naming the blocked
     /// operation when the brain was opened with `read_only = true`.
+    /// Every write that can change an answer begins here, before it takes a
+    /// lock. A note whose text is still to be worked out gives way once it
+    /// has that text, and a batch gives way before each of its writes.
     fn ensure_writable(&self, op: &'static str) -> Result<(), Error> {
+        self.refuse_read_only(op)?;
+        self.again.give_way();
+        Ok(())
+    }
+
+    fn refuse_read_only(&self, op: &'static str) -> Result<(), Error> {
         if self.read_only {
             Err(Error::ReadOnly(op))
         } else {
@@ -1646,9 +1659,11 @@ impl Brain {
         confidence: f64,
         visibility: Visibility,
     ) -> Result<AssertResult, Error> {
+        self.ensure_writable("assert")?;
         self.assert_with_source(subject, predicate, object, confidence, visibility, None)
     }
 
+    /// Part of a write that has given way already.
     fn assert_with_source(
         &self,
         subject: &str,
@@ -1658,7 +1673,7 @@ impl Brain {
         visibility: Visibility,
         source: Option<GraphSource>,
     ) -> Result<AssertResult, Error> {
-        self.ensure_writable("assert")?;
+        self.refuse_read_only("assert")?;
         let pred_def = self
             .ontology
             .predicates
@@ -1711,6 +1726,7 @@ impl Brain {
         confidence: f64,
         visibility: Visibility,
     ) -> Result<AssertResult, Error> {
+        self.ensure_writable("assert_typed")?;
         self.assert_typed_with_doc(subject, predicate, object, confidence, visibility, None)
     }
 
@@ -1759,6 +1775,7 @@ impl Brain {
         )
     }
 
+    /// Part of a write that has given way already.
     fn assert_typed_with_doc(
         &self,
         subject: (&str, &str),
@@ -1768,7 +1785,7 @@ impl Brain {
         visibility: Visibility,
         source: Option<GraphSource>,
     ) -> Result<AssertResult, Error> {
-        self.ensure_writable("assert_typed")?;
+        self.refuse_read_only("assert_typed")?;
         let (subject_type, subject_mention) = subject;
         let (object_type, object_mention) = object;
 
@@ -2137,7 +2154,22 @@ impl Brain {
         content: &str,
         opts: RememberOpts,
     ) -> Result<RememberResult, Error> {
-        self.ensure_writable("remember_with")?;
+        self.refuse_read_only("remember_with")?;
+        self.save_note(key, content, opts)
+    }
+
+    /// [`Self::remember_with`] for every call that saves a note. It gives way
+    /// itself, so its caller need not.
+    fn save_note(
+        &self,
+        key: &str,
+        content: &str,
+        opts: RememberOpts,
+    ) -> Result<RememberResult, Error> {
+        self.refuse_read_only("remember_with")?;
+        // The episode and the links are chosen from what is stored, and the
+        // write does not check them again. So wait before, not in between.
+        self.give_way();
         let mut derivation_warnings = Vec::new();
         let memory_id = key_to_id(key);
 
@@ -2179,6 +2211,9 @@ impl Brain {
             declarative_density: density,
             session_id: session_id.as_deref(),
         };
+        // Recognition stays locked until it knows the note, so no question
+        // finds one without the other.
+        let mut recognition = self.recognition.lock().ok();
         let write_outcome = crate::ingest_profile::time("ingest_write", || {
             self.sqlite.write_remembered(
                 &prepared.memory,
@@ -2217,21 +2252,25 @@ impl Brain {
                 spectral_ingest::WriteOutcome::Inserted
             )
         {
-            match self.reinforce_recurrence(&result.memory, opts.visibility) {
+            match self.reinforce_recurrence(recognition.as_deref(), &result.memory, opts.visibility)
+            {
                 Ok(prior) => recurrence = prior,
                 Err(e) => derivation_warnings.push(format!("recurrence feedback: {e}")),
             }
         }
 
-        if let Err(warning) = self.enroll_after_write(&result.memory.key) {
+        if let Err(warning) =
+            self.enroll_after_write(recognition.as_deref_mut(), &result.memory.key)
+        {
             tracing::warn!("{warning}");
             derivation_warnings.push(warning);
         }
+        drop(recognition);
 
         // Drain a bounded slice of the retry backlog. Bounded so a large
         // backlog can never turn one write into a long stall: the queue simply
         // takes more writes to clear.
-        self.drain_enrolment_retries(ENROLMENT_RETRY_BATCH);
+        self.retry_enrolments(ENROLMENT_RETRY_BATCH);
 
         // Compute and store spectrogram if enabled (legacy path: spectrogram-as-
         // recall is retired; only reachable behind the `spectrogram-legacy` feature)
@@ -3273,6 +3312,18 @@ impl Brain {
         opts: &spectral_ingest::ConsolidateOpts,
     ) -> Result<spectral_ingest::ConsolidationResult, Error> {
         self.ensure_writable("consolidate_into")?;
+        self.link_sources(source_keys, target_key, opts)
+    }
+
+    /// [`Self::consolidate_into`] as part of a write that has given way
+    /// already.
+    fn link_sources(
+        &self,
+        source_keys: &[String],
+        target_key: &str,
+        opts: &spectral_ingest::ConsolidateOpts,
+    ) -> Result<spectral_ingest::ConsolidationResult, Error> {
+        self.refuse_read_only("consolidate_into")?;
         self.rt
             .block_on(
                 self.memory_store
@@ -3632,7 +3683,7 @@ impl Brain {
     where
         F: FnOnce(&[String]) -> String,
     {
-        self.ensure_writable("consolidate_with")?;
+        self.refuse_read_only("consolidate_with")?;
         // Gather source contents (skip missing).
         let mut contents = Vec::with_capacity(source_keys.len());
         for k in source_keys {
@@ -3647,7 +3698,7 @@ impl Brain {
         }
         let summary = summarize(&contents);
         // Write the abstraction, tagged with its compaction tier.
-        let result = self.remember_with(
+        let result = self.save_note(
             target_key,
             &summary,
             RememberOpts {
@@ -3658,7 +3709,7 @@ impl Brain {
         )?;
         // Link sources → target (hides sources from ordinary recall; provenance
         // preserved).
-        self.consolidate_into(
+        self.link_sources(
             source_keys,
             target_key,
             &spectral_ingest::ConsolidateOpts::default(),
@@ -4002,21 +4053,21 @@ impl Brain {
         }
 
         #[cfg(feature = "spectrogram-legacy")]
-        #[allow(deprecated)]
         if self.enable_spectrogram {
-            report.spectrograms_repaired = self.backfill_spectrograms()?;
+            report.spectrograms_repaired = self.fill_spectrograms()?;
         }
         Ok(report)
     }
 
     // Primary writes have already committed. A sidecar failure must leave
     // both a diagnostic and, whenever possible, a durable retry.
-    fn enroll_after_write(&self, key: &str) -> Result<(), String> {
+    fn enroll_after_write(
+        &self,
+        engine: Option<&mut encounter::Engine>,
+        key: &str,
+    ) -> Result<(), String> {
         use spectral_recognition::RecognitionStore as _;
-        let mut engine = self
-            .recognition
-            .lock()
-            .map_err(|_| "recognition enrollment: lock poisoned".to_string())?;
+        let engine = engine.ok_or("recognition enrollment: lock poisoned")?;
         // Read under the recognition lock. A concurrent edit or prune may
         // have superseded our write, and imported ids need not hash to key.
         let Some(stored) = self
@@ -4025,13 +4076,14 @@ impl Brain {
         else {
             return Ok(());
         };
-        if let Err(e) = enroll_memory(&mut engine, &stored) {
+        if let Err(e) = enroll_memory(engine, &stored) {
             let mut warning = format!("recognition enrollment: {e}");
             if let Err(retry) = engine.store_mut().mark_pending(&stored.id) {
                 warning.push_str(&format!("; enrolment retry not queued: {retry}"));
             }
             return Err(warning);
         }
+        self.follow_save(engine);
         Ok(())
     }
 
@@ -4070,7 +4122,6 @@ impl Brain {
     /// A memory that has since been deleted is dropped from the queue rather
     /// than retried forever.
     pub fn drain_enrolment_retries(&self, batch: usize) -> usize {
-        use spectral_recognition::RecognitionStore as _;
         // The `read_only` half is an early exit, NOT the safety guarantee. A
         // read-only brain opens the recognition sidecar with
         // `open_read_only`, and that store refuses `index_memory` outright —
@@ -4080,17 +4131,27 @@ impl Brain {
         // rather than chased, because an unkillable MISSED line trains you to
         // skim past MISSED. Do not delete this check on that basis: it avoids
         // taking the lock and querying the queue on every read-only write path.
-        if self.read_only || batch == 0 {
+        if self.read_only || batch == 0 || self.pending_enrolments(1).is_empty() {
             return 0;
         }
-        let pending = match self.recognition.lock() {
-            Ok(engine) => engine.store().pending_ids(batch).unwrap_or_default(),
-            Err(_) => return 0,
-        };
-        if pending.is_empty() {
-            return 0;
-        }
+        self.give_way();
+        self.retry_enrolments(batch)
+    }
 
+    /// Up to `batch` memories whose enrolment failed.
+    fn pending_enrolments(&self, batch: usize) -> Vec<String> {
+        use spectral_recognition::RecognitionStore as _;
+        match self.recognition.lock() {
+            Ok(engine) => engine.store().pending_ids(batch).unwrap_or_default(),
+            Err(_) => Vec::new(),
+        }
+    }
+
+    /// Part of a write that has given way already, so the brain is not
+    /// read-only here.
+    fn retry_enrolments(&self, batch: usize) -> usize {
+        use spectral_recognition::RecognitionStore as _;
+        let pending = self.pending_enrolments(batch);
         let mut healed = 0usize;
         for id in pending {
             let Ok(mut engine) = self.recognition.lock() else {
@@ -4297,6 +4358,13 @@ impl Brain {
     )]
     pub fn backfill_spectrograms(&self) -> Result<usize, Error> {
         self.ensure_writable("backfill_spectrograms")?;
+        self.fill_spectrograms()
+    }
+
+    /// Part of a write that has given way already.
+    #[cfg(feature = "spectrogram-legacy")]
+    fn fill_spectrograms(&self) -> Result<usize, Error> {
+        self.refuse_read_only("backfill_spectrograms")?;
         let mut total = 0;
         loop {
             let ids = self
@@ -4529,7 +4597,7 @@ impl Brain {
         delivery: &spectral_ingest::TurnDelivery,
         situation: Option<spectral_ingest::sqlite_store::encounter::SituationKey>,
     ) -> Result<(), Error> {
-        self.ensure_writable("record_turn_delivery")?;
+        self.refuse_read_only("record_turn_delivery")?;
         let write = self.sqlite.record_linked_delivery(delivery, situation);
         self.submit_delivery(&delivery.occurrence_id, write)
     }
@@ -4550,11 +4618,11 @@ impl Brain {
         situation: Option<spectral_ingest::sqlite_store::encounter::SituationKey>,
         revision: spectral_ingest::sqlite_store::encounter::EvidenceRevision,
     ) -> Result<(), Error> {
-        self.ensure_writable("record_turn_delivery")?;
+        self.refuse_read_only("record_turn_delivery")?;
         let write = self
             .sqlite
             .record_checked_delivery(delivery, situation, revision, self.async_turn_delivery)
-            .map_err(|e| Error::Schema(e.to_string()))?;
+            .map_err(|e| Error::from_read(e, |text| text))?;
         self.submit_delivery(&delivery.occurrence_id, write)
     }
 
@@ -4568,7 +4636,7 @@ impl Brain {
         }
         self.rt
             .block_on(write)
-            .map_err(|e| Error::Schema(e.to_string()))
+            .map_err(|e| Error::from_read(e, |text| text))
     }
 
     /// Defer turn-delivery writes off the read path. Default off (synchronous).
@@ -4638,7 +4706,9 @@ impl Brain {
     /// [`MemoryStore::void_turn`] for semantics (audit rows kept, evidence
     /// excluded, committed turns refuse, idempotent on re-void).
     pub fn void_turn(&self, occurrence_id: &str) -> Result<bool, Error> {
-        self.ensure_writable("void_turn")?;
+        // Like a delivery, this changes no note. A question flushes its
+        // own withdrawals and must not wait for other questions there.
+        self.refuse_read_only("void_turn")?;
         self.await_pending_delivery(occurrence_id)?;
         let now = Utc::now().to_rfc3339();
         self.rt
@@ -4690,7 +4760,7 @@ impl Brain {
     ///
     /// Requires a configured `LlmClient`.
     pub fn ingest_text(&self, text: &str, opts: IngestTextOpts) -> Result<IngestTextResult, Error> {
-        self.ensure_writable("ingest_text")?;
+        self.refuse_read_only("ingest_text")?;
         let llm = self.llm_client.as_ref().ok_or(Error::MissingLlmClient)?;
 
         // Build prompt with ontology predicates
@@ -4721,7 +4791,7 @@ impl Brain {
             .memory_key
             .unwrap_or_else(|| format!("ingest:{}", key_to_id(text)));
 
-        let memory = self.remember_with(
+        let memory = self.save_note(
             &memory_key,
             text,
             RememberOpts {
@@ -4811,7 +4881,7 @@ impl Brain {
         &self,
         episodes: &[crate::activity::ActivityEpisode],
     ) -> Result<crate::activity::IngestActivityStats, Error> {
-        self.ensure_writable("ingest_activity")?;
+        self.refuse_read_only("ingest_activity")?;
         use crate::activity::IngestActivityStats;
 
         let mut stats = IngestActivityStats {
@@ -4864,6 +4934,10 @@ impl Brain {
                 signature: None,
             };
 
+            // Each kept note is a write of its own. A long batch lets a
+            // question in between two of them.
+            self.give_way();
+            let mut recognition = self.recognition.lock().ok();
             let outcome = self
                 .sqlite
                 .write_activity(&memory)
@@ -4875,12 +4949,12 @@ impl Brain {
             }
             // Only the redacted, stored bytes enter recognition. Even a no-op
             // can heal an activity written before enrollment was supported.
-            if let Err(warning) = self.enroll_after_write(&memory.key) {
+            if let Err(warning) = self.enroll_after_write(recognition.as_deref_mut(), &memory.key) {
                 tracing::warn!("{warning}");
             }
         }
         if stats.episodes_received > stats.episodes_rejected {
-            self.drain_enrolment_retries(ENROLMENT_RETRY_BATCH);
+            self.retry_enrolments(ENROLMENT_RETRY_BATCH);
         }
 
         Ok(stats)
@@ -5177,7 +5251,7 @@ impl Brain {
         // Only the applying form is a write; `apply == false` is a dry-run
         // report and stays available on a read-only brain.
         if apply {
-            self.ensure_writable("reclassify_wings_in")?;
+            self.refuse_read_only("reclassify_wings_in")?;
         }
         let memories = self
             .rt
@@ -5206,6 +5280,7 @@ impl Brain {
                 continue;
             }
             if apply {
+                self.give_way();
                 self.rt
                     .block_on(self.memory_store.set_wing(&m.key, &want))
                     .map_err(|e| Error::Schema(e.to_string()))?;

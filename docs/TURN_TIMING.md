@@ -15,7 +15,9 @@ worker missed the bar set before the run, so it is not included.
 `deliver_timed` returns the usual result with four wall times: evidence,
 recognition, receipt and ledger. Policy, feedback and receipt rules are
 the same as `deliver`. The times stay with the caller. With deferred
-delivery, `ledger` covers only handing over the write.
+delivery, `ledger` covers only handing over the write. `attempts` is above
+one if a write landed in the middle and the turn started over. The times
+then cover every try.
 
 ```rust
 let (result, times) = brain.prepare_turn(&request)

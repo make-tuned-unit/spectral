@@ -71,7 +71,7 @@ impl<'a> GraphView<'a> {
     pub(super) fn validate(&self) -> Result<(), Error> {
         if let (Some(store), Some(revision)) = (self.memory, self.revision) {
             if store.recognition_read_state().map_err(schema)? != revision {
-                return Err(Error::Schema(
+                return Err(Error::Changed(
                     "memory changed while resolving graph sources".into(),
                 ));
             }

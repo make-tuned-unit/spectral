@@ -515,23 +515,40 @@ fn stored_landmarks_require_a_fresh_owner_clock_audience_and_an_ordered_pair() -
     let store = SqliteStore::open_in_memory()?;
     let other = SqliteStore::open_in_memory()?;
     let t = parse_store_time("2025-06-01T00:00:00Z").unwrap();
-    store.conn.lock().unwrap().execute_batch(
-        "INSERT INTO memories(id,key,content,created_at,episode_id,visibility,valid_to) VALUES
-            ('a','a','Ana: cobalt','2025-04-01 09:00:00','trip','public','2025-07-01 00:00:00'),
-            ('b','b','Ben: quartz','2025-04-01 09:02:00','trip','public','2025-09-01 00:00:00');",
-    )?;
+    for store in [&store, &other] {
+        store.conn.lock().unwrap().execute_batch(
+            "INSERT INTO memories(id,key,content,created_at,episode_id,visibility,valid_to) VALUES
+                ('a','a','Ana: cobalt','2025-04-01 09:00:00','trip','public','2025-07-01 00:00:00'),
+                ('b','b','Ben: quartz','2025-04-01 09:02:00','trip','public','2025-09-01 00:00:00');",
+        )?;
+    }
     let mut public = store.conversation_index(Visibility::Public, t, None)?;
     let private = store.conversation_index(Visibility::Private, t, None)?;
     let query = ConversationQuery::new("quartz cobalt");
     let hits =
         |idx: &ConversationIndex, max_gap| store.indexed_landmark_hits(idx, &query, t, max_gap, 12);
-    assert!(other.persist_index_landmarks(&public, t, 6, 10).is_err());
-    assert!(store
-        .persist_index_landmarks(&public, t - Duration::days(90), 6, 10)
-        .is_err());
+    let changed = |error: anyhow::Error| error.is::<Changed>();
+    let earlier = store.persist_index_landmarks(&public, t - Duration::days(90), 6, 10);
+    assert!(changed(earlier.unwrap_err()));
     // Imported rows have no audience. The scoped engine requires proof.
     let pairs = public.extract_landmark_constellations(6, 10);
     assert_eq!(store.store_landmark_constellations(&pairs)?, 1);
+    assert_eq!(other.store_landmark_constellations(&pairs)?, 1);
+    // Asking again does not make the index of another store fit, nor one
+    // for another audience.
+    let analogies = |store: &SqliteStore, visibility| {
+        store.structural_analogies(&public, "cobalt", visibility, t, None, 3)
+    };
+    for foreign in [
+        other.persist_index_landmarks(&public, t, 6, 10).map(drop),
+        other
+            .indexed_landmark_hits(&public, &query, t, 6, 12)
+            .map(drop),
+        analogies(&other, Visibility::Public).map(drop),
+        analogies(&store, Visibility::Private).map(drop),
+    ] {
+        assert!(!changed(foreign.unwrap_err()));
+    }
     assert!(hits(&public, 6)?.is_empty());
     assert_eq!(store.persist_index_landmarks(&private, t, 6, 10)?, 1);
     assert!(hits(&public, 6)?.is_empty());
@@ -549,9 +566,8 @@ fn stored_landmarks_require_a_fresh_owner_clock_audience_and_an_ordered_pair() -
     );
     assert!(hit.same_episode && hit.turn_gap == 1);
     let end = parse_store_time("2025-07-01T00:00:00Z").unwrap();
-    assert!(store
-        .indexed_landmark_hits(&public, &query, end, 6, 12)
-        .is_err());
+    let stale = store.indexed_landmark_hits(&public, &query, end, 6, 12);
+    assert!(changed(stale.unwrap_err()));
     let expired = store.conversation_index(Visibility::Public, end, None)?;
     assert!(store
         .indexed_landmark_hits(&expired, &query, end, 6, 12)?
@@ -562,10 +578,10 @@ fn stored_landmarks_require_a_fresh_owner_clock_audience_and_an_ordered_pair() -
         "INSERT INTO memories(id,key,content,created_at,episode_id,visibility) VALUES
             ('c','c','Ana: pause','2025-04-01 09:01:00','trip','public');",
     )?;
-    assert!(store
-        .store_landmarks(&pairs, Some((Visibility::Public, rev)))
-        .is_err());
-    assert!(store.persist_index_landmarks(&public, t, 6, 10).is_err());
+    let late = store.store_landmarks(&pairs, Some((Visibility::Public, rev)));
+    assert!(changed(late.unwrap_err()));
+    let late = store.persist_index_landmarks(&public, t, 6, 10);
+    assert!(changed(late.unwrap_err()));
     store.refresh_conversation_index(&mut public, t)?;
     assert!(hits(&public, 1)?.is_empty());
     assert_eq!(hits(&public, 2)?[0].turn_gap, 2);
@@ -1128,5 +1144,13 @@ fn a_moved_clock_equals_a_fresh_index() -> Result<()> {
         crossed > 150 && back > 50,
         "crossed {crossed} times, {back} back"
     );
+    // Every open message ends at the last moment a row can hold.
+    let end = parse_store_time(VALID_TO_SENTINEL).expect("a time");
+    for index in &mut indexes {
+        let fresh = store.conversation_index(index.visibility(), end, None)?;
+        assert!(fresh.len() < index.len());
+        store.refresh_conversation_index(index, end)?;
+        assert_eq!(index.describe(), fresh.describe());
+    }
     Ok(())
 }

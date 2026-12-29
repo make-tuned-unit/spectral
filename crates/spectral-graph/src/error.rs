@@ -29,6 +29,14 @@ pub enum Error {
     #[error("schema: {0}")]
     Schema(String),
 
+    /// A read found that a write landed while it gathered its answer. No
+    /// delivery, retrieval event or feedback was recorded for it. Turns and
+    /// the calls on the `spectral` crate's `Brain` ask again by themselves,
+    /// at least six times and for at least half a second, before they
+    /// return this. A call on this crate's `Brain` returns it at once.
+    #[error("changed while reading, ask again: {0}")]
+    Changed(String),
+
     /// The brain was opened read-only; write APIs are unavailable.
     #[error("read-only brain: '{0}' is not available (opened with read_only = true)")]
     ReadOnly(&'static str),
@@ -76,4 +84,18 @@ pub enum Error {
     /// LLM call failed.
     #[error("llm: {0}")]
     Llm(String),
+}
+
+impl Error {
+    /// Keep a change during the read apart from every other failure. Only
+    /// that one goes away by asking again.
+    pub(crate) fn from_read(e: anyhow::Error, what: impl FnOnce(String) -> String) -> Self {
+        let changed = e.is::<spectral_ingest::sqlite_store::encounter::Changed>();
+        let text = what(e.to_string());
+        if changed {
+            Self::Changed(text)
+        } else {
+            Self::Schema(text)
+        }
+    }
 }

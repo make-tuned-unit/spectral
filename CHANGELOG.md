@@ -223,6 +223,74 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
       p50 (40msg) / `5.12 ms` p95 unloaded. All existing frozen policies remain
       100% bit-identical and D1–D5 deletion guarantees remain 12/12 green.
 
+### Several agents on one memory
+
+- When a turn or a search finds that a write landed while it gathered its
+  answer, it now starts over instead of failing. This covers `turn`,
+  `deliver` and `deliver_timed`, and on `Brain`: `recall`, `recall_at`,
+  `recall_local`, `recall_local_at`, `recall_graph`,
+  `recall_graph_in_context`, `recall_conversation`, `harmony_search`,
+  `harmony_search_traced`, `structural_analogies`,
+  `persist_landmark_constellations`, `probe`, `probe_recent`,
+  `recognize_scoped`, `recognize_situation`, `review_recognition`,
+  `review_consensus`, `encounter`, `triples_from_memory`,
+  `conversation_index_cached`, `refresh_conversation_index`,
+  `workflow_index`, `workflow_index_with`, `routine_tracker` and
+  `routine_tracker_with_config`. Before, each of these returned an
+  `Error::Schema`, and only some of the texts said to retry. Calls made
+  directly on `spectral::graph::brain::Brain` do not start over.
+- In a load test with eight agents on 67,918 messages, each asking and saving
+  without a pause, all 1,200 turns got their answer. Before, 264 of 298 turns
+  failed. The median turn took 65 to 309 ms, depending on its kind, instead
+  of 235 ms to 3.5 seconds. With one agent, a turn and its save together take
+  as long as before. Where the turn uses recognition, the save takes 3.5 ms
+  instead of 2.8 and the turn is faster by at least as much, because the save
+  now brings the kept view up to date. A save beside eight agents that search
+  conversations takes longer, 25 to 73 ms instead of 7 to 20. Simulated use
+  on 8 Intel Xeon processors at 2.2 GHz.
+- An overtaken try records no delivery, no retrieval event and no feedback.
+  Two things can remain from it: vectors that a cached conversation index
+  had already stored, and deliveries and withdrawals of earlier turns that
+  were still waiting to be written.
+- A write through the same open brain waits before it writes, for up to
+  half a second, while a question that was already being asked again is
+  still open. A call that writes in several steps waits once. A save waits
+  after the caller's own summary or extraction and before it prepares the
+  note. `ingest_activity` and `reclassify_wings_in` wait before each note
+  they write. Withdrawing a turn and recording a delivery do not wait. So
+  one slow question can hold back each of these writes by up to half a
+  second.
+- Writes that had passed their wait already, and writes by another program,
+  are not held back. If such writes keep landing, the caller gets the new
+  `Error::Changed` after at least six tries and half a second. Code that
+  matches every `Error` needs an arm for it. `TurnTimings::attempts` counts
+  the tries of a turn that succeeded, and code that builds a `TurnTimings`
+  itself must set it.
+- An embedder is asked again for the texts of an overtaken try. Building a
+  cached conversation index over 200 notes asked for 200 texts once without
+  a save in the middle, twice with one save and four times with three.
+  Vectors of a build that finished are reused.
+- What an open brain keeps for recall and recognition now follows the clock of
+  each question and the saves in between. Once `now` had passed the time of a
+  note, forward or back, the next question looked at every note again. For
+  recognition two saves in a row did the same. Recall now looks only at the
+  notes whose dates the clock passed, as long as these dates are at most a
+  sixteenth of the number of notes, or 64. Recognition looks only at the
+  notes that the clock leaves out, with the same limit. Answers do not
+  change: tests compare them with those of a brain opened anew, after saves,
+  corrections, deletions, sessions and clock steps in random order.
+- Not changed: a save chooses its episode and its links before it writes
+  and does not check them again. Two saves that begin at the same moment
+  can each start an episode and miss the link to each other, and a save
+  beside a `forget` of a linked note can fail with a foreign-key error.
+  Writes that waited for the same question begin together, which makes
+  this more likely.
+- A save now holds recognition from before the note is written until its
+  fingerprints are in, or until enrolling them has failed. Before, a
+  question in between failed with "incomplete recognition index". If
+  another program is in the middle of a save, a scored question looks for
+  the missing fingerprints for about 20 milliseconds before it fails that way.
+
 ### Recognition & Adaptive Turns
 
 - Added CJK and unspaced-script overlapping bigram tokenization in

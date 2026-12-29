@@ -365,7 +365,7 @@ impl Brain {
                     });
                 },
             )
-            .map_err(|e| Error::Schema(format!("routine tracker: {e}")))?;
+            .map_err(|e| Error::from_read(e, |text| format!("routine tracker: {text}")))?;
         Ok(RoutineTracker {
             tracker,
             history,

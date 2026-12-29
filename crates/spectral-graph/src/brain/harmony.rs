@@ -583,7 +583,7 @@ impl MatchedCues {
 }
 
 fn schema(err: anyhow::Error) -> Error {
-    Error::Schema(err.to_string())
+    Error::from_read(err, |text| text)
 }
 
 impl Brain {
@@ -671,8 +671,7 @@ impl Brain {
                 search,
             )?
         };
-        view.verify(&self.sqlite)
-            .map_err(|e| Error::Schema(e.to_string()))?;
+        view.verify(&self.sqlite).map_err(schema)?;
         Ok((delivery, trace))
     }
 
@@ -740,8 +739,7 @@ impl Brain {
                 search,
             )?
         };
-        view.verify(&self.sqlite)
-            .map_err(|e| Error::Schema(e.to_string()))?;
+        view.verify(&self.sqlite).map_err(schema)?;
         Ok(HarmonyTurnResult {
             delivery,
             graph,
@@ -1294,8 +1292,8 @@ impl Brain {
                 .iter()
                 .any(|k| disputed_in(&ledger_outcomes, k) != disputed_in(&checked, k))
             {
-                return Err(Error::Schema(
-                    "feedback changed while selecting bridge sources, retry".into(),
+                return Err(Error::Changed(
+                    "feedback changed while selecting bridge sources".into(),
                 ));
             }
             ledger_outcomes = checked;
@@ -1368,8 +1366,8 @@ impl Brain {
         }
         for (ex_rank, hit) in exchange_hits.into_iter().enumerate() {
             if disputed(&hit.key) || hit.reply_keys().any(disputed) {
-                return Err(Error::Schema(
-                    "feedback changed while selecting exchange evidence, retry".into(),
+                return Err(Error::Changed(
+                    "feedback changed while selecting exchange evidence".into(),
                 ));
             }
             let ci = register(&hit.key);
@@ -2503,6 +2501,7 @@ impl Brain {
         max_turn_gap: usize,
         max_pairs_per_conv: usize,
     ) -> Result<usize, Error> {
+        self.give_way();
         let idx = self.conversation_index(visibility, context, None)?;
         self.sqlite
             .persist_index_landmarks(&idx, context.now, max_turn_gap, max_pairs_per_conv)

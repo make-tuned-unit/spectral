@@ -532,7 +532,7 @@ impl SqliteStore {
             })
         });
         let index = WorkflowIndex::build(episodes, action_wing, scope, config)?;
-        index.scope.verify_revision(self)?;
+        index.scope.verify_built(self)?;
         Ok(index)
     }
 }

@@ -183,11 +183,20 @@ search during `forget` leaves no retrieval event.
   an earlier continuation. The public `episode_index` still builds the
   full snapshot for repeated comparisons with arbitrary cues.
 - The request clock scopes historical reads. Feedback uses actual write
-  times. A detected change to primary memory during collection fails the
-  enhanced turn before delivery. Retry with fresh inputs. The graph,
-  recognition store and primary database do not share a transaction.
-  Graph visibility uses current permissions and preserves no history of
-  earlier permission settings.
+  times. When a turn finds that a write landed while it gathered its
+  evidence, it starts over. The interrupted try records no delivery and no
+  feedback. A write through the same open brain that comes after the turn
+  started over waits up to half a second before it writes. Writes that
+  were already under way, and writes by another program, do not wait. If
+  they keep landing, the turn returns `Error::Changed` after at least six
+  tries and half a second.
+- A turn can only check a workflow index or a routine tracker that was
+  built before it. If a write has made one stale, the turn fails with an
+  `Error::Schema`, also when it had started over before. Rebuild it and
+  ask again.
+- The graph, recognition store and primary database do not share a
+  transaction. Graph visibility uses current permissions and preserves no
+  history of earlier permission settings.
 
 ## Measure the cost of a repeated turn
 

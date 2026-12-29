@@ -67,6 +67,7 @@ impl Brain {
     /// Merge a received pack into the local store (OR-Set union) and re-index for
     /// recall. Returns the number of new objects merged.
     pub fn import_shared_wing(&self, pack: &Pack) -> Result<usize, Error> {
+        self.give_way();
         federation_sync::import_pack(self.sqlite_store(), pack)
             .map_err(|e| Error::Schema(e.to_string()))
     }
@@ -92,6 +93,7 @@ impl Brain {
     /// Retract an object from a shared wing (tombstone; propagates via the next
     /// export, cannot be resurrected by re-import).
     pub fn tombstone_shared(&self, wing_id: &str, object_hash: &str) -> Result<(), Error> {
+        self.give_way();
         federation_sync::tombstone(self.sqlite_store(), wing_id, object_hash)
             .map_err(|e| Error::Schema(e.to_string()))
     }

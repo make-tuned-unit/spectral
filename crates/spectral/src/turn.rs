@@ -95,6 +95,9 @@ pub struct TurnTimings {
     pub receipt: Duration,
     /// Recording the delivery. In deferred mode this measures submission only.
     pub ledger: Duration,
+    /// How often the turn started. More than once if a write landed in the
+    /// middle. The times cover every try.
+    pub attempts: u32,
 }
 
 impl TurnTimings {
@@ -109,11 +112,11 @@ struct TurnClock {
 }
 
 impl TurnClock {
-    fn lap(&mut self) -> Duration {
+    /// Add the time since the last lap to one stage.
+    fn lap(&mut self, stage: fn(&mut TurnTimings) -> &mut Duration) {
         let now = Instant::now();
-        let elapsed = now.duration_since(self.last);
+        *stage(&mut self.times) += now.duration_since(self.last);
         self.last = now;
-        elapsed
     }
 }
 
@@ -647,11 +650,13 @@ impl Brain {
         event_dates: bool,
         isolate_notes: bool,
     ) -> Result<TurnResult, Error> {
-        // Even a plain turn can lose a candidate to an edit or a session
-        // exclusion between selecting hits and recording the receipt.
-        let revision = self.inner.evidence_revision()?;
-        let hits = self.turn_candidates(request, budget, event_dates, isolate_notes)?;
-        self.finish_turn(request, situation, hits, revision, None, None)
+        self.inner.settled(|| {
+            // Even a plain turn can lose a candidate to an edit or a session
+            // exclusion between selecting hits and recording the receipt.
+            let revision = self.inner.evidence_revision()?;
+            let hits = self.turn_candidates(request, budget, event_dates, isolate_notes)?;
+            self.finish_turn(request, situation, hits, revision, None, None)
+        })
     }
 
     fn turn_candidates(
@@ -822,7 +827,7 @@ impl Brain {
         mut clock: Option<&mut TurnClock>,
     ) -> Result<TurnResult, Error> {
         if let Some(c) = clock.as_deref_mut() {
-            c.times.evidence = c.lap();
+            c.lap(|t| &mut t.evidence);
         }
         // Recognition runs ONLY over observations — never over the query.
         let crate::Situation {
@@ -831,7 +836,7 @@ impl Brain {
             completion,
             connections,
             used_together,
-        } = self.recognize_situation(
+        } = self.inner.recognize_situation(
             request.observations,
             request.visibility,
             &request.context,
@@ -839,7 +844,7 @@ impl Brain {
         )?;
 
         if let Some(c) = clock.as_deref_mut() {
-            c.times.recognition = c.lap();
+            c.lap(|t| &mut t.recognition);
         }
         if let Some(evidence) = workflow {
             self.inner
@@ -918,12 +923,12 @@ impl Brain {
                 .collect(),
         };
         if let Some(c) = clock.as_deref_mut() {
-            c.times.receipt = c.lap();
+            c.lap(|t| &mut t.receipt);
         }
         self.inner
             .record_checked_delivery(&delivery, situation, revision)?;
         if let Some(c) = clock {
-            c.times.ledger = c.lap();
+            c.lap(|t| &mut t.ledger);
         }
 
         Ok(TurnResult {

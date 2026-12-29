@@ -2,7 +2,8 @@
 //! The rank comparison is audit evidence. Only the final shortlist is delivered.
 use super::super::{memory_hit_from_row, MEMORY_COLUMNS};
 use super::{
-    connection_cutoff, stored_visibility, utc_sql, visibility_rank, SqliteStore, VIS_RANK_SQL,
+    connection_cutoff, stored_visibility, utc_sql, visibility_rank, Changed, SqliteStore,
+    VIS_RANK_SQL,
 };
 use super::{SituationOutcome, SituationVerdict};
 use crate::document::{
@@ -12,8 +13,8 @@ use crate::document::{
 use crate::MemoryHit;
 use anyhow::{ensure, Result};
 use chrono::{DateTime, Utc};
-use rusqlite::params;
 use rusqlite::types::{Value, ValueRef};
+use rusqlite::{params, OptionalExtension};
 use spectral_core::visibility::Visibility;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, Weak};
@@ -87,6 +88,7 @@ pub struct RankedSources {
     pub routed_ranking: Option<DocumentRanking>,
 }
 
+#[derive(Clone, Copy)]
 pub struct ReviewedSearch<'a> {
     pub reviews: &'a [SourceReview],
     pub limit: usize,
@@ -94,6 +96,7 @@ pub struct ReviewedSearch<'a> {
 }
 
 /// Direct query routing and relevance reviews are mutually exclusive.
+#[derive(Clone, Copy)]
 pub enum DocumentSearch<'a> {
     Reviewed(ReviewedSearch<'a>),
     Routed {
@@ -449,18 +452,20 @@ impl SqliteStore {
                 let mut stmt = conn.prepare_cached(&format!(
                     "SELECT {MEMORY_COLUMNS} FROM memories m WHERE m.key=?3 AND {eligible}"
                 ))?;
-                for key in selected {
-                    candidates.push(
+                for key in &selected {
+                    candidates.extend(
                         stmt.query_row(params![visibility_rank(visibility), cutoff, key], |r| {
                             memory_hit_from_row(r, 0)
-                        })?,
+                        })
+                        .optional()?,
                     );
                 }
             }
             ensure!(
                 self.recognition_revision()? == stamp.revision,
-                "memory changed during ranked read"
+                Changed("memory changed during ranked read")
             );
+            ensure!(candidates.len() == selected.len(), "unavailable source");
             return Ok(RankedSources {
                 hits: candidates,
                 ranks,

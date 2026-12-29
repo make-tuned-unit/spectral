@@ -16,7 +16,7 @@ pub use graph_sources::GraphSource;
 
 mod continuations;
 mod revision;
-pub use revision::EvidenceRevision;
+pub use revision::{Changed, EvidenceRevision};
 mod workflow;
 pub use workflow::{
     WorkflowBasis, WorkflowBranch, WorkflowComparison, WorkflowConfig, WorkflowCue, WorkflowCursor,

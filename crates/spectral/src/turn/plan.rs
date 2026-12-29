@@ -794,7 +794,29 @@ impl<'a> TurnPlan<'a> {
         Ok((result, clock.times))
     }
 
-    fn deliver_inner(self, clock: Option<&mut super::TurnClock>) -> Result<EvidenceTurn, Error> {
+    fn deliver_inner(
+        mut self,
+        mut clock: Option<&mut super::TurnClock>,
+    ) -> Result<EvidenceTurn, Error> {
+        // These histories were read before this call and can only be checked.
+        let routine = self.routine.take().transpose()?;
+        let mut found = self
+            .brain
+            .inner
+            .settled(|| self.attempt(routine.as_ref(), clock.as_deref_mut()))?;
+        found.workflow = self.workflow;
+        found.routine = routine;
+        Ok(found)
+    }
+
+    fn attempt(
+        &self,
+        routine: Option<&crate::RoutineEvidence>,
+        mut clock: Option<&mut super::TurnClock>,
+    ) -> Result<EvidenceTurn, Error> {
+        if let Some(clock) = clock.as_deref_mut() {
+            clock.times.attempts += 1;
+        }
         let request = &self.request;
         let brain = self.brain;
         let ctx = &request.context;
@@ -808,8 +830,7 @@ impl<'a> TurnPlan<'a> {
         let revision = brain.inner.evidence_revision()?;
         // Verify after capturing the revision so the final delivery check
         // covers all later changes, including changes during recognition.
-        let routine = self.routine.transpose()?;
-        if let Some(frozen) = &routine {
+        if let Some(frozen) = routine {
             brain
                 .inner
                 .verify_routine_evidence(frozen, visibility, ctx)?;
@@ -844,20 +865,20 @@ impl<'a> TurnPlan<'a> {
         let mut graph = None;
         let mut checked_outcomes = None;
         let (mut hits, ranks, reused_document_index) =
-            if let Some((index, config, messages, bytes)) = self.harmony {
+            if let Some((index, config, messages, bytes)) = &self.harmony {
                 let query = request
                     .query
                     .ok_or_else(|| Error::Schema("harmony search requires a query".into()))?;
                 let (max_messages, max_bytes) = match self.budget {
                     Some(b) => (b.max_items, b.max_bytes.unwrap_or(usize::MAX)),
-                    None => (messages, bytes),
+                    None => (*messages, *bytes),
                 };
                 let result = brain.inner.harmony_turn(
-                    index,
+                    *index,
                     query,
                     visibility,
                     ctx,
-                    &config,
+                    config,
                     max_messages,
                     max_bytes,
                     spectral_graph::brain::HarmonyTurnOptions {
@@ -1238,8 +1259,8 @@ impl<'a> TurnPlan<'a> {
             hit_conflicts,
             outcome_adjustments,
             analogies,
-            workflow: self.workflow,
-            routine,
+            workflow: None,
+            routine: None,
             history,
         })
     }

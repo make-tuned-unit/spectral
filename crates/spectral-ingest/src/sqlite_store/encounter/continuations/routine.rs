@@ -41,7 +41,7 @@ impl SqliteStore {
             enroll(i, &steps);
             index.add(steps.into_iter().map(|s| s.memory).collect());
         }
-        scope.verify_revision(self)?;
+        scope.verify_built(self)?;
         Ok(RoutineHistory {
             index: Arc::new(index),
             scope: Arc::new(scope),

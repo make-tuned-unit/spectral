@@ -142,10 +142,12 @@ message, about what `conversation_index` returns. Such turns for the same
 brain wait for each other while one refreshes and searches. `forget` and
 `vacuum` drop the kept indexes, and the next such turn builds anew.
 
-A single local write can update the views when both stores identify the
-same ID and revision. Multiple writes, deletions, mismatches or commits
-by other connections cause a fresh projection. If the revisions change
-during scoring, the caller receives an error and can retry the batch.
+A save through the same open brain brings the views up to date itself when
+both stores identify the same ID and revision. Deletions, repairs,
+mismatches and commits by other connections cause a fresh projection at the
+next question. If the revisions change during scoring, the batch starts
+over. When writes keep landing, the caller receives `Error::Changed` after
+at least six tries and half a second.
 
 The first writable open upgrades the peer, episode and constellation
 indexes. Allow time and disk space for this step on a large existing brain.

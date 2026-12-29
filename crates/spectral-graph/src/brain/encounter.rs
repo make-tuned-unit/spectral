@@ -9,8 +9,9 @@ use chrono::{DateTime, Utc};
 use spectral_cascade::RecognitionContext;
 use spectral_ingest::sqlite_store::encounter::{PriorWindow, SequenceEvidence, UseAnchor};
 use spectral_recognition::{RecognitionResult, RecognitionScope, Verdict};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 pub use spectral_ingest::sqlite_store::encounter::{
     Connection, ConnectionSupport, DialogueTurn, EncounterHistory, EncounterMemory, MatchBasis,
@@ -45,6 +46,9 @@ pub struct Situation {
     /// Direct companions of the final identified observation.
     pub used_together: Vec<UsedTogether>,
 }
+
+/// How long the fingerprints of a note may take to follow it.
+const CATCH_UP: Duration = Duration::from_millis(20);
 
 pub(super) type Engine =
     spectral_recognition::RecognitionEngine<spectral_recognition::SqliteRecognitionStore>;
@@ -115,17 +119,108 @@ struct PriorView {
     view: View,
 }
 
+/// When each note begins and stops being a prior, in order. A clock finds
+/// the few notes it leaves out here and needs no pass over all of them.
+struct Edges {
+    starts: BTreeSet<(DateTime<Utc>, Arc<str>)>,
+    /// Ends before `open` only.
+    ends: BTreeSet<(DateTime<Utc>, Arc<str>)>,
+    /// The latest end when this was built. Most notes share it.
+    open: DateTime<Utc>,
+    /// A note without a readable date is a prior for no clock.
+    undated: HashSet<Arc<str>>,
+}
+
+impl Edges {
+    fn of(versions: &Versions) -> Self {
+        let windows = || {
+            versions
+                .iter()
+                .filter_map(|(id, row)| Some((id, row.window?)))
+        };
+        let open = windows().map(|(_, w)| w.end).max();
+        let mut edges = Self {
+            starts: windows().map(|(id, w)| (w.start, Arc::clone(id))).collect(),
+            ends: BTreeSet::new(),
+            open: open.unwrap_or(DateTime::<Utc>::MAX_UTC),
+            undated: HashSet::new(),
+        };
+        for (id, row) in versions {
+            match row.window {
+                Some(w) if w.end != edges.open => drop(edges.ends.insert((w.end, Arc::clone(id)))),
+                Some(_) => {}
+                None => drop(edges.undated.insert(Arc::clone(id))),
+            }
+        }
+        edges
+    }
+
+    fn replace(
+        &mut self,
+        id: &Arc<str>,
+        old: Option<Option<PriorWindow>>,
+        new: Option<PriorWindow>,
+    ) {
+        match old {
+            Some(Some(w)) => {
+                self.starts.remove(&(w.start, Arc::clone(id)));
+                self.ends.remove(&(w.end, Arc::clone(id)));
+            }
+            Some(None) => drop(self.undated.remove(id)),
+            None => {}
+        }
+        match new {
+            Some(w) => {
+                self.starts.insert((w.start, Arc::clone(id)));
+                if w.end != self.open {
+                    self.ends.insert((w.end, Arc::clone(id)));
+                }
+            }
+            None => drop(self.undated.insert(Arc::clone(id))),
+        }
+    }
+
+    /// The notes whose window does not contain `now`, if they are few.
+    fn outside(&self, now: DateTime<Utc>, most: usize) -> Option<Vec<Arc<str>>> {
+        // At `open` the notes not listed in `ends` end as well.
+        let next = now.checked_add_signed(chrono::Duration::nanoseconds(1))?;
+        if now >= self.open {
+            return None;
+        }
+        let first: (DateTime<Utc>, Arc<str>) = (next, Arc::from(""));
+        let later = self.starts.range(&first..).map(|edge| &edge.1);
+        let ended = self.ends.range(..&first).map(|edge| &edge.1);
+        let mut ids = Vec::new();
+        for id in self.undated.iter().chain(later).chain(ended) {
+            if ids.len() == most {
+                return None;
+            }
+            ids.push(Arc::clone(id));
+        }
+        Some(ids)
+    }
+}
+
 struct Scope {
     stamp: Stamp,
     writes: u64,
     versions: Arc<Versions>,
     view: View,
     session_members: HashSet<String>,
+    /// The session's notes and those the clock leaves out. Absent while
+    /// the clock leaves out none.
+    left_out: Option<HashSet<String>>,
 }
 
 impl Scope {
     fn hash(&self, id: &str) -> Option<&str> {
         self.versions.get(id)?.hash.as_deref()
+    }
+
+    /// What scoring must not see. Counts, ties and winners are those of a
+    /// view without these notes.
+    fn excluded(&self) -> &HashSet<String> {
+        self.left_out.as_ref().unwrap_or(&self.session_members)
     }
 }
 
@@ -141,6 +236,7 @@ pub(super) struct CachedScope {
     views: HashMap<Visibility, View>,
     common: ClockRange,
     prior: Option<PriorView>,
+    edges: Option<Edges>,
 }
 
 impl CachedScope {
@@ -151,13 +247,26 @@ impl CachedScope {
         session_members: HashSet<String>,
         writes: u64,
     ) -> Scope {
-        let mut view = match context {
-            Some(ctx) if !self.common.contains(&ctx.now) => self.prior_view(visibility, ctx.now),
-            _ => self
-                .views
-                .entry(visibility)
-                .or_insert_with(|| View::project(&self.versions, visibility))
-                .clone(),
+        let mut left_out = None;
+        let mut view = match context.filter(|ctx| !self.common.contains(&ctx.now)) {
+            Some(ctx) => match self.outside(ctx.now) {
+                // The view of every note, less the few this clock leaves
+                // out. Scoring skips them, so no view of its own is built.
+                Some(ids) => {
+                    let mut view = self.whole(visibility);
+                    for id in &ids {
+                        let row = &self.versions[id];
+                        if !row.enrolled && row.visibility.allows(visibility) {
+                            view.missing -= 1;
+                        }
+                    }
+                    let ids = ids.iter().map(|id| id.to_string());
+                    left_out = Some(ids.chain(session_members.iter().cloned()).collect());
+                    view
+                }
+                None => self.prior_view(visibility, ctx.now),
+            },
+            None => self.whole(visibility),
         };
         // Only incomplete, visible, strictly earlier records contributed
         // to this count. Ignore missing fingerprints in the active session.
@@ -180,7 +289,26 @@ impl CachedScope {
             versions: Arc::clone(&self.versions),
             view,
             session_members,
+            left_out,
         }
+    }
+
+    fn whole(&mut self, visibility: Visibility) -> View {
+        self.views
+            .entry(visibility)
+            .or_insert_with(|| View::project(&self.versions, visibility))
+            .clone()
+    }
+
+    fn outside(&mut self, now: DateTime<Utc>) -> Option<Vec<Arc<str>>> {
+        #[cfg(test)]
+        if NO_SHORTCUT.with(std::cell::Cell::get) {
+            return None;
+        }
+        let most = (self.versions.len() / 16).max(64);
+        self.edges
+            .get_or_insert_with(|| Edges::of(&self.versions))
+            .outside(now, most)
     }
 
     fn prior_view(&mut self, visibility: Visibility, now: DateTime<Utc>) -> View {
@@ -189,6 +317,8 @@ impl CachedScope {
                 return prior.view.clone();
             }
         }
+        #[cfg(test)]
+        CLOCK_PASSES.with(|n| n.set(n.get() + 1));
         let mut clocks = full_range();
         let view = View::select(&self.versions, visibility, |row| {
             let Some(window) = row.window else {
@@ -253,6 +383,9 @@ impl CachedScope {
                 enrolled: true,
             },
         );
+        if let Some(edges) = &mut self.edges {
+            edges.replace(&id, old.as_ref().map(|row| row.window), window);
+        }
         engine.store().update_scopes(
             id,
             self.views.iter_mut().map(|(&context, view)| {
@@ -273,10 +406,41 @@ impl CachedScope {
 }
 
 fn schema(e: anyhow::Error) -> Error {
-    Error::Schema(format!("recognition: {e}"))
+    Error::from_read(e, |text| format!("recognition: {text}"))
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How often this thread read the versions of every note.
+    static FULL_PASSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// How often this thread chose among all notes for one clock.
+    static CLOCK_PASSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Choose among all notes for every clock, as a reference.
+    static NO_SHORTCUT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 impl Brain {
+    /// A save calls this once the note is in both stores, while it still
+    /// holds the recognition lock. The kept view takes the one step that
+    /// the next question would take. A second save before that question
+    /// then finds a view that is one step behind again, not two.
+    pub(super) fn follow_save(&self, engine: &Engine) {
+        let Ok((stamp, _)) = self.stamp(engine) else {
+            return;
+        };
+        let Ok(mut cached) = self.recognition_scope.lock() else {
+            return;
+        };
+        if cached.as_ref().is_none_or(|kept| kept.stamp == stamp) {
+            return;
+        }
+        // A step that cannot be taken leaves no view. The next question
+        // reads every note, as it does today.
+        *cached = cached
+            .take()
+            .and_then(|kept| kept.advance(self, engine, stamp).ok().flatten());
+    }
+
     fn stamp(&self, engine: &Engine) -> Result<(Stamp, u64), Error> {
         let (primary, writes) = self.sqlite.recognition_read_state().map_err(schema)?;
         let sidecar = engine.store().revision().map_err(schema)?;
@@ -324,6 +488,7 @@ impl Brain {
                     views: HashMap::new(),
                     common,
                     prior: None,
+                    edges: None,
                 }
             }
         };
@@ -337,7 +502,7 @@ impl Brain {
     // a writer changed either store between projection and the last score.
     fn validate_scope(&self, engine: &Engine, scope: &Scope) -> Result<(), Error> {
         if self.stamp(engine)?.0 != scope.stamp {
-            return Err(Error::Schema(
+            return Err(Error::Changed(
                 "recognition scope changed during read".into(),
             ));
         }
@@ -351,7 +516,7 @@ impl Brain {
         stimulus: &str,
     ) -> Result<RecognitionResult, Error> {
         let mut r = engine
-            .recognize_prepared_excluding(stimulus, &scope.view.eligible, &scope.session_members)
+            .recognize_prepared_excluding(stimulus, &scope.view.eligible, scope.excluded())
             .map_err(schema)?;
         self.verify_observation(scope, stimulus, &mut r)?;
         Ok(r)
@@ -370,7 +535,7 @@ impl Brain {
                     .get_memory(memory_id)?
                     .filter(|m| m.content_hash.as_deref() == hash)
                     .ok_or_else(|| {
-                        Error::Schema("recognition winner changed during read".into())
+                        Error::Changed("recognition winner changed during read".into())
                     })?;
                 r.check_winner(stimulus, &prior.content);
             }
@@ -379,6 +544,8 @@ impl Brain {
     }
 
     fn load_versions(&self, engine: &Engine) -> Result<Versions, Error> {
+        #[cfg(test)]
+        FULL_PASSES.with(|n| n.set(n.get() + 1));
         let mut versions = Versions::new();
         self.sqlite
             .visit_prior_windows(|id, visibility, hash, window| {
@@ -409,15 +576,13 @@ impl Brain {
     // turn an ambiguous match into a spurious winner.
     pub(super) fn reinforce_recurrence(
         &self,
+        engine: Option<&Engine>,
         memory: &spectral_ingest::Memory,
         visibility: Visibility,
     ) -> Result<Option<Recurrence>, Error> {
-        let engine = self
-            .recognition
-            .lock()
-            .map_err(|e| Error::Schema(e.to_string()))?;
-        let (stamp, writes) = self.stamp(&engine)?;
-        let mut versions = self.load_versions(&engine)?;
+        let engine = engine.ok_or_else(|| Error::Schema("recognition lock poisoned".into()))?;
+        let (stamp, writes) = self.stamp(engine)?;
+        let mut versions = self.load_versions(engine)?;
         versions.remove(memory.id.as_str());
         let scope = Scope {
             stamp,
@@ -425,13 +590,13 @@ impl Brain {
             view: View::project(&versions, visibility),
             versions: Arc::new(versions),
             session_members: HashSet::new(),
+            left_out: None,
         };
         if scope.view.missing != 0 {
             return Ok(None);
         }
-        let rec = self.score_observation(&engine, &scope, &memory.content)?;
-        self.validate_scope(&engine, &scope)?;
-        drop(engine);
+        let rec = self.score_observation(engine, &scope, &memory.content)?;
+        self.validate_scope(engine, &scope)?;
         let Verdict::Recognized { memory_id } = rec.verdict else {
             return Ok(None);
         };
@@ -486,17 +651,26 @@ impl Brain {
         if self.recognition_degraded() {
             return Err(Error::Schema("recognition index unavailable".into()));
         }
-        let engine = self
-            .recognition
-            .lock()
-            .map_err(|e| Error::Schema(e.to_string()))?;
-        let scope = self.scope(&engine, visibility, context)?;
-        if scope.view.missing != 0 {
-            return Err(Error::Schema(
-                "incomplete recognition index; run repair_derivations on a writable brain".into(),
-            ));
+        let start = Instant::now();
+        loop {
+            let engine = self
+                .recognition
+                .lock()
+                .map_err(|e| Error::Schema(e.to_string()))?;
+            let scope = self.scope(&engine, visibility, context)?;
+            if scope.view.missing == 0 {
+                return Ok((engine, scope));
+            }
+            // Another program saves a note first and its fingerprints next.
+            if start.elapsed() >= CATCH_UP {
+                return Err(Error::Schema(
+                    "incomplete recognition index; run repair_derivations on a writable brain"
+                        .into(),
+                ));
+            }
+            drop(engine);
+            std::thread::sleep(Duration::from_millis(1));
         }
-        Ok((engine, scope))
     }
 
     fn score_batch(
@@ -510,7 +684,7 @@ impl Brain {
             .recognize_prepared_batch_excluding(
                 observations,
                 &scope.view.eligible,
-                &scope.session_members,
+                scope.excluded(),
             )
             .map_err(schema)?;
         for (stimulus, result) in observations.iter().zip(&mut results) {
@@ -525,7 +699,7 @@ impl Brain {
     // commits always invalidate it. Only re-read links after local writes.
     fn validate_situation(&self, scope: &Scope, session: Option<&str>) -> Result<(), Error> {
         let state = self.sqlite.recognition_read_state().map_err(schema)?;
-        let changed = || Error::Schema("recognition scope changed during situation lookup".into());
+        let changed = || Error::Changed("recognition scope changed during situation lookup".into());
         if state.0 != scope.stamp.primary {
             return Err(changed());
         }
@@ -578,7 +752,7 @@ impl Brain {
     ) -> Result<(RecognitionResult, spectral_recognition::order::Consensus), Error> {
         let (mut engine, scope) = self.begin_scoring(visibility, Some(context))?;
         let (mut result, window) = engine
-            .recognize_prepared_for_review(observed, &scope.view.eligible, &scope.session_members)
+            .recognize_prepared_for_review(observed, &scope.view.eligible, scope.excluded())
             .map_err(schema)?;
         self.verify_observation(&scope, observed, &mut result)?;
         self.validate_scope(&engine, &scope)?;
@@ -601,7 +775,7 @@ impl Brain {
         traces: impl Iterator<Item = &'a spectral_recognition::TraceMatch>,
         review: impl FnOnce(&HashMap<&str, String>) -> Option<T>,
     ) -> Result<T, Error> {
-        let changed = || Error::Schema("recognition candidate changed during review".into());
+        let changed = || Error::Changed("recognition candidate changed during review".into());
         let mut sources = Vec::new();
         for trace in traces {
             let id = trace.memory_id.as_str();
@@ -1390,6 +1564,351 @@ mod kept_conversation_tests {
             brain.forget(key)?;
             assert_eq!(kept(), 0);
         }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod following_saves_tests {
+    use super::*;
+    use crate::brain::{BrainConfig, RememberOpts};
+    use Visibility::{Private, Public, Team};
+
+    const TEXTS: [&str; 10] = [
+        "The ferry entered the harbour before the storm reached the coast",
+        "Ana booked two seats on the night train to the northern border",
+        "The printer on the second floor needs a new drum and black toner",
+        "Ben moved the weekly review from Tuesday morning to Thursday noon",
+        "The garden gate is locked after eight and the key hangs in the shed",
+        "Invoices above four thousand need a second signature from finance",
+        "The backup of the archive server runs every night at half past two",
+        "Carla prefers the window desk and brings her own keyboard and lamp",
+        "The lighthouse tour starts at the old pier and takes ninety minutes",
+        "Spare bulbs for the projector are in the grey cabinet by the stairs",
+    ];
+
+    fn open(dir: &std::path::Path, read_only: bool) -> Brain {
+        Brain::open(BrainConfig {
+            data_dir: dir.to_owned(),
+            ontology_path: "tests/fixtures/brain_ontology.toml".into(),
+            read_only,
+            ..Default::default()
+        })
+        .unwrap()
+    }
+
+    fn start() -> DateTime<Utc> {
+        "2026-03-01T09:00:00Z".parse().unwrap()
+    }
+
+    fn save(
+        brain: &Brain,
+        key: &str,
+        text: &str,
+        minute: i64,
+        visibility: Visibility,
+        session: Option<&str>,
+    ) -> Result<(), Error> {
+        let opts = RememberOpts {
+            visibility,
+            created_at: Some(start() + chrono::Duration::minutes(minute)),
+            session_id: session.map(str::to_owned),
+            ..Default::default()
+        };
+        brain.remember_with(key, text, opts).map(|_| ())
+    }
+
+    /// Everything recognition says to one audience, with and without a
+    /// clock and a running session.
+    fn answers(
+        brain: &Brain,
+        cues: &[&str],
+        visibility: Visibility,
+        minute: i64,
+        session: Option<&str>,
+    ) -> Result<String, Error> {
+        let now = start() + chrono::Duration::minutes(minute);
+        answers_at(brain, cues, visibility, now, session)
+    }
+
+    fn answers_at(
+        brain: &Brain,
+        cues: &[&str],
+        visibility: Visibility,
+        now: DateTime<Utc>,
+        session: Option<&str>,
+    ) -> Result<String, Error> {
+        let mut context = RecognitionContext::empty().with_now(now);
+        if let Some(id) = session {
+            context = context.with_session(id);
+        }
+        Ok(format!(
+            "{:?}\n{:?}",
+            brain.recognize_observations(cues, visibility)?,
+            brain.recognize_situation(cues, visibility, &context, 3)?
+        ))
+    }
+
+    fn full_passes() -> usize {
+        FULL_PASSES.with(std::cell::Cell::get)
+    }
+
+    fn clock_passes() -> usize {
+        CLOCK_PASSES.with(std::cell::Cell::get)
+    }
+
+    /// What a brain opened just now answers, without counting its reading.
+    /// It chooses among all notes for its clock and takes no shortcut.
+    fn fresh(
+        dir: &std::path::Path,
+        cues: &[&str],
+        visibility: Visibility,
+        minute: i64,
+        session: Option<&str>,
+    ) -> Result<String, Error> {
+        let now = start() + chrono::Duration::minutes(minute);
+        fresh_at(dir, cues, visibility, now, session)
+    }
+
+    fn fresh_at(
+        dir: &std::path::Path,
+        cues: &[&str],
+        visibility: Visibility,
+        now: DateTime<Utc>,
+        session: Option<&str>,
+    ) -> Result<String, Error> {
+        let before = (full_passes(), clock_passes());
+        NO_SHORTCUT.with(|on| on.set(true));
+        let said = answers_at(&open(dir, true), cues, visibility, now, session);
+        NO_SHORTCUT.with(|on| on.set(false));
+        FULL_PASSES.with(|n| n.set(before.0));
+        CLOCK_PASSES.with(|n| n.set(before.1));
+        said
+    }
+
+    /// Agents ask with the clock of their request. The notes saved since
+    /// are left out, and no question chooses among all notes again.
+    #[test]
+    fn an_earlier_clock_leaves_out_the_later_notes() -> anyhow::Result<()> {
+        let root = tempfile::tempdir()?;
+        let brain = open(root.path(), false);
+        let told = |i: usize| format!("{} (told again, {i})", TEXTS[i % 10]);
+        for i in 0..90 {
+            let session = (i % 7 == 0).then_some("live");
+            let audience = [Public, Private, Team][i % 3];
+            save(
+                &brain,
+                &format!("n{i}"),
+                &told(i),
+                i as i64,
+                audience,
+                session,
+            )?;
+        }
+        let (early, late) = (told(30), told(84));
+        let cues = [early.as_str(), late.as_str(), "Nobody has said this before"];
+        let heard = std::cell::RefCell::new(std::collections::HashSet::new());
+        // A clock one nanosecond after a note is the first that knows it.
+        let ask = |minute: i64, nanos: i64, audience, session, passes| -> anyhow::Result<()> {
+            let now =
+                start() + chrono::Duration::minutes(minute) + chrono::Duration::nanoseconds(nanos);
+            let before = clock_passes();
+            let kept = answers_at(&brain, &cues, audience, now, session)?;
+            let name = format!("minute {minute} and {nanos} ns, {audience:?}, {session:?}");
+            assert_eq!(clock_passes() - before, passes, "{name}");
+            let whole = fresh_at(root.path(), &cues, audience, now, session)?;
+            assert_eq!(kept, whole, "{name}");
+            heard.borrow_mut().insert(kept);
+            Ok(())
+        };
+        // Up to 64 later notes are left out, one more is a pass over all.
+        for minute in [5_000, 89, 90, 85, 84, 60, 31, 30, 27, 26] {
+            for nanos in [0, 1, 2] {
+                ask(minute, nanos, Private, None, 0)?;
+                ask(minute, nanos, Public, Some("live"), 0)?;
+            }
+        }
+        ask(25, 1, Private, None, 0)?;
+        ask(25, 0, Private, None, 1usize)?;
+        ask(-5, 0, Team, Some("live"), 1)?;
+        let different = heard.borrow().len();
+        assert!(different > 12, "{different} different answers");
+        // Notes saved, corrected and ended since then are left out as well.
+        save(&brain, "n90", &told(84), 90, Public, None)?;
+        save(&brain, "n70", &told(30), 91, Private, Some("live"))?;
+        for (minute, nanos) in [(88, 0), (90, 0), (90, 1), (91, 0), (91, 1)] {
+            ask(minute, nanos, Private, None, 0)?;
+            ask(minute, nanos, Public, Some("live"), 0)?;
+        }
+        let other = rusqlite::Connection::open(root.path().join("memory.db"))?;
+        let ends = (start() + chrono::Duration::minutes(86)).to_rfc3339();
+        other.execute("UPDATE memories SET valid_to=?1 WHERE key='n84'", [&ends])?;
+        let text = "The ferry left the old pier at noon";
+        save(&brain, "n92", text, 92, Public, None)?;
+        for minute in [84, 85, 86, 87, 5_000] {
+            ask(minute, 0, Private, None, 0)?;
+            ask(minute, -1, Private, None, 0)?;
+        }
+        // From the open end on every note has ended.
+        let open_end = "9999-12-31T23:59:59.999Z".parse::<DateTime<Utc>>()? - start();
+        let minute = open_end.num_minutes();
+        let rest = open_end - chrono::Duration::minutes(minute);
+        ask(minute, rest.num_nanoseconds().unwrap(), Private, None, 1)?;
+        ask(4_200_000_000, 0, Private, None, 0)?;
+        // A note that another program saved, still without fingerprints,
+        // holds up no question dated before it.
+        let later = (start() + chrono::Duration::minutes(95)).to_rfc3339();
+        other.execute(
+            "INSERT INTO memories(id,key,content,visibility,created_at)
+             VALUES('raw','raw','A kettle nobody has described','public',?1)",
+            [&later],
+        )?;
+        let earlier = RecognitionContext::empty().with_now(start() + chrono::Duration::minutes(93));
+        let said = |brain: &Brain| brain.recognize_situation(&cues, Private, &earlier, 3);
+        let kept = format!("{:?}", said(&brain)?);
+        NO_SHORTCUT.with(|on| on.set(true));
+        let whole = format!("{:?}", said(&open(root.path(), true))?);
+        NO_SHORTCUT.with(|on| on.set(false));
+        assert_eq!(kept, whole);
+        assert!(answers(&brain, &cues, Private, 5_000, None).is_err());
+        Ok(())
+    }
+
+    /// An agent saves what was said and what it answered, then asks. The
+    /// second save must not send the question back to every note.
+    #[test]
+    fn saves_between_questions_cost_no_pass_over_every_note() -> anyhow::Result<()> {
+        let root = tempfile::tempdir()?;
+        let brain = open(root.path(), false);
+        for (i, text) in TEXTS.iter().enumerate() {
+            save(&brain, &format!("old{i}"), text, i as i64, Public, None)?;
+        }
+        answers(&brain, &[TEXTS[0]], Public, 5_000, None)?;
+        answers(&brain, &[TEXTS[0]], Private, 5_000, None)?;
+        let before = full_passes();
+        assert!(before > 0, "the counter does not see the first reading");
+        for round in 0..12_usize {
+            // One, two or three new notes, for either audience.
+            for part in 0..=round % 3 {
+                let text = format!(
+                    "{} (told again, {round}.{part})",
+                    TEXTS[(round + part) % 10]
+                );
+                let audience = [Public, Private, Team][(round + part) % 3];
+                let minute = 100 + (round * 3 + part) as i64;
+                save(
+                    &brain,
+                    &format!("new{round}-{part}"),
+                    &text,
+                    minute,
+                    audience,
+                    None,
+                )?;
+            }
+            for audience in [Public, Private] {
+                let cues = [
+                    TEXTS[round % 10],
+                    "Nobody has said anything like this before",
+                ];
+                let kept = answers(&brain, &cues, audience, 5_000, None)?;
+                assert_eq!(full_passes(), before, "round {round} read every note again");
+                assert_eq!(
+                    kept,
+                    fresh(root.path(), &cues, audience, 5_000, None)?,
+                    "round {round}"
+                );
+            }
+        }
+        // The check above can fail: a deletion does send the next question
+        // back to every note.
+        brain.forget("new0-0")?;
+        answers(&brain, &[TEXTS[0]], Public, 5_000, None)?;
+        assert_eq!(full_passes(), before + 1);
+        Ok(())
+    }
+
+    /// Saves, corrections, repeated saves and deletions in any order, asked
+    /// at clocks before and after them: the kept view answers as a brain
+    /// that was opened just now.
+    #[test]
+    fn any_mix_of_writes_answers_like_a_fresh_brain() -> anyhow::Result<()> {
+        let root = tempfile::tempdir()?;
+        let brain = open(root.path(), false);
+        let mut seed = 0x2545_f491_4f6c_dd1d_u64;
+        let mut pick = |below: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % below as u64) as usize
+        };
+        let sessions = [None, Some("morning"), Some("evening")];
+        let audiences = [Public, Team, Private];
+        // A key keeps the audience it was first saved for.
+        let mut keys: Vec<(String, Visibility)> = Vec::new();
+        let (mut asked, mut differing) = (0, std::collections::HashSet::new());
+        let mut made = 0;
+        for round in 0..70 {
+            for _ in 0..=pick(3) {
+                let (text, minute) = (TEXTS[pick(10)], pick(2_000) as i64);
+                let (audience, session) = (audiences[pick(3)], sessions[pick(3)]);
+                match pick(10) {
+                    0..=4 => {
+                        made += 1;
+                        let key = format!("k{made}");
+                        let text = format!("{text} (version {round})");
+                        save(&brain, &key, &text, minute, audience, session)?;
+                        keys.push((key, audience));
+                    }
+                    5..=6 if !keys.is_empty() => {
+                        let (key, audience) = &keys[pick(keys.len())];
+                        let text = format!("{text} (corrected in {round})");
+                        save(&brain, key, &text, minute, *audience, session)?;
+                    }
+                    7 if !keys.is_empty() => {
+                        // The same words under the same key once more.
+                        let (key, audience) = keys[pick(keys.len())].clone();
+                        if let Some(stored) = brain.get_memory_by_key(&key)? {
+                            save(&brain, &key, &stored.content, minute, audience, session)?;
+                        }
+                    }
+                    8 if !keys.is_empty() => {
+                        let (key, _) = keys.swap_remove(pick(keys.len()));
+                        brain.forget(&key)?;
+                    }
+                    9 if !keys.is_empty() => {
+                        // Another program ends a note.
+                        let ends = (start() + chrono::Duration::minutes(minute)).to_rfc3339();
+                        let key = &keys[pick(keys.len())].0;
+                        rusqlite::Connection::open(root.path().join("memory.db"))?.execute(
+                            "UPDATE memories SET valid_to=?1 WHERE key=?2",
+                            [&ends, key],
+                        )?;
+                    }
+                    _ => save(&brain, &format!("plain{round}"), text, minute, Public, None)?,
+                }
+            }
+            for _ in 0..2 {
+                let (audience, session) = (audiences[pick(3)], sessions[pick(3)]);
+                let minute = match pick(8) {
+                    // Often the very minute of some note.
+                    0..=2 => pick(2_000) as i64,
+                    n => [-5, 400, 1_000, 1_600, 5_000][n - 3],
+                };
+                let edited = format!("{} (version {})", TEXTS[pick(10)], pick(round + 1));
+                let cues = [TEXTS[pick(10)], edited.as_str()];
+                let kept = answers(&brain, &cues, audience, minute, session)?;
+                let anew = fresh(root.path(), &cues, audience, minute, session)?;
+                assert_eq!(kept, anew, "round {round}, {audience:?}, minute {minute}");
+                asked += 1;
+                differing.insert(kept);
+            }
+        }
+        // Not a test of one answer given 140 times.
+        assert!(
+            differing.len() > asked / 3,
+            "{} of {asked}",
+            differing.len()
+        );
         Ok(())
     }
 }

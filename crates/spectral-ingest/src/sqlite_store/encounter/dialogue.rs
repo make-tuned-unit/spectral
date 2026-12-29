@@ -1,6 +1,6 @@
 //! Bounded, read-only context for review and dialogue retrieval.
 use super::{
-    connection_cutoff, fields, parse_store_time, read_memory, utc_sql, visibility_rank,
+    connection_cutoff, fields, parse_store_time, read_memory, utc_sql, visibility_rank, Changed,
     EncounterMemory, SituationOutcome, SituationVerdict, SourceRank, SqliteStore, VIS_RANK_SQL,
 };
 use crate::{
@@ -209,10 +209,14 @@ impl SqliteStore {
         columns: &'static str,
         mut project: impl FnMut(&rusqlite::Row<'_>) -> rusqlite::Result<T>,
     ) -> anyhow::Result<Vec<T>> {
-        anyhow::ensure!(
-            self.recognition_revision()? == revision,
-            "review snapshot changed"
-        );
+        let unchanged = || -> anyhow::Result<()> {
+            anyhow::ensure!(
+                self.recognition_revision()? == revision,
+                Changed("review snapshot changed")
+            );
+            Ok(())
+        };
+        unchanged()?;
         let mut hits = Vec::with_capacity(keys.len());
         let rank = visibility_rank(visibility);
         let cutoff = connection_cutoff(before);
@@ -229,18 +233,15 @@ impl SqliteStore {
                    AND {start} <= ?2 AND ?2 < {end}"
             ))?;
             for key in keys {
-                let hit = get
-                    .query_row(params![rank, cutoff, key], &mut project)
-                    .optional()?
-                    .ok_or_else(|| anyhow::anyhow!("unavailable review source"))?;
-                hits.push(hit);
+                hits.extend(
+                    get.query_row(params![rank, cutoff, key], &mut project)
+                        .optional()?,
+                );
             }
         }
         // The primary and read handles can share a mutex.
-        anyhow::ensure!(
-            self.recognition_revision()? == revision,
-            "review snapshot changed"
-        );
+        unchanged()?;
+        anyhow::ensure!(hits.len() == keys.len(), "unavailable review source");
         Ok(hits)
     }
 
@@ -268,7 +269,7 @@ impl SqliteStore {
             let content: String = get
                 .query_row(params![id, rank, expected], |r| r.get(0))
                 .optional()?
-                .ok_or_else(|| anyhow::anyhow!("recognition candidate changed during review"))?;
+                .ok_or(Changed("recognition candidate changed during review"))?;
             anyhow::ensure!(
                 blake3::hash(content.as_bytes()).to_hex().as_str() == expected,
                 "recognition candidate changed during review"

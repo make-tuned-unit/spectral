@@ -7,6 +7,12 @@ use rusqlite::{Connection, MAIN_DB};
 use spectral_core::visibility::Visibility;
 use std::sync::{Arc, Mutex, Weak};
 
+/// A write landed while an answer was gathered. Nothing was recorded, and
+/// asking again reads the new state.
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+pub struct Changed(pub &'static str);
+
 /// Local to one open brain. Includes changes to episode order, speaker/source
 /// metadata and session membership. A write on another handle conservatively
 /// ends the interval. Local exposure and use bookkeeping leave it intact.
@@ -27,8 +33,10 @@ impl EvidenceRevision {
     }
 
     pub(in crate::sqlite_store) fn verify_locked(&self, db: &Connection) -> Result<()> {
-        ensure!(self.revision == current(db)?,
-                "primary memory or session membership changed while gathering turn evidence, retry with fresh context");
+        ensure!(
+            self.revision == current(db)?,
+            Changed("primary memory or session membership changed while gathering turn evidence")
+        );
         Ok(())
     }
 
@@ -129,9 +137,16 @@ impl EpisodeScope {
         }
     }
 
+    /// A history that was just read is read again if a write passed.
+    pub(super) fn verify_built(&self, store: &SqliteStore) -> Result<()> {
+        self.revision.verify(store)
+    }
+
+    /// Asking again cannot help here: only the caller can rebuild the index.
     pub(super) fn verify_revision(&self, store: &SqliteStore) -> Result<()> {
         self.revision
             .verify(store)
+            .map_err(|e| anyhow::anyhow!("{e}"))
             .context("episode history changed or belongs to a different brain, rebuild its index")
     }
 

@@ -21,7 +21,7 @@ use words::{Index, Question, State};
 use anyhow::Result;
 use chrono::{DateTime, Utc};
 use rusqlite::{params, Connection, OptionalExtension};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -110,6 +110,23 @@ impl Interval {
     }
 }
 
+/// The end of a record that was never given one. Nearly all share it.
+fn open_end() -> DateTime<Utc> {
+    static END: std::sync::OnceLock<DateTime<Utc>> = std::sync::OnceLock::new();
+    *END.get_or_init(|| {
+        super::super::parse_store_time(super::super::VALID_TO_SENTINEL).expect("valid sentinel")
+    })
+}
+
+/// Stands for every record that ends at [`open_end`].
+const ALL: i64 = i64::MIN;
+
+#[cfg(test)]
+thread_local! {
+    /// How often this thread looked at every record to renew a view.
+    static PASSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// A reader who may see at most one record in so many gets an index of those
 /// records alone. Reading the lists of the whole store would cost more.
 const FEW: usize = 24;
@@ -118,6 +135,12 @@ pub(crate) struct RecallProjection {
     scope: Visibility,
     timed: bool,
     interval: Interval,
+    // Every moment at which a clock begins or stops to admit a record, with
+    // the record's row number. A clock that leaves `interval` then reads
+    // again only the records with a moment between the old clock and the
+    // new one. The moment of an older version may stay behind: it costs one
+    // needless look at that row. Holds no text and no key.
+    edges: BTreeSet<(DateTime<Utc>, i64)>,
     revision: State,
     active: HashSet<String>,
     excluded: HashSet<String>,
@@ -145,6 +168,7 @@ impl RecallProjection {
             scope,
             timed,
             interval: Interval::default(),
+            edges: BTreeSet::new(),
             revision: State {
                 others: i64::MIN,
                 ..State::default()
@@ -174,6 +198,48 @@ impl RecallProjection {
             self.copy = Some(build_index(conn, &self.excluded, fusion)?);
         }
         Ok(self.copy.as_ref())
+    }
+
+    /// The bounds between which a clock at `now` admits the same records.
+    fn around(&self, now: DateTime<Utc>) -> Interval {
+        use std::ops::Bound::{Excluded, Unbounded};
+        Interval {
+            since: self
+                .edges
+                .range(..=(now, i64::MAX))
+                .next_back()
+                .map(|e| e.0),
+            until: self
+                .edges
+                .range((Excluded((now, i64::MAX)), Unbounded))
+                .next()
+                .map(|e| e.0),
+        }
+    }
+
+    /// The rows with a moment between the known interval and a clock that
+    /// lies outside it. `None` if they are so many that looking at every
+    /// record costs no more.
+    fn crossed(&self, now: DateTime<Utc>) -> Option<Vec<i64>> {
+        use std::ops::Bound::{Excluded, Included};
+        let passed = match (self.interval.since, self.interval.until) {
+            (_, Some(until)) if until <= now => {
+                (Included((until, i64::MIN)), Included((now, i64::MAX)))
+            }
+            (Some(since), _) if now < since => {
+                (Excluded((now, i64::MAX)), Included((since, i64::MAX)))
+            }
+            _ => return Some(Vec::new()),
+        };
+        let most = (self.records / 16).max(64);
+        let mut rows = Vec::new();
+        for &(_, row) in self.edges.range(passed) {
+            if row == ALL || rows.len() == most {
+                return None;
+            }
+            rows.push(row);
+        }
+        Some(rows)
     }
 }
 
@@ -909,14 +975,21 @@ impl RecallProjection {
         // Local edits and session moves are usually tiny. Keep a conservative
         // clock interval: retaining a boundary for an old version can cause
         // an early rebuild but never allows a stale row through.
-        let can_patch = self.scope == reader.scope
+        let steady = self.scope == reader.scope
             && self.timed == reader.at.is_some()
             && self.revision.others == revision.others
             && self.revision.names == revision.names
-            && reader.at.is_none_or(|at| self.interval.contains(at));
+            // A new date leaves the old one behind until the next full pass.
+            && self.edges.len() <= 4 * self.records + 1_000;
+        // A clock outside the interval moves only the records in between.
+        let moved = reader
+            .at
+            .filter(|&at| steady && !self.interval.contains(at));
+        let passed = moved.and_then(|at| self.crossed(at));
+        let can_patch = steady && (moved.is_none() || passed.is_some());
         let described = self.copy.is_some() && self.revision.descriptions != revision.descriptions;
         let same = self.revision.records == revision.records && self.active == active;
-        if can_patch && same && !described {
+        if can_patch && moved.is_none() && same && !described {
             self.revision = revision;
             return Ok(());
         }
@@ -949,8 +1022,21 @@ impl RecallProjection {
                 }
                 self.copy = self.copy.take().filter(|_| rows.is_some());
             }
+            let mut lookup = conn.prepare_cached("SELECT key FROM memories WHERE rowid=?1")?;
+            for row in passed.iter().flatten() {
+                keys.extend(
+                    lookup
+                        .query_row([row], |r| r.get::<_, String>(0))
+                        .optional()?,
+                );
+            }
             keys.sort_unstable();
             keys.dedup();
+            // What the records not read again allow at the new clock. Those
+            // read again narrow it further, as any changed record does.
+            if let Some(at) = moved {
+                self.interval = self.around(at);
+            }
         }
         self.revision = revision;
         self.active = active;
@@ -998,8 +1084,11 @@ impl RecallProjection {
             self.scope = reader.scope;
             self.timed = reader.at.is_some();
             self.interval = Interval::default();
+            self.edges.clear();
             self.excluded.clear();
             self.hidden.clear();
+            #[cfg(test)]
+            PASSES.with(|n| n.set(n.get() + 1));
             (self.records, self.sum, self.newest) = (0, 0, 0);
             (self.copy, self.damaged) = (None, false);
             let mut stmt = conn.prepare_cached(&format!("SELECT {columns} FROM memories m"))?;
@@ -1028,14 +1117,17 @@ impl RecallProjection {
         let mut admitted = row.get::<_, i64>(1)? >= visibility_rank(self.scope)
             && !self.active.contains(id)
             && !row.get::<_, bool>(5)?;
+        let number: i64 = row.get(6)?;
         if let Some(now) = at.filter(|_| admitted) {
             admitted = prior_window(row, 2, 3)?.is_some_and(|w| {
                 self.interval.split(w.start, now);
                 self.interval.split(w.end, now);
+                self.edges.insert((w.start, number));
+                let ends = if w.end == open_end() { ALL } else { number };
+                self.edges.insert((w.end, ends));
                 w.contains(now)
             });
         }
-        let number: i64 = row.get(6)?;
         self.newest = self.newest.max(number);
         if !admitted {
             self.excluded.insert(id.to_owned());
@@ -1549,6 +1641,254 @@ mod tests {
                 .iter()
                 .all(|key| found.iter().any(|h| h.0 == *key)));
         }
+        Ok(())
+    }
+
+    /// A clock that moves over the dates of some notes reads those notes
+    /// again and no others, in either direction, between saves, edits and
+    /// session moves. The view always equals one that was built anew.
+    #[test]
+    fn a_moved_clock_reads_only_the_notes_it_passed() -> Result<()> {
+        use chrono::{Duration, SecondsFormat::Nanos};
+        let words = [
+            "catalog", "gardens", "autumn", "curators", "harbour", "ferry",
+        ];
+        let origin = "2023-01-01T00:00:00Z".parse::<DateTime<Utc>>()?;
+        let text = |t: DateTime<Utc>| t.to_rfc3339_opts(Nanos, true);
+        for (fusion, audience) in [(false, Visibility::Public), (true, Visibility::Private)] {
+            let dir = TempDir::new()?;
+            let path = dir.path().join("memory.db");
+            let open = |read_only| {
+                let config = SqliteStoreConfig {
+                    read_only,
+                    fts_fusion: fusion,
+                    ..Default::default()
+                };
+                SqliteStore::open_with_config(&path, &config)
+            };
+            let store = open(false)?;
+            let sql = |stmt: &str| store.conn.lock().unwrap().execute_batch(stmt);
+            let seed = std::cell::Cell::new(0x9e37_79b9_7f4a_7c15_u64);
+            let pick = |below: usize| {
+                let mut x = seed.get();
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                seed.set(x);
+                (x % below as u64) as usize
+            };
+            // When each note was observed, and when it stops being valid.
+            type Dates = Vec<(DateTime<Utc>, Option<DateTime<Utc>>)>;
+            let mut dates = Dates::new();
+            let add = |dates: &mut Dates, minute: i64| -> Result<()> {
+                let n = dates.len();
+                let seen =
+                    origin + Duration::minutes(minute) + Duration::nanoseconds(pick(3) as i64);
+                let from = seen + Duration::minutes([0, 0, 0, 7][pick(4)]);
+                let until = (pick(5) == 0).then(|| from + Duration::minutes(1 + pick(400) as i64));
+                let until_text =
+                    until.map_or(crate::sqlite_store::VALID_TO_SENTINEL.to_owned(), text);
+                let content = format!("{} {} {}", words[pick(6)], words[pick(6)], words[n % 6]);
+                let who = ["public", "public", "team", "private"][pick(4)];
+                sql(&format!(
+                    "INSERT INTO memories(id,key,content,wing,visibility,created_at,valid_from,valid_to)
+                     VALUES('i{n}','k{n}','{content}','museum','{who}','{}','{}','{until_text}')",
+                    text(seen),
+                    text(from),
+                ))?;
+                dates.push((seen, until));
+                Ok(())
+            };
+            for n in 0..160 {
+                add(&mut dates, n * 3)?;
+            }
+            let ask = |s: &SqliteStore, t| -> Result<_> {
+                let terms = ["catalog", "gardens", "curators", "ferry"].map(String::from);
+                let found: Vec<_> = s
+                    .recall_reader(audience, t, Some("now"))
+                    .search(&terms, 8, None)?
+                    .into_iter()
+                    .map(|h| (h.key, h.content))
+                    .collect();
+                let view = s.recall_projection.lock().unwrap();
+                let p = view.as_ref().unwrap();
+                let mut hidden: Vec<_> = p.hidden.iter().copied().collect();
+                hidden.sort_unstable();
+                Ok((found, hidden, p.records, p.sum))
+            };
+            let mut clock = origin + Duration::minutes(200);
+            ask(&store, clock)?;
+            let passes = PASSES.with(std::cell::Cell::get);
+            let (mut forward, mut back, mut answers) = (0, 0, HashSet::new());
+            for round in 0..260 {
+                match pick(12) {
+                    0 => add(&mut dates, 100 + pick(500) as i64)?,
+                    1 => sql(&format!(
+                        "UPDATE memories SET content='{} gardens' WHERE id='i{}'",
+                        words[pick(6)],
+                        pick(dates.len())
+                    ))?,
+                    2 => {
+                        let n = pick(dates.len());
+                        let until = dates[n].0 + Duration::minutes(1 + pick(300) as i64);
+                        sql(&format!(
+                            "UPDATE memories SET valid_to='{}' WHERE id='i{n}'",
+                            text(until)
+                        ))?;
+                        dates[n].1 = Some(until);
+                    }
+                    3 => sql(&format!(
+                        "INSERT INTO memory_sessions(memory_id,session_id) VALUES('i{}','now')",
+                        pick(dates.len())
+                    ))?,
+                    4 => sql("DELETE FROM memory_sessions WHERE memory_id IN
+                              (SELECT memory_id FROM memory_sessions LIMIT 2)")?,
+                    _ => {}
+                }
+                // Mostly a step of a few notes, often to the very instant at
+                // which one begins or ends, or one nanosecond beside it.
+                let (seen, until) = dates[pick(dates.len())];
+                let near = [-1, 0, 1, 2][pick(4)];
+                let next = match pick(6) {
+                    0 => seen + Duration::nanoseconds(near),
+                    1 => until.unwrap_or(seen) + Duration::nanoseconds(near),
+                    2 => clock,
+                    3 => clock - Duration::minutes(pick(40) as i64),
+                    _ => clock + Duration::minutes(pick(40) as i64) + Duration::nanoseconds(near),
+                };
+                let step = (next - clock).num_minutes().abs();
+                let known = {
+                    let view = store.recall_projection.lock().unwrap();
+                    view.as_ref().unwrap().interval.contains(next)
+                };
+                let before = PASSES.with(std::cell::Cell::get);
+                let kept = ask(&store, next)?;
+                let again = PASSES.with(std::cell::Cell::get) - before;
+                // Twenty notes are a short walk, the whole store is not.
+                if step <= 60 {
+                    assert_eq!(
+                        again, 0,
+                        "round {round}: a step of {step} minutes read every note"
+                    );
+                }
+                if !known && again == 0 {
+                    *(if next > clock {
+                        &mut forward
+                    } else {
+                        &mut back
+                    }) += 1;
+                }
+                let fresh = open(true)?;
+                assert_eq!(
+                    kept,
+                    ask(&fresh, next)?,
+                    "round {round}, fusion={fusion}, clock {next}"
+                );
+                PASSES.with(|n| n.set(before + again));
+                answers.insert(kept.0);
+                clock = next;
+            }
+            // The walk above did leave the known interval, both ways, and
+            // the answers were not all the same.
+            assert!(forward > 40 && back > 40, "{forward} forward, {back} back");
+            assert!(answers.len() > 60, "{} different answers", answers.len());
+            assert!(PASSES.with(std::cell::Cell::get) - passes < 40);
+            // A clock beyond every record's end passes all of them at once.
+            let before = PASSES.with(std::cell::Cell::get);
+            let end = open_end() + Duration::seconds(1);
+            assert!(ask(&store, end)?.0.is_empty());
+            assert_eq!(PASSES.with(std::cell::Cell::get), before + 1);
+            let fresh = open(true)?;
+            assert_eq!(ask(&store, clock)?, ask(&fresh, clock)?);
+        }
+        Ok(())
+    }
+
+    /// Each new date of a note leaves the old one behind for a while.
+    #[test]
+    fn old_dates_of_a_note_do_not_pile_up() -> Result<()> {
+        let store = SqliteStore::open_in_memory()?;
+        let start = "2023-01-01T00:00:00Z".parse::<DateTime<Utc>>()?;
+        let sql = |stmt: &str| store.conn.lock().unwrap().execute_batch(stmt);
+        sql("INSERT INTO memories(id,key,content) VALUES('a','a','The ferry left')")?;
+        let mut most = 0;
+        for minute in 0..2_500 {
+            let seen = start + chrono::Duration::minutes(minute);
+            sql(&format!(
+                "UPDATE memories SET created_at='{}'",
+                seen.to_rfc3339()
+            ))?;
+            let found = store
+                .recall_reader(Visibility::Private, seen, None)
+                .search(&["ferry".into()], 3, None)?;
+            assert!(found.is_empty());
+            let view = store.recall_projection.lock().unwrap();
+            most = most.max(view.as_ref().unwrap().edges.len());
+        }
+        assert!((900..1_100).contains(&most), "{most} dates of one note");
+        Ok(())
+    }
+
+    /// A clock that steps over some notes takes them out of the small index
+    /// or adds them. The scores of the others must not show it.
+    #[test]
+    fn a_moved_clock_leaves_no_trace_in_the_scores() -> Result<()> {
+        use chrono::Duration;
+        let mut wrong = Vec::new();
+        for fusion in [false, true] {
+            let dir = TempDir::new()?;
+            let path = dir.path().join("memory.db");
+            let open = |read_only| {
+                let config = SqliteStoreConfig {
+                    read_only,
+                    fts_fusion: fusion,
+                    ..Default::default()
+                };
+                SqliteStore::open_with_config(&path, &config)
+            };
+            let store = open(false)?;
+            add_notes(&store.conn.lock().unwrap(), 0..1600, 1)?;
+            store.conn.lock().unwrap().execute_batch(
+                "INSERT INTO memory_sessions(memory_id,session_id)
+                 VALUES('n0003','now'),('n0004','now'),('n0005','now')",
+            )?;
+            let ask = |s: &SqliteStore, at, session| -> Result<_> {
+                let terms = ["catalog", "gardens", "harbour"].map(String::from);
+                let reader = s.recall_reader(Visibility::Private, at, Some(session));
+                let found = reader.search(&terms, 8, None)?;
+                let found: Vec<_> = found.into_iter().map(|h| (h.key, h.content)).collect();
+                let (ranks, seen) = small_index(s, fusion)?;
+                Ok((found, ranks, seen))
+            };
+            let clock = "2023-01-01T00:00:00Z".parse::<DateTime<Utc>>()?;
+            let steps = [
+                ("a first question", 60, 1, "other"),
+                ("a step back over 40 notes", 20, 1, "other"),
+                ("a question in a session", 20, 1, "now"),
+                ("a nanosecond after it", 20, 2, "other"),
+                ("a step forward over 30 notes", 50, 1, "other"),
+                ("a step back over one note", 50, 0, "other"),
+                ("a step forward in a session", 55, 0, "now"),
+            ];
+            for (what, minute, nanos, session) in steps {
+                let at = clock + Duration::minutes(minute) + Duration::nanoseconds(nanos);
+                let before = PASSES.with(std::cell::Cell::get);
+                let (found, ranks, seen) = ask(&store, at, session)?;
+                let again = PASSES.with(std::cell::Cell::get) - before;
+                assert_eq!(again, usize::from(what == "a first question"), "{what}");
+                let fresh = ask(&open(true)?, at, session)?;
+                if (&found, &ranks) != (&fresh.0, &fresh.1) {
+                    let scores = ranks.iter().zip(&fresh.1).filter(|(a, b)| a.1 != b.1);
+                    wrong.push((what, fusion, scores.count(), ranks.len(), found == fresh.0));
+                }
+                // Only new notes came in, so it need not be built again.
+                if what == "a step forward over 30 notes" {
+                    assert!(seen, "{what}, fusion={fusion}");
+                }
+            }
+        }
+        let shape = "(after, fusion, other scores, of, same answer)";
+        assert!(wrong.is_empty(), "{shape}: {wrong:?}");
         Ok(())
     }
 }
