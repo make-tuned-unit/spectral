@@ -123,11 +123,20 @@ struct List {
     used: u64,
 }
 
+impl List {
+    /// The memory it takes, in postings. All that surrounds a short list
+    /// takes more than the list, and a word can be as long as the question.
+    fn room(&self, word: &str) -> usize {
+        24 + word.len() / std::mem::size_of::<Posting>() + self.postings.len()
+    }
+}
+
 struct Lists {
     table: &'static str,
     notes: Arc<Notes>,
     words: HashMap<String, List>,
-    postings: usize,
+    /// What all lists take together.
+    room: usize,
     changed: Vec<u32>,
     questions: u64,
     /// False once FTS5 holds other notes or totals than these. Then only
@@ -149,7 +158,7 @@ impl Lists {
             table: index.table(),
             notes: Arc::new(Notes::read(conn, index.table())?),
             words: HashMap::new(),
-            postings: 0,
+            room: 0,
             changed: Vec::new(),
             questions: 0,
             sound: true,
@@ -184,7 +193,7 @@ impl Lists {
         if self.changed.len() > CHANGES {
             self.words.clear();
             self.changed.clear();
-            self.postings = 0;
+            self.room = 0;
         }
         Ok(true)
     }
@@ -193,7 +202,7 @@ impl Lists {
         self.questions += 1;
         let (notes, changes) = (self.notes.rows.len(), self.changed.len());
         if let Some(mut list) = self.words.remove(word) {
-            self.postings -= list.postings.len();
+            self.room -= list.room(word);
             let mut edited: Vec<u32> = self.changed[list.changes..]
                 .iter()
                 .copied()
@@ -230,13 +239,13 @@ impl Lists {
     }
 
     fn keep(&mut self, word: &str, postings: Arc<Vec<Posting>>) -> Arc<Vec<Posting>> {
-        self.postings += postings.len();
         let list = List {
             postings: postings.clone(),
             notes: self.notes.rows.len(),
             changes: self.changed.len(),
             used: self.questions,
         };
+        self.room += list.room(word);
         self.words.insert(word.to_owned(), list);
         postings
     }
@@ -256,6 +265,7 @@ impl Lists {
                 && u64::try_from(found.tokens) == Ok(notes.total);
             postings.reserve(found.len());
             for (row, count) in found {
+                self.sound &= !count.is_nan();
                 if let Some(note) = notes.position(row) {
                     let note = u32::try_from(note)?;
                     postings.push(Posting { note, count });
@@ -297,30 +307,38 @@ impl Lists {
             .map(|word| self.list(conn, word))
             .collect::<Result<_>>()?;
         // Room for the words most questions share. Rare ones are cheap to
-        // read again.
-        let room = 500_000 + 8 * self.notes.rows.len();
-        if self.postings > room {
-            let mut old: Vec<_> = self
-                .words
-                .iter()
-                .filter(|(_, list)| list.used <= before)
-                .map(|(word, list)| (list.used, word.clone()))
-                .collect();
-            old.sort_unstable();
-            for (_, word) in old {
-                if self.postings <= room {
-                    break;
-                }
-                if let Some(list) = self.words.remove(&word) {
-                    self.postings -= list.postings.len();
-                }
-            }
+        // read again. Free some in advance, for finding old words is not.
+        let most = 500_000 + 8 * self.notes.rows.len();
+        if self.room > most {
+            self.drop_oldest(before, most / 4 * 3);
         }
         Ok(Question {
             notes: self.notes.clone(),
             lists,
             sound: self.sound,
         })
+    }
+
+    /// Drop the words asked for longest ago until no more than `room` is
+    /// taken, but none asked for after `last`.
+    fn drop_oldest(&mut self, last: u64, room: usize) {
+        let mut old: Vec<_> = self
+            .words
+            .iter()
+            .filter(|(_, list)| list.used <= last)
+            .map(|(word, list)| (list.used, list.room(word)))
+            .collect();
+        old.sort_unstable();
+        let mut dropped = 0;
+        for (used, freed) in old {
+            if self.room <= room {
+                break;
+            }
+            self.room -= freed;
+            dropped = used;
+        }
+        // No two words were used last at the same time.
+        self.words.retain(|_, list| list.used > dropped);
     }
 }
 

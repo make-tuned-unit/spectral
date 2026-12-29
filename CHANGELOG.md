@@ -276,6 +276,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   changed 12 of 150 `recall` answers and 127 of 150 `recall_topk_fts`
   answers, and 4 and 24 of these returned other notes. The small index is now
   built again when a note leaves it, and still grows in place.
+- Ordinary search keeps a list of notes for each word it is asked for. A word
+  that no note holds now counts towards the limit on these lists, and a long
+  word counts by its length. Such words stayed in memory until the next
+  deletion: 30,000 questions with a new one each left 5.9 MB behind, and 3,000
+  with a word of 8,000 letters another 23.2 MB. The same questions now leave
+  3.5 and 2.4 MB.
+- Fixed a search that failed with "string or blob too big" once a note held
+  one of its words more than 8,388,608 times. It also failed for readers who
+  may not see that note. SQLite now scores such a word itself.
 - Fixed `Brain::recall` returning too few results, or none, to a `Team`,
   `Org` or `Public` audience when notes it may not see matched better. The
   link and topic tiers filled their limit first and filtered afterwards.

@@ -624,26 +624,75 @@ fn an_open_transaction_vouches_for_no_newer_snapshot() -> Result<()> {
     Ok(())
 }
 
+/// The limit holds for words that no note has and for very long ones too.
 #[test]
-fn common_words_make_room_for_the_words_of_the_question() -> Result<()> {
+fn old_words_make_room_for_new_ones() -> Result<()> {
     let store = SqliteStore::open_in_memory()?;
     let conn = store.conn();
-    conn.execute_batch(
-        "INSERT INTO memories(id,key,content) VALUES('a','a','ferry garden clock')",
-    )?;
+    conn.execute_batch("INSERT INTO memories(id,key,content) VALUES('a','a','ferry')")?;
     let mut lists = Lists::new(&conn, Index::Stemmed)?;
-    let words = ["clock", "ferry", "garden"].map(String::from);
-    for word in &words {
-        lists.question(&conn, std::slice::from_ref(word))?;
+    let ferry = ["ferry".to_owned()];
+    let long = "x".repeat(8_000);
+    let (mut words, mut sweeps) = (0, 0);
+    for n in 0..6_000 {
+        let end = if n % 10 == 0 { &long } else { "" };
+        lists.question(&conn, &[format!("none{n}{end}")])?;
+        if n % 100 == 0 {
+            lists.question(&conn, &ferry)?;
+        }
+        sweeps += usize::from(lists.words.len() < words);
+        words = lists.words.len();
+        assert!(lists.room <= 500_008, "{}", lists.room);
     }
-    // Pretend that the lists are long. The oldest go, and no more than needed.
-    for (more, left) in [(500_006, &words[1..]), (600_000, &words[2..])] {
-        lists.postings += more;
-        lists.question(&conn, &words[2..])?;
-        let mut kept: Vec<_> = lists.words.keys().cloned().collect();
-        kept.sort_unstable();
-        assert_eq!(kept, left);
+    let taken = lists.words.iter().map(|(word, list)| list.room(word));
+    assert_eq!(lists.room, taken.sum::<usize>());
+    // Many went at once, and none that is asked for again and again.
+    assert!((1..5).contains(&sweeps), "{sweeps}");
+    assert!(lists.words.contains_key("ferry"));
+    // The words of one question stay, however much room they take.
+    let question: Vec<_> = (0..600).map(|n| format!("{n}{long}")).collect();
+    lists.question(&conn, &question)?;
+    assert_eq!(lists.words.len(), question.len());
+    assert!(question.iter().all(|word| lists.words.contains_key(word)));
+    Ok(())
+}
+
+/// SQL scores a note that holds a word more often than a list can tell. Who
+/// may not see the note does not notice it.
+#[test]
+fn a_word_repeated_without_end_is_left_to_sql() -> Result<()> {
+    let store = SqliteStore::open_in_memory()?;
+    let ferry = ["ferry".to_owned()];
+    let find = |scope| store.visible_reader(scope).search(&ferry, 9, None);
+    for (id, times, audience) in [("a", 3, "public"), ("b", 1, "public"), ("c", 256, "team")] {
+        store.conn().execute(
+            "INSERT INTO memories(id,key,content,visibility) VALUES(?1,?1,?2,?3)",
+            params![id, "ferry ".repeat(times), audience],
+        )?;
     }
+    let sound = |store: &SqliteStore| store.kept_words().as_ref().unwrap().exact(Index::Stemmed);
+    assert_eq!(keys(find(Visibility::Private)?), ["c", "a", "b"]);
+    assert!(sound(&store));
+    store.conn().execute(
+        "UPDATE memories SET content=content||'ferry' WHERE id='c'",
+        [],
+    )?;
+    let query = WordQuery::new(&ferry, false);
+    let expected = word_search(
+        &store.conn(),
+        false,
+        &query,
+        9,
+        Visibility::Private,
+        None,
+        None,
+    )?;
+    assert_eq!(
+        format!("{:?}", find(Visibility::Private)?),
+        format!("{expected:?}")
+    );
+    assert!(!sound(&store));
+    assert_eq!(keys(find(Visibility::Public)?), ["a", "b"]);
     Ok(())
 }
 

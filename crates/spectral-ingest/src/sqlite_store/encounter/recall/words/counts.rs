@@ -140,6 +140,10 @@ unsafe fn collect(
     })
 }
 
+/// Twice the highest count that a 32-bit float is sure to hold. The tests
+/// make do with less text.
+const MOST: u32 = if cfg!(test) { 1 << 9 } else { 1 << 24 };
+
 /// Append the current note and its count of the only word in the query.
 unsafe extern "C" fn add(
     api: *const Api,
@@ -164,11 +168,7 @@ unsafe extern "C" fn add(
             return found;
         }
         while column >= 0 {
-            twice += if column == 2 { 1 } else { 2 };
-            // Beyond this a 32-bit float would round.
-            if twice > 1 << 24 {
-                return ffi::SQLITE_TOOBIG;
-            }
+            twice = twice.saturating_add(if column == 2 { 1 } else { 2 });
             next(note, &mut place, &mut column, &mut offset);
         }
         let bytes = &mut *bytes.cast::<Vec<u8>>();
@@ -176,7 +176,12 @@ unsafe extern "C" fn add(
             return ffi::SQLITE_NOMEM;
         }
         bytes.extend_from_slice(&row(note).to_ne_bytes());
-        bytes.extend_from_slice(&(twice as f32 / 2.0).to_ne_bytes());
+        // Beyond that there is no number, and only `bm25()` can score.
+        let count = match twice {
+            0..=MOST => twice as f32 / 2.0,
+            _ => f32::NAN,
+        };
+        bytes.extend_from_slice(&count.to_ne_bytes());
         ffi::SQLITE_OK
     }
 }
