@@ -931,3 +931,274 @@ fn changed_future_or_reordered_routines_fail_before_a_turn_is_registered() -> an
     assert_eq!(second.count_retrieval_events()?, 0);
     Ok(())
 }
+
+#[test]
+fn live_turns_share_verified_records_without_importing_the_trackers_observations(
+) -> anyhow::Result<()> {
+    use spectral::{HarmonyConfig, ParameterRule};
+    let dir = TempDir::new()?;
+    let brain = Brain::open(dir.path())?;
+    let ctx = RecognitionContext::empty()
+        .with_now(t0() + Duration::hours(1))
+        .with_session("live");
+    for (ep, number, next) in [
+        ("one", 1, "lease"),
+        ("two", 2, "quota"),
+        ("three", 3, "quota"),
+        ("live", 1, "latest"),
+        ("private", 1, "secret"),
+    ] {
+        for (i, text) in [
+            format!("Open batch {number}"),
+            "detour".into(),
+            format!("Stop batch {number}"),
+            next.into(),
+        ]
+        .iter()
+        .enumerate()
+        {
+            save_step(
+                &brain,
+                ep,
+                &format!("{ep}-{i}"),
+                text,
+                i as i64,
+                if ep == "private" { Private } else { Public },
+                Some("ops"),
+            );
+        }
+    }
+    save_step(
+        &brain,
+        "guide",
+        "manual",
+        "Delivery manual",
+        0,
+        Public,
+        None,
+    );
+    let mut tracker = brain.routine_tracker(Public, &ctx)?;
+    for text in ["Open batch 2", "Stop batch 2"] {
+        tracker.observe(text, "ops", ctx.now);
+    }
+    for id in [1, 3, 7] {
+        let obs = [format!("Open batch {id}"), format!("Stop batch {id}")];
+        let cues = obs.each_ref().map(String::as_str);
+        let req = TurnRequest::query("Delivery manual", Public)
+            .with_context(ctx.clone())
+            .with_observations(&cues);
+        for mode in 0..3 {
+            let plan = || {
+                let p = brain.prepare_turn(&req);
+                match mode {
+                    0 => p.with_history(),
+                    1 => p.with_pattern_history(),
+                    _ => p.with_situated_harmony(None, HarmonyConfig::full(), 1, 1024),
+                }
+            };
+            let direct = plan().deliver()?;
+            let shared = plan().with_routine(&tracker, 2, 1).deliver()?;
+            assert_eq!(shared.episodes(), direct.episodes());
+            assert_eq!(shared.pattern_episodes(), direct.pattern_episodes());
+            assert_eq!(shared.replay(1), direct.replay(1));
+            assert_eq!(shared.replay_location(1), direct.replay_location(1));
+            for rule in [ParameterRule::Independent, ParameterRule::OneToOne] {
+                let summary = |t: &spectral::EvidenceTurn| {
+                    t.replay_patterns(1, rule).map(|r| {
+                        r.episodes
+                            .iter()
+                            .flat_map(|ep| &ep.endings)
+                            .flat_map(|end| end.paths())
+                            .map(|path| {
+                                path.records()
+                                    .iter()
+                                    .map(|r| r.key.clone())
+                                    .collect::<Vec<_>>()
+                            })
+                            .collect::<Vec<_>>()
+                    })
+                };
+                assert_eq!(summary(&shared), summary(&direct));
+            }
+            let stream = shared.routine.as_ref().unwrap();
+            assert_eq!(
+                stream.replay().unwrap().unique_path().unwrap().following()[0].content,
+                "quota"
+            );
+            let catalogue = stream.index_for_turn(cues[1]).expect("unrelated singleton");
+            if id == 7 {
+                assert!(shared.replay(1).is_none());
+            } else {
+                let a = shared.replay(1).unwrap().unique_ending().unwrap().last();
+                let b = catalogue
+                    .replay(&cues, 1)
+                    .unwrap()
+                    .unique_ending()
+                    .unwrap()
+                    .last();
+                assert!(std::ptr::eq(a, b), "shared records, independent probes");
+            }
+            if mode == 0 {
+                assert!(shared.pattern_episodes().is_none());
+            } else {
+                assert_eq!(shared.pattern_episodes().unwrap().cue.episodes(), 3);
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn singleton_templates_and_open_prefixes_stay_in_the_turn_denominator() -> anyhow::Result<()> {
+    let dir = TempDir::new()?;
+    let brain = Brain::open(dir.path())?;
+    let ctx = RecognitionContext::empty()
+        .with_now(t0() + Duration::seconds(20))
+        .with_session("today");
+    let cues = ["Started job 7", "Stopped job 7"];
+    for (i, text) in cues.into_iter().chain(["retry"]).enumerate() {
+        save_step(
+            &brain,
+            "base",
+            &format!("base-{i}"),
+            text,
+            i as i64,
+            Public,
+            None,
+        );
+    }
+    for (phase, count) in [("singleton", 2), ("prefix", 3)] {
+        if phase == "singleton" {
+            save_step(&brain, "alone", "stop", "Stopped job 8", 1, Public, None);
+        } else {
+            brain.forget("stop")?;
+            for (k, t) in [("open-a", 0), ("open-b", 4)] {
+                save_step(
+                    &brain,
+                    k,
+                    &format!("{k}-future"),
+                    "not yet",
+                    20 + t,
+                    Public,
+                    None,
+                );
+                save_step(&brain, k, &format!("{k}-stop"), cues[1], 3, Public, None);
+                save_step(&brain, k, &format!("{k}-start"), cues[0], 1, Public, None);
+            }
+        }
+        let tracker = brain.routine_tracker(Public, &ctx)?;
+        assert_eq!(tracker.enrolled_episodes(), 1);
+        let req = TurnRequest::query("retry", Public)
+            .with_context(ctx.clone())
+            .with_observations(&cues);
+        let plan = || brain.prepare_turn(&req).with_pattern_history();
+        let direct = plan().deliver()?;
+        let turn = plan().with_routine(&tracker, 2, 0).deliver()?;
+        assert!(turn
+            .routine
+            .as_ref()
+            .unwrap()
+            .index_for_turn(cues[1])
+            .is_none());
+        assert_eq!(turn.episodes(), direct.episodes());
+        assert_eq!(turn.replay(0), direct.replay(0));
+        assert_eq!(turn.pattern_episodes(), direct.pattern_episodes());
+        let cmp = turn.pattern_episodes().unwrap();
+        assert_eq!(cmp.cue.episodes(), count);
+        assert_eq!(cmp.cue.unfinished.len(), count - 1);
+    }
+    Ok(())
+}
+
+#[test]
+fn recognition_map_tests_winners_together_and_keeps_unresolved_positions() -> anyhow::Result<()> {
+    use spectral::WinnerAgreement;
+    let dir = TempDir::new()?;
+    let brain = Brain::open(dir.path())?;
+    let repeated = "Waiting for the task queue";
+    let end = "Orchid staging lease expired during the monthly export";
+    for (i, text) in [repeated, repeated, repeated, end, "retry"]
+        .into_iter()
+        .enumerate()
+    {
+        save_step(
+            &brain,
+            "loop",
+            &format!("pos-{i}"),
+            text,
+            i as i64,
+            Public,
+            None,
+        );
+    }
+    let cues = [repeated, repeated, end];
+    let ctx = RecognitionContext::empty()
+        .with_now(t0() + Duration::hours(1))
+        .with_session("live");
+    let req = TurnRequest::query("Orchid staging lease", Public)
+        .with_context(ctx)
+        .with_observations(&cues);
+    assert!(brain
+        .prepare_turn(&req)
+        .deliver()?
+        .recognition_map(1)
+        .is_none());
+    let mut answer = brain.prepare_turn(&req).with_history().deliver()?;
+    let before = brain.count_retrieval_events()?;
+    let receipt = answer.turn.receipt.clone();
+    let map = answer.recognition_map(1).unwrap();
+    assert!(map.replay.unique_path().is_none());
+    assert!(map.observations[..2]
+        .iter()
+        .all(|p| p.fixed.is_none() && p.delivered.is_none()));
+    assert_eq!(map.observations[2].fixed.unwrap().key, "pos-3");
+    assert_eq!(map.observations[2].delivered.unwrap().key, "pos-3");
+    assert!(std::ptr::eq(
+        map.observations[2].recognition,
+        &answer.turn.recognition[2]
+    ));
+    assert!(answer.recognition_map(17).is_none());
+
+    // Exercise the join independently of changing recognition thresholds.
+    // Only the local verdict fields are varied, never a record or receipt.
+    let ids = map
+        .replay
+        .unique_ending()
+        .unwrap()
+        .paths()
+        .next()
+        .unwrap()
+        .records()
+        .iter()
+        .map(|r| r.id.clone())
+        .collect::<Vec<_>>();
+    let winner = |i: usize| Verdict::Recognized {
+        memory_id: ids[i].clone(),
+    };
+    for result in &mut answer.turn.recognition {
+        result.verdict = Verdict::Familiar;
+    }
+    assert_eq!(
+        answer.recognition_map(1).unwrap().agreement,
+        WinnerAgreement::NoWinners
+    );
+    answer.turn.recognition[2].verdict = winner(3);
+    assert_eq!(
+        answer.recognition_map(1).unwrap().agreement,
+        WinnerAgreement::EveryPath
+    );
+    answer.turn.recognition[0].verdict = winner(1);
+    let WinnerAgreement::SomePaths(p) = answer.recognition_map(1).unwrap().agreement else {
+        panic!("one compatible path")
+    };
+    assert_eq!(p.records()[0].key, "pos-1");
+    // Each position could separately refer to the middle occurrence.
+    // Using the same record twice in one ordered path is impossible.
+    answer.turn.recognition[1].verdict = winner(1);
+    let map = answer.recognition_map(1).unwrap();
+    assert_eq!(map.agreement, WinnerAgreement::Incompatible);
+    assert_eq!(map.replay.unique_ending().unwrap().paths().count(), 3);
+    assert_eq!(answer.turn.receipt, receipt);
+    assert_eq!(brain.count_retrieval_events()?, before);
+    Ok(())
+}

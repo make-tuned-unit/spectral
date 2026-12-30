@@ -83,6 +83,16 @@ impl RoutineEvidence {
         self.history.replay_location(self.steps, self.max_skipped)
     }
 
+    /// Shared catalogue for a turn ending in this observation. The caller
+    /// must first verify the evidence at that turn's scope. A missing
+    /// catalogue requires the regular prefix lookup.
+    pub fn index_for_turn(
+        &self,
+        cue: &str,
+    ) -> Option<std::sync::Arc<spectral_ingest::sqlite_store::encounter::EpisodeIndex>> {
+        self.history.index_for_turn(cue)
+    }
+
     /// Inspect all compatible paths, including disagreement and missing outcomes.
     pub fn replay(&self) -> Option<EpisodeReplay<'_>> {
         self.history.replay(self.steps, self.max_skipped)

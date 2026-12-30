@@ -9,7 +9,32 @@ use crate::sqlite_store::encounter::revision::EpisodeScope;
 use anyhow::Result;
 use chrono::{DateTime, Utc};
 use spectral_core::visibility::Visibility;
+use std::collections::HashSet;
 use std::sync::Arc;
+
+/// A strict run catalogue can answer turn comparisons only if every
+/// possible final cue has been accounted for. Keep no singleton text.
+/// A hash collision merely sends the question back to the store.
+#[derive(Default)]
+pub(in crate::sqlite_store::encounter) struct PrefixCoverage {
+    pub(super) partial: bool,
+    singletons: HashSet<blake3::Hash>,
+}
+
+impl PrefixCoverage {
+    fn template(text: &str) -> blake3::Hash {
+        blake3::hash(super::template_only(text).as_bytes())
+    }
+
+    pub(super) fn singleton(&mut self, text: &str) {
+        self.singletons.insert(Self::template(text));
+    }
+
+    fn covers(&self, cue: &str) -> bool {
+        !self.partial
+            && (self.singletons.is_empty() || !self.singletons.contains(&Self::template(cue)))
+    }
+}
 
 /// Eligible records and up to sixteen consecutive, known observations.
 /// The local episode and step numbers identify slots in this snapshot only.
@@ -17,6 +42,7 @@ use std::sync::Arc;
 pub struct RoutineHistory {
     index: Arc<EpisodeIndex>,
     scope: Arc<EpisodeScope>,
+    coverage: Arc<PrefixCoverage>,
     recent: [usize; MAX_STEPS],
     known: usize,
 }
@@ -33,9 +59,15 @@ impl SqliteStore {
         mut enroll: impl FnMut(usize, &[RoutineEpisodeStep]),
     ) -> Result<RoutineHistory> {
         let mut scope = EpisodeScope::start(self, visibility, active_session)?;
-        let episodes = self.ordered_episodes(visibility, before, active_session, 2, |window| {
-            scope.include(window, before)
-        })?;
+        let mut coverage = PrefixCoverage::default();
+        let episodes = self.ordered_episodes(
+            visibility,
+            before,
+            active_session,
+            2,
+            |window| scope.include(window, before),
+            Some(&mut coverage),
+        )?;
         let mut index = EpisodeIndex::default();
         for (i, steps) in episodes.into_iter().enumerate() {
             enroll(i, &steps);
@@ -45,6 +77,7 @@ impl SqliteStore {
         Ok(RoutineHistory {
             index: Arc::new(index),
             scope: Arc::new(scope),
+            coverage: Arc::new(coverage),
             recent: [0; MAX_STEPS],
             known: 0,
         })
@@ -66,6 +99,12 @@ impl RoutineHistory {
         active_session: Option<&str>,
     ) -> Result<()> {
         self.scope.verify(store, visibility, now, active_session)
+    }
+
+    /// Share only after verifying this frozen history at the turn's scope.
+    /// Completeness applies to comparisons ending at this cue or its template.
+    pub fn index_for_turn(&self, cue: &str) -> Option<Arc<EpisodeIndex>> {
+        self.coverage.covers(cue).then(|| self.index.clone())
     }
 
     /// Borrow a catalogue record by the local coordinates used at enrollment.

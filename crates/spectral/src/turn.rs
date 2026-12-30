@@ -75,12 +75,14 @@ pub mod conflicts;
 mod evidence_pack;
 pub mod passages;
 mod plan;
+mod recognition_map;
 pub mod recurring;
 mod replies;
 pub mod responses;
 pub mod title_reviews;
 pub use conflicts::{detect_hit_conflicts, HitConflict, HitConflictKind};
 pub use plan::{EpisodeEvidence, EvidenceTurn, OutcomeAdjustment, TurnPlan};
+pub use recognition_map::{ObservationPosition, RecognitionMap, WinnerAgreement};
 pub use replies::ReplyRanking;
 
 /// Non-overlapping wall times for one successful [TurnPlan::deliver_timed].

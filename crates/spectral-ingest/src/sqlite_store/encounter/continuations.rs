@@ -547,7 +547,7 @@ impl SqliteStore {
         before: DateTime<Utc>,
         active_session: Option<&str>,
     ) -> anyhow::Result<Vec<Vec<RoutineEpisodeStep>>> {
-        self.ordered_episodes(visibility, before, active_session, 2, |_| {})
+        self.ordered_episodes(visibility, before, active_session, 2, |_| {}, None)
     }
 
     pub(super) fn ordered_episodes(
@@ -557,6 +557,7 @@ impl SqliteStore {
         active_session: Option<&str>,
         minimum: usize,
         mut inspected: impl FnMut(super::PriorWindow),
+        mut coverage: Option<&mut routine::PrefixCoverage>,
     ) -> anyhow::Result<Vec<Vec<RoutineEpisodeStep>>> {
         let conn = self.read_conn();
         let conn = conn.lock().map_err(|e| anyhow::anyhow!("lock: {e}"))?;
@@ -579,7 +580,11 @@ impl SqliteStore {
         let mut events: Vec<RoutineEpisodeStep> = Vec::new();
         let mut eligible = false;
         let flush = |events: &mut Vec<RoutineEpisodeStep>,
-                     episodes: &mut Vec<Vec<RoutineEpisodeStep>>| {
+                     episodes: &mut Vec<Vec<RoutineEpisodeStep>>,
+                     coverage: Option<&mut routine::PrefixCoverage>| {
+            if let (Some(coverage), [only]) = (coverage, events.as_slice()) {
+                coverage.singleton(&only.memory.content);
+            }
             events.sort_unstable_by_key(|s| s.at);
             if events.len() >= minimum && !events.windows(2).any(|w| w[0].at == w[1].at) {
                 episodes.push(std::mem::take(events));
@@ -591,14 +596,21 @@ impl SqliteStore {
             let ep = row.get_ref(6)?.as_str()?;
             if ep != current {
                 if eligible {
-                    flush(&mut events, &mut episodes);
+                    flush(&mut events, &mut episodes, coverage.as_deref_mut());
                 } else {
                     events.clear();
                 }
                 current = ep.to_owned();
                 eligible = Some(ep) != active_session;
             }
-            if !eligible || row.get::<_, bool>(8)? {
+            if !eligible {
+                continue;
+            }
+            if row.get::<_, bool>(8)? {
+                // A turn can skip a future member before checking its session.
+                if let Some(c) = coverage.as_deref_mut() {
+                    c.partial = true;
+                }
                 eligible = false;
                 continue;
             }
@@ -613,11 +625,16 @@ impl SqliteStore {
                     at: window.observed,
                 });
             } else {
+                // The tracker discards this entire episode. A turn can still
+                // see its prefix, including when the first row is future.
+                if let Some(c) = coverage.as_deref_mut() {
+                    c.partial = true;
+                }
                 eligible = false;
             }
         }
         if eligible {
-            flush(&mut events, &mut episodes);
+            flush(&mut events, &mut episodes, coverage);
         }
         Ok(episodes)
     }

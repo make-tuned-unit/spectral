@@ -91,6 +91,78 @@ Use [the gap recovery rules](EPISODES.md#recover-a-run-with-a-gap) for
 contradictory or uses different record boundaries. A routine comparison
 has no effect on retrieval scores, delivery membership or learned credit.
 
+## Locate the recognized records
+
+Suppose a worker printed “waiting” three times and then “expired”.
+The agent saw two waits and the expiry. With one gap allowed, three
+placements fit. The expiry has one certain source. Either wait could
+correspond to the middle record, but the same occurrence cannot count
+for both. A strong fingerprint for each wait alone cannot settle this.
+
+Call `recognition_map` on a turn with history. It uses only the turn's
+observations. The tracker may have been listening to a different stream.
+
+```rust
+if let Some(map) = turn.recognition_map(1) {
+    for (i, point) in map.observations.iter().enumerate() {
+        if let Some(record) = point.fixed {
+            println!("Every path matches observation {i} to {}", record.key);
+        }
+        if let Some(hit) = point.delivered {
+            println!("The turn also delivered it at rank {}", hit.rank + 1);
+        }
+    }
+    println!("Fingerprint agreement {:?}", map.agreement);
+    println!("Compatible runs {}", map.replay.episodes.len());
+}
+```
+
+`fixed` requires the same record ID across **every path in every matching
+episode**. Repeated text alone is insufficient. `delivered` links that
+record to its receipt entry if it was independently retrieved. Nothing
+in the map awards credit, changes ranks or adds a live observation.
+When there is no full exact replay, the map is absent. The individual
+verdicts, template comparisons and routine position remain available.
+
+| WinnerAgreement | What an agent can conclude |
+|---|---|
+| `NoWinners` | Fingerprints identified no individual occurrence. The exact replay can still identify records. |
+| `Incompatible` | No single path contains all the recognized IDs in observation order. Keep the competing evidence. |
+| `SomePaths(path)` | This path fits all the IDs. Other placements disagree. Inspect `map.replay` before acting. |
+| `EveryPath` | Every compatible placement has all the recognized IDs at their positions. Other observations may remain ambiguous. |
+
+Only `Verdict::Recognized` constrains a position. To check a particular
+combination of IDs separately, call `ending.path_through(&ids)`, using
+one optional ID per observation. It walks the span once, choosing the
+earliest legal match and keeping the final record fixed. Choosing an
+earlier match only leaves more room for later constraints. The earliest
+and latest alignments also bound each individual position. Where those
+bounds agree, every alignment uses that occurrence. This works even in
+the [loop test](../crates/spectral-ingest/src/sqlite_store/encounter/continuations/replay.rs)
+with 300,540,195 possible paths and a 32-record span.
+
+The design draws on [Wang's fingerprint alignment](https://www.princeton.edu/~cuff/ele301/files/Wang03-shazam.pdf)
+and [research on when sequence matching helps](https://arxiv.org/abs/2503.06840).
+Here an alignment is an ordered placement with bounded gaps. The check
+leaves the original verdicts and alternatives intact. A matching path
+alone cannot establish which action worked.
+
+## Sharing the ordered history
+
+When `with_routine` accompanies `with_history`, `with_pattern_history` or
+`with_situated_harmony`, the turn checks the tracker against the brain,
+audience, session, clock interval and current revision. An eligible tracker
+can share one immutable catalogue across successive turns, even when their
+observations differ. The first template comparison builds the structural
+index for that catalogue. Later comparisons reuse it.
+
+A tracker needs closed runs of at least two steps. A turn may also see a
+single record or a prefix of an unfinished run. The tracker keeps template
+hashes for single-record episodes so that a possible match triggers a fresh
+store lookup. An uncertain interval or session exclusion can also cause a
+fallback. A stale tracker still fails verification. The caller must discard
+old snapshots after edits, deletions or changes of permission.
+
 ## Read an action comparison
 
 The default requires the full sequence of prior actions from the start.
@@ -137,6 +209,52 @@ on demand for wider inventories. The solver never stores a dense
 cases-by-cases matrix. [Implementation and independent numerical
 checks](../crates/spectral-ingest/src/sqlite_store/encounter/workflow/projection.rs)
 show the equation and the residual tolerance.
+
+## Timing a live turn
+
+Run the [paired example](../crates/spectral/examples/recognition_map.rs)
+with a run count and a sample count. These local measurements used the
+release profile with optimization level 2 on a Mac mini running other jobs.
+
+```sh
+CARGO_PROFILE_RELEASE_OPT_LEVEL=2 cargo run --release -p spectral --example recognition_map -- 1024 96
+```
+
+Each synthetic export has five records. Three observations arrive with
+one intervening destination missing. Every run has the same final
+observation template, but the exact bytes identify one historical run.
+Both arms use the same brain, time, session, inputs, full situated Harmony,
+graph, dialogue, analogies, ledger rules and workflow comparison.
+The control verifies and reads the routine separately. The integrated arm
+attaches it to the plan. Both include synchronous delivery, inspection of
+exact and pattern comparisons, the recognition map and routine location.
+
+| Visible records | Tracker + workflow setup | Separate median / p95 | Shared median / p95 |
+|---:|---:|---:|---:|
+| 160 | 3.90 ms | 4.50 / 8.37 ms | 3.76 / 8.01 ms |
+| 1,200 | 17.50 ms | 7.71 / 30.23 ms | 6.19 / 25.68 ms |
+| 5,120 | 40.64 ms | 17.84 / 43.34 ms | 9.36 / 16.26 ms |
+
+The example alternates which arm goes first and excludes eight warm-up
+pairs. The timed interval starts after feeding the common observations to
+the tracker and workflow cursor. Setup, ingestion, startup, equality checks
+and any agent model are outside the interval. Across 288 measured pairs,
+delivery digests, Harmony scores and attribution, fingerprint results,
+episode comparisons, exact replays, winner agreement and workflows matched.
+The loop and scope tests exercise disagreements and fallback separately.
+
+A second run wrapped the same timed intervals with local process
+instruction counts from macOS `proc_pid_rusage`. All 384 further pairs
+matched. The median instruction counts fell from 41.5 to 39.2 million,
+58.7 to 42.3 million and 124.3 to 52.5 million respectively. At 5,120
+records the median fell from 15.01 to 7.14 ms and p95 from 97.52 to
+36.22 ms. Setup took 290.14 ms on that repeat. The spread between runs
+is one reason to compare the two arms on the same machine in alternation.
+
+These timings describe warm turns with a frequent template. A new tracker,
+a sparse template, an open episode or a different machine can change the
+trade-off. The measurement establishes neither higher retrieval accuracy
+nor speed relative to an audio recognition service.
 
 ## When to rebuild
 

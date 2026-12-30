@@ -522,9 +522,14 @@ impl SqliteStore {
             "choose two distinct nonempty wings"
         );
         let mut scope = EpisodeScope::start(self, visibility, active_session)?;
-        let mut episodes = self.ordered_episodes(visibility, before, active_session, 1, |w| {
-            scope.include(w, before)
-        })?;
+        let mut episodes = self.ordered_episodes(
+            visibility,
+            before,
+            active_session,
+            1,
+            |w| scope.include(w, before),
+            None,
+        )?;
         episodes.retain(|episode| {
             episode.iter().all(|step| {
                 (step.wing == action_wing || step.wing == observation_wing)

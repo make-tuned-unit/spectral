@@ -293,6 +293,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Recognition & Adaptive Turns
 
+- Added [recognition maps](docs/LIVE_RUNS.md#locate-the-recognized-records).
+  A turn can check whether independent fingerprint winners fit one ordered
+  placement, locate records shared by every placement and show whether
+  each such record was delivered. Ambiguity stays visible.
+- A turn with history and a verified routine can reuse the tracker's
+  ordered records and indexes. The store still supplies history when
+  a single-record episode or a partial run might change the answer.
 - Added CJK and unspaced-script overlapping bigram tokenization in
   `spectral-recognition` (`extract.rs`, `minhash.rs`) so unspaced Chinese and
   Japanese text can be recognized without affecting space-separated scripts

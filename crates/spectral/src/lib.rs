@@ -137,8 +137,9 @@ pub use temporal::{resolve_relative_dates, Certainty, ResolvedDate};
 
 pub use turn::{
     detect_hit_conflicts, DeliveredHit, EpisodeEvidence, EvidenceTurn, HitConflict,
-    HitConflictKind, MemoryOutcome, OutcomeAdjustment, OutcomeReceipt, TurnBudget, TurnPlan,
-    TurnPolicyVersion, TurnReceipt, TurnRequest, TurnResult, TurnTimings,
+    HitConflictKind, MemoryOutcome, ObservationPosition, OutcomeAdjustment, OutcomeReceipt,
+    RecognitionMap, TurnBudget, TurnPlan, TurnPolicyVersion, TurnReceipt, TurnRequest, TurnResult,
+    TurnTimings, WinnerAgreement,
 };
 
 // `TurnRequest` carries a `RecognitionContext`, so it must be reachable from

@@ -15,6 +15,7 @@ use crate::{
 };
 use spectral_ingest::sqlite_store::encounter::{DocumentSearch, ReviewedSearch};
 use std::collections::HashMap;
+use std::sync::Arc;
 
 /// Auditable record of how durable ledger and situation outcomes adjusted
 /// one delivered hit's rank when [`TurnPlan::with_ledger_outcomes`] is enabled.
@@ -147,14 +148,17 @@ pub struct EvidenceTurn {
 /// cannot answer questions about other cues. Inspect it at the original
 /// clearance and request a fresh one if the clock, data or session changes.
 pub struct EpisodeEvidence {
-    index: EpisodeIndex,
+    index: Arc<EpisodeIndex>,
     observations: Vec<String>,
     includes_patterns: bool,
 }
 
-enum EpisodeRead {
+enum EpisodeRead<'a> {
     Inspect,
-    Turn { patterns: bool },
+    Turn {
+        patterns: bool,
+        verified: Option<&'a crate::RoutineEvidence>,
+    },
 }
 
 impl EpisodeEvidence {
@@ -163,7 +167,7 @@ impl EpisodeEvidence {
         steps: &[&str],
         visibility: crate::Visibility,
         ctx: &crate::RecognitionContext,
-        source: EpisodeRead,
+        source: EpisodeRead<'_>,
     ) -> Result<Self, Error> {
         if !(1..=16).contains(&steps.len()) || steps.iter().any(|s| s.trim().is_empty()) {
             return Err(Error::Schema(
@@ -173,15 +177,22 @@ impl EpisodeEvidence {
         let cue = steps[steps.len() - 1];
         let (index, includes_patterns) = match source {
             EpisodeRead::Inspect => (
-                brain.inner.episodes_for_pattern(visibility, ctx, cue)?,
+                Arc::new(brain.inner.episodes_for_pattern(visibility, ctx, cue)?),
                 true,
             ),
-            EpisodeRead::Turn { patterns } => (
-                brain
-                    .inner
-                    .episode_prefixes(visibility, ctx, cue, patterns)?,
-                patterns,
-            ),
+            EpisodeRead::Turn { patterns, verified } => {
+                // Reuse the records, never the tracker’s live cues or lock.
+                // A singleton or open run can change the denominator.
+                let index = match verified.and_then(|r| r.index_for_turn(cue)) {
+                    Some(index) => index,
+                    None => Arc::new(
+                        brain
+                            .inner
+                            .episode_prefixes(visibility, ctx, cue, patterns)?,
+                    ),
+                };
+                (index, patterns)
+            }
         };
         Ok(Self {
             index,
@@ -869,6 +880,7 @@ impl<'a> TurnPlan<'a> {
                     ctx,
                     EpisodeRead::Turn {
                         patterns: self.pattern_history,
+                        verified: routine,
                     },
                 )?;
                 (
@@ -927,7 +939,10 @@ impl<'a> TurnPlan<'a> {
                         steps,
                         visibility,
                         ctx,
-                        EpisodeRead::Turn { patterns: true },
+                        EpisodeRead::Turn {
+                            patterns: true,
+                            verified: routine,
+                        },
                     )?);
                 }
                 graph = result.graph;

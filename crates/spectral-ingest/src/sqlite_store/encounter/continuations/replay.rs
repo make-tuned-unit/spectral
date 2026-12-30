@@ -106,6 +106,41 @@ impl<'a> ReplayEnding<'a> {
         (self.earliest == self.latest).then(|| self.path(self.earliest))
     }
 
+    /// One entry per observation. Keep a record only if every placement
+    /// at this ending uses that exact occurrence. The earliest and latest
+    /// alignments bound each position, including inside a repeated loop.
+    pub fn fixed_records(self) -> impl Iterator<Item = Option<&'a EncounterMemory>> {
+        self.path(self.earliest)
+            .matched()
+            .zip(self.path(self.latest).matched())
+            .map(|(first, last)| std::ptr::eq(first, last).then_some(first))
+    }
+
+    /// Find one exact path through the supplied memory IDs, in observation
+    /// order. Supply one entry per cue. None leaves that cue unconstrained.
+    /// A witness does not establish uniqueness or remove other placements.
+    pub fn path_through(self, ids: &[Option<&str>]) -> Option<ReplayPath<'a>> {
+        if ids.len() != self.earliest.count_ones() as usize {
+            return None;
+        }
+        let last = self.span.len() - 1;
+        if ids[ids.len() - 1].is_some_and(|id| id != self.last().id) {
+            return None;
+        }
+        // A feasible earlier choice leaves at least as much room for
+        // every later constraint. Walk the span once and pin the ending.
+        let mut candidates = self.span[..last].iter().enumerate();
+        let mut mask = 1_u32 << last;
+        let original = self.path(self.earliest).matched();
+        for (required, cue) in ids[..ids.len() - 1].iter().zip(original) {
+            let (i, _) = candidates.find(|(_, row)| {
+                required.is_none_or(|id| row.id == id) && row.content == cue.content
+            })?;
+            mask |= 1_u32 << i;
+        }
+        Some(self.path(mask))
+    }
+
     /// Inspect all compatible paths in lexicographic position order.
     /// Consume this lazily. A long loop can imply millions of paths.
     /// Checking uniqueness never enumerates them.
@@ -891,6 +926,83 @@ mod tests {
         assert!(index.replay(&["A", " "], 0).is_none());
         assert!(index.replay(&["A"], 1).is_none());
         assert!(index.replay(&[], usize::MAX).is_none());
+    }
+
+    #[test]
+    fn joint_id_constraints_and_fixed_records_agree_with_exhaustive_replay() {
+        // Short binary runs include identical cues, alternatives across
+        // multiple endpoints, gaps, wrong IDs and out-of-order constraints.
+        for bits in 32..64 {
+            let mut index = EpisodeIndex::default();
+            index.add(episode(0, &format!("{bits:b}")[1..]));
+            for pattern in 8..16 {
+                let words = ["0", "1"];
+                let cues = [0, 1, 2].map(|i| words[(pattern >> i) & 1]);
+                let Some(replay) = index.replay(&cues, 2) else {
+                    continue;
+                };
+                for end in replay.endings() {
+                    let paths = end.paths().collect::<Vec<_>>();
+                    for (i, fixed) in end.fixed_records().enumerate() {
+                        let first = paths[0].matched().nth(i).unwrap();
+                        assert_eq!(
+                            fixed,
+                            paths
+                                .iter()
+                                .all(|p| p.matched().nth(i) == Some(first))
+                                .then_some(first)
+                        );
+                    }
+                    let ids = [
+                        None,
+                        Some("0/0"),
+                        Some("0/1"),
+                        Some("0/2"),
+                        Some("0/3"),
+                        Some("0/4"),
+                    ];
+                    for a in ids {
+                        for b in ids {
+                            for c in ids {
+                                let query = [a, b, c];
+                                let expected = paths.iter().copied().find(|p| {
+                                    p.matched()
+                                        .zip(query)
+                                        .all(|(r, id)| id.is_none_or(|id| r.id == id))
+                                });
+                                assert_eq!(end.path_through(&query), expected);
+                            }
+                        }
+                    }
+                    assert!(end.path_through(&[]).is_none());
+                    assert!(end.path_through(&[None; 4]).is_none());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn fixed_records_and_joint_paths_do_not_expand_a_large_loop() {
+        let mut index = EpisodeIndex::default();
+        index.add(episode(1, &format!("{}Z!", "A".repeat(31))));
+        let mut cues = ["A"; 16];
+        cues[15] = "Z";
+        let end = index.replay(&cues, 16).unwrap().unique_ending().unwrap();
+        assert_eq!(
+            end.fixed_records()
+                .flatten()
+                .map(|r| r.key.as_str())
+                .collect::<Vec<_>>(),
+            ["1/31"]
+        );
+        // The very last of 300,540,195 possible placements.
+        let mut ids = [None; 16];
+        ids[0] = Some("1/16");
+        let p = end.path_through(&ids).unwrap();
+        assert_eq!(p.records().len(), 16);
+        assert_eq!(p.following()[0].key, "1/32");
+        ids[1] = Some("1/15");
+        assert!(end.path_through(&ids).is_none());
     }
 
     #[test]
