@@ -721,3 +721,74 @@ fn combined_turn_preserves_the_observed_fingerprint_and_each_source() -> anyhow:
     }
     Ok(())
 }
+
+#[test]
+fn tool_argument_profile_cites_the_user_and_keeps_clarification_out_of_the_receipt(
+) -> anyhow::Result<()> {
+    let config = HarmonyConfig::user_tool_arguments();
+    assert_eq!(
+        config,
+        HarmonyConfig {
+            exchange_share: 1.0,
+            prefer_tool_followups: true,
+            prefer_exchange_bm25: true,
+            align_exchange_fusion: true,
+            vector_debias_components: 1,
+            ..HarmonyConfig::user_clarifications()
+        }
+    );
+    let dir = tempfile::tempdir()?;
+    let brain = Brain::open(dir.path())?;
+    save(
+        &brain,
+        "start",
+        "weather",
+        "User: Give me the 10-day weather forecast.",
+        1,
+    )?;
+    save(
+        &brain,
+        "ask",
+        "weather",
+        "Assistant: Please provide latitude and longitude?",
+        2,
+    )?;
+    save(
+        &brain,
+        "place",
+        "weather",
+        "User: My latitude is 34.0522 and longitude is -118.2437.",
+        3,
+    )?;
+    let cue = spectral::OperationCue::new("Daily Forecast", &["latitude", "longitude"]).unwrap();
+    let req = TurnRequest::query("10-day weather forecast", Public).with_context(
+        RecognitionContext::empty()
+            .with_session("next")
+            .with_operation(cue),
+    );
+    let evidence = brain
+        .prepare_turn(&req)
+        .with_harmony_kept(config, 6, 6000)
+        .deliver()?;
+    let place = evidence
+        .harmony
+        .iter()
+        .find(|hit| hit.key == "place")
+        .unwrap();
+    let clarification = place
+        .exchange_witness
+        .as_ref()
+        .unwrap()
+        .clarification
+        .as_ref()
+        .unwrap();
+    assert_eq!(clarification.question_key, "start");
+    assert_eq!(clarification.clarification_key, "ask");
+    assert!(evidence.turn.receipt.delivered_key("place"));
+    assert!(!evidence.turn.receipt.delivered_key("ask"));
+    assert!(evidence.turn.recognition.is_empty());
+    assert!(brain
+        .record_turn_outcome(&evidence.turn.receipt, &[("ask", MemoryOutcome::Used)])
+        .is_err());
+    Ok(())
+}

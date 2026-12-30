@@ -16,7 +16,7 @@ from pathlib import Path
 from statistics import fmean
 
 from prepare import pack, read_lines
-from score import check, keyed, verify_files
+from score import check, merge, verify_files
 
 MAX_MESSAGES = 6
 MAX_BYTES = 6000
@@ -259,27 +259,55 @@ def classify_reference(
     }
 
 
-def diagnose(data: Path, trace_path: Path, method: str | None = None, compare: str | None = None) -> dict:
+def diagnose(data: Path, trace_path: Path, method: str | None = None,
+             compare: str | None = None, predictions: Path | None = None) -> dict:
     manifest, queries, gold = verify_files(data)
     check(manifest["split"] == "dev", "stage diagnostic is restricted to development splits")
     check(manifest["dataset"] in ("mem2act", "operations"), "unsupported dataset for stage diagnostic")
     by_key, by_episode = load_history(data / "inputs" / "history.jsonl")
-    traces = keyed(trace_path, len(gold))
+    answers = merge([predictions], gold.keys())[0] if predictions is not None else None
+    # Trace rows contain every switch combination. Retain just the plans
+    # being compared and share each query's deep pools between them.
+    traces = {}
+    detail_probes = {}
+    needed = set()
+    selected = [method] if method else []
+    if method and compare and compare != method:
+        selected.append(compare)
+    for row in read_lines(trace_path):
+        key = row["key"]
+        check(key not in traces, "duplicate query")
+        check(key in gold, "trace keys do not match dataset")
+        methods = row["methods"]
+        if not traces and not method:
+            selected = sorted(methods)
+            check(compare is None or compare in methods, f"unknown compare method {compare}")
+        for name in selected:
+            check(name in methods, f"unknown method {name}")
+            # Older replays encoded the choice only in the method name.
+            # Aligned BM25F variants inherit user_clarifications(), including echoes.
+            if "detail_probes" in row:
+                detail = row["detail_probes"].get(name)
+                check(type(detail) is bool, f"invalid detail probe for {name}")
+            else:
+                detail = "detail" in name or "_aligned_bm25f_" in name
+            check(detail_probes.setdefault(name, detail) == detail, f"inconsistent probe for {name}")
+            suffix = "minilm" if "_minilm_" in name else "lexical"
+            needed.add(f"direct_{suffix}")
+            needed.add(f"exchange_{'detail' if detail else 'plain'}_{suffix}")
+            if answers is not None:
+                check(name in answers[key] and methods[name]["packed"] == answers[key][name],
+                      f"trace differs from delivered predictions for {name}")
+        traces[key] = {"methods": {name: methods[name] for name in selected},
+                       "deep": {k: v for k, v in row.get("deep", {}).items() if k in needed}}
     check(traces.keys() == gold.keys(), "trace keys do not match dataset")
-
-    available = sorted(next(iter(traces.values()))["methods"].keys())
-    selected = [method] if method else available
-    for m in selected:
-        check(m in available, f"unknown method {m}")
-    if compare is not None:
-        check(compare in available, f"unknown compare method {compare}")
 
     reports = {}
     per_method_qscore: dict[str, dict[str, float]] = {}
 
     for m in selected:
         use_minilm = "_minilm_" in m
-        prefer_details = "detail" in m
+        prefer_details = detail_probes[m]
         loss_counts = Counter()
         same_ep_counts = Counter()
         same_ep_by_loss = defaultdict(Counter)
@@ -381,18 +409,6 @@ def diagnose(data: Path, trace_path: Path, method: str | None = None, compare: s
     }
 
     if compare is not None and method is not None and compare != method:
-        # Ensure compare is also analyzed if it wasn't in selected.
-        if compare not in per_method_qscore:
-            comp_rep = diagnose(data, trace_path, method=compare)["methods"][compare]
-            reports[compare] = comp_rep
-            # Reconstruct question scores from traces
-            per_method_qscore[compare] = {}
-            for qkey, label in gold.items():
-                refs = label["references"]
-                packed = set(traces[qkey]["methods"][compare]["packed"])
-                per_method_qscore[compare][qkey] = (
-                    sum(not packed.isdisjoint(r["verbatim"]) for r in refs) / len(refs) if refs else 0.0
-                )
         diffs = []
         for qkey, label in gold.items():
             a = per_method_qscore[method][qkey]
@@ -459,9 +475,11 @@ def main():
     parser.add_argument("trace", type=Path)
     parser.add_argument("--method", default=None)
     parser.add_argument("--compare", default=None)
+    parser.add_argument("--predictions", type=Path, help="check selected deliveries against replay output")
     parser.add_argument("--output", type=Path, default=None)
     args = parser.parse_args()
-    rep = diagnose(args.data, args.trace, method=args.method, compare=args.compare)
+    rep = diagnose(args.data, args.trace, method=args.method, compare=args.compare,
+                   predictions=args.predictions)
     if args.output is not None:
         args.output.parent.mkdir(parents=True, exist_ok=True)
         tmp = args.output.with_suffix(args.output.suffix + ".pending")

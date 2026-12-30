@@ -1,0 +1,6602 @@
+{
+  "audit": {
+    "all_verifiable_questions": 106,
+    "links": 127,
+    "links_missing_source": 1,
+    "links_with_verbatim": 126,
+    "links_without_verbatim": 0,
+    "max_macro_available": 0.9681818181818181,
+    "no_links": 3,
+    "roles_with_verbatim": {
+      "user": 126
+    }
+  },
+  "bootstrap": {
+    "draws": 10000,
+    "seed": 20261220,
+    "type": "paired cluster, question weighted"
+  },
+  "cases": 110,
+  "cases_sha256": "62e834f6878c8c368a13dfcaa11542c1eb39c96f6ae333312537a711d7f02731",
+  "clusters": 104,
+  "dataset": "operations",
+  "largest_cluster": 3,
+  "manifest_sha256": "04aa95f73e44330f94b9cf20520ed9dcb4f0847b70d44325f515637c46f312ba",
+  "methods": {
+    "bm25_all": {
+      "attempted": 1.0,
+      "bytes": 2069.4454545454546,
+      "complete": 0.22727272727272727,
+      "hit1": 0.03636363636363636,
+      "hit6": 0.23636363636363636,
+      "messages": 6.0,
+      "primary": 0.2318181818181818,
+      "reciprocal_rank": 0.10272727272727274,
+      "segment_recall": 0.33636363636363636,
+      "subgroups": {
+        "all_verifiable": {
+          "n": 106,
+          "primary": 0.24056603773584906
+        },
+        "multiple": {
+          "n": 16,
+          "primary": 0.15625
+        },
+        "no_reference": {
+          "n": 3,
+          "primary": 0.0
+        },
+        "single": {
+          "n": 91,
+          "primary": 0.25274725274725274
+        }
+      }
+    },
+    "bm25_distinct": {
+      "attempted": 1.0,
+      "bytes": 2072.909090909091,
+      "complete": 0.21818181818181817,
+      "hit1": 0.03636363636363636,
+      "hit6": 0.23636363636363636,
+      "messages": 6.0,
+      "primary": 0.22727272727272727,
+      "reciprocal_rank": 0.10272727272727274,
+      "segment_recall": 0.33636363636363636,
+      "subgroups": {
+        "all_verifiable": {
+          "n": 106,
+          "primary": 0.2358490566037736
+        },
+        "multiple": {
+          "n": 16,
+          "primary": 0.125
+        },
+        "no_reference": {
+          "n": 3,
+          "primary": 0.0
+        },
+        "single": {
+          "n": 91,
+          "primary": 0.25274725274725274
+        }
+      }
+    },
+    "bm25_next_user_user_distinct": {
+      "attempted": 1.0,
+      "bytes": 1182.490909090909,
+      "complete": 0.2909090909090909,
+      "hit1": 0.13636363636363635,
+      "hit6": 0.3090909090909091,
+      "messages": 6.0,
+      "primary": 0.3,
+      "reciprocal_rank": 0.19181818181818183,
+      "segment_recall": 0.3,
+      "subgroups": {
+        "all_verifiable": {
+          "n": 106,
+          "primary": 0.3113207547169811
+        },
+        "multiple": {
+          "n": 16,
+          "primary": 0.125
+        },
+        "no_reference": {
+          "n": 3,
+          "primary": 0.0
+        },
+        "single": {
+          "n": 91,
+          "primary": 0.34065934065934067
+        }
+      }
+    },
+    "bm25_refit_user": {
+      "attempted": 1.0,
+      "bytes": 1053.1545454545455,
+      "complete": 0.2636363636363636,
+      "hit1": 0.16363636363636364,
+      "hit6": 0.2818181818181818,
+      "messages": 6.0,
+      "primary": 0.2727272727272727,
+      "reciprocal_rank": 0.20212121212121212,
+      "segment_recall": 0.3,
+      "subgroups": {
+        "all_verifiable": {
+          "n": 106,
+          "primary": 0.2830188679245283
+        },
+        "multiple": {
+          "n": 16,
+          "primary": 0.3125
+        },
+        "no_reference": {
+          "n": 3,
+          "primary": 0.0
+        },
+        "single": {
+          "n": 91,
+          "primary": 0.27472527472527475
+        }
+      }
+    },
+    "bm25_refit_user_distinct": {
+      "attempted": 1.0,
+      "bytes": 1056.5454545454545,
+      "complete": 0.2545454545454545,
+      "hit1": 0.16363636363636364,
+      "hit6": 0.2818181818181818,
+      "messages": 6.0,
+      "primary": 0.2681818181818182,
+      "reciprocal_rank": 0.20212121212121212,
+      "segment_recall": 0.29545454545454547,
+      "subgroups": {
+        "all_verifiable": {
+          "n": 106,
+          "primary": 0.2783018867924528
+        },
+        "multiple": {
+          "n": 16,
+          "primary": 0.28125
+        },
+        "no_reference": {
+          "n": 3,
+          "primary": 0.0
+        },
+        "single": {
+          "n": 91,
+          "primary": 0.27472527472527475
+        }
+      }
+    },
+    "bm25_user": {
+      "attempted": 1.0,
+      "bytes": 1414.4636363636364,
+      "complete": 0.3090909090909091,
+      "hit1": 0.13636363636363635,
+      "hit6": 0.3181818181818182,
+      "messages": 6.0,
+      "primary": 0.31363636363636366,
+      "reciprocal_rank": 0.215,
+      "segment_recall": 0.3409090909090909,
+      "subgroups": {
+        "all_verifiable": {
+          "n": 106,
+          "primary": 0.32547169811320753
+        },
+        "multiple": {
+          "n": 16,
+          "primary": 0.21875
+        },
+        "no_reference": {
+          "n": 3,
+          "primary": 0.0
+        },
+        "single": {
+          "n": 91,
+          "primary": 0.34065934065934067
+        }
+      }
+    },
+    "bm25_user_distinct": {
+      "attempted": 1.0,
+      "bytes": 1417.9272727272728,
+      "complete": 0.3,
+      "hit1": 0.13636363636363635,
+      "hit6": 0.3181818181818182,
+      "messages": 6.0,
+      "primary": 0.3090909090909091,
+      "reciprocal_rank": 0.215,
+      "segment_recall": 0.33636363636363636,
+      "subgroups": {
+        "all_verifiable": {
+          "n": 106,
+          "primary": 0.32075471698113206
+        },
+        "multiple": {
+          "n": 16,
+          "primary": 0.1875
+        },
+        "no_reference": {
+          "n": 3,
+          "primary": 0.0
+        },
+        "single": {
+          "n": 91,
+          "primary": 0.34065934065934067
+        }
+      }
+    },
+    "bm25f_minilm_user_distinct": {
+      "attempted": 1.0,
+      "bytes": 1247.9,
+      "complete": 0.43636363636363634,
+      "hit1": 0.2636363636363636,
+      "hit6": 0.4909090909090909,
+      "messages": 6.0,
+      "primary": 0.46212121212121215,
+      "reciprocal_rank": 0.3540909090909091,
+      "segment_recall": 0.49848484848484853,
+      "subgroups": {
+        "all_verifiable": {
+          "n": 106,
+          "primary": 0.47955974842767296
+        },
+        "multiple": {
+          "n": 16,
+          "primary": 0.3645833333333333
+        },
+        "no_reference": {
+          "n": 3,
+          "primary": 0.0
+        },
+        "single": {
+          "n": 91,
+          "primary": 0.4945054945054945
+        }
+      }
+    },
+    "bm25f_user_distinct": {
+      "attempted": 1.0,
+      "bytes": 2027.4727272727273,
+      "complete": 0.36363636363636365,
+      "hit1": 0.22727272727272727,
+      "hit6": 0.41818181818181815,
+      "messages": 6.0,
+      "primary": 0.3893939393939394,
+      "reciprocal_rank": 0.29075757575757577,
+      "segment_recall": 0.4075757575757576,
+      "subgroups": {
+        "all_verifiable": {
+          "n": 106,
+          "primary": 0.40408805031446543
+        },
+        "multiple": {
+          "n": 16,
+          "primary": 0.23958333333333334
+        },
+        "no_reference": {
+          "n": 3,
+          "primary": 0.0
+        },
+        "single": {
+          "n": 91,
+          "primary": 0.42857142857142855
+        }
+      }
+    },
+    "clarification_minilm_user_distinct": {
+      "attempted": 1.0,
+      "bytes": 1302.6,
+      "complete": 0.44545454545454544,
+      "hit1": 0.2727272727272727,
+      "hit6": 0.5,
+      "messages": 6.0,
+      "primary": 0.47121212121212125,
+      "reciprocal_rank": 0.36090909090909096,
+      "segment_recall": 0.48939393939393944,
+      "subgroups": {
+        "all_verifiable": {
+          "n": 106,
+          "primary": 0.4889937106918239
+        },
+        "multiple": {
+          "n": 16,
+          "primary": 0.3645833333333333
+        },
+        "no_reference": {
+          "n": 3,
+          "primary": 0.0
+        },
+        "single": {
+          "n": 91,
+          "primary": 0.5054945054945055
+        }
+      }
+    },
+    "clarification_user_distinct": {
+      "attempted": 1.0,
+      "bytes": 1996.6909090909091,
+      "complete": 0.36363636363636365,
+      "hit1": 0.22727272727272727,
+      "hit6": 0.4090909090909091,
+      "messages": 6.0,
+      "primary": 0.3848484848484849,
+      "reciprocal_rank": 0.29863636363636364,
+      "segment_recall": 0.40303030303030307,
+      "subgroups": {
+        "all_verifiable": {
+          "n": 106,
+          "primary": 0.39937106918238996
+        },
+        "multiple": {
+          "n": 16,
+          "primary": 0.2708333333333333
+        },
+        "no_reference": {
+          "n": 3,
+          "primary": 0.0
+        },
+        "single": {
+          "n": 91,
+          "primary": 0.4175824175824176
+        }
+      }
+    },
+    "conversation_all": {
+      "attempted": 1.0,
+      "bytes": 1198.290909090909,
+      "complete": 0.22727272727272727,
+      "hit1": 0.14545454545454545,
+      "hit6": 0.23636363636363636,
+      "messages": 6.0,
+      "primary": 0.2318181818181818,
+      "reciprocal_rank": 0.17909090909090908,
+      "segment_recall": 0.2590909090909091,
+      "subgroups": {
+        "all_verifiable": {
+          "n": 106,
+          "primary": 0.24056603773584906
+        },
+        "multiple": {
+          "n": 16,
+          "primary": 0.15625
+        },
+        "no_reference": {
+          "n": 3,
+          "primary": 0.0
+        },
+        "single": {
+          "n": 91,
+          "primary": 0.25274725274725274
+        }
+      }
+    },
+    "conversation_distinct": {
+      "attempted": 1.0,
+      "bytes": 1198.0454545454545,
+      "complete": 0.21818181818181817,
+      "hit1": 0.14545454545454545,
+      "hit6": 0.23636363636363636,
+      "messages": 6.0,
+      "primary": 0.22727272727272727,
+      "reciprocal_rank": 0.17909090909090908,
+      "segment_recall": 0.2545454545454545,
+      "subgroups": {
+        "all_verifiable": {
+          "n": 106,
+          "primary": 0.2358490566037736
+        },
+        "multiple": {
+          "n": 16,
+          "primary": 0.125
+        },
+        "no_reference": {
+          "n": 3,
+          "primary": 0.0
+        },
+        "single": {
+          "n": 91,
+          "primary": 0.25274725274725274
+        }
+      }
+    },
+    "conversation_exchange_minilm_user_distinct": {
+      "attempted": 1.0,
+      "bytes": 1305.1454545454546,
+      "complete": 0.41818181818181815,
+      "hit1": 0.2909090909090909,
+      "hit6": 0.4818181818181818,
+      "messages": 6.0,
+      "primary": 0.4484848484848485,
+      "reciprocal_rank": 0.36287878787878786,
+      "segment_recall": 0.47575757575757577,
+      "subgroups": {
+        "all_verifiable": {
+          "n": 106,
+          "primary": 0.46540880503144655
+        },
+        "multiple": {
+          "n": 16,
+          "primary": 0.3333333333333333
+        },
+        "no_reference": {
+          "n": 3,
+          "primary": 0.0
+        },
+        "single": {
+          "n": 91,
+          "primary": 0.4835164835164835
+        }
+      }
+    },
+    "conversation_exchange_user_distinct": {
+      "attempted": 1.0,
+      "bytes": 1930.918181818182,
+      "complete": 0.36363636363636365,
+      "hit1": 0.22727272727272727,
+      "hit6": 0.4090909090909091,
+      "messages": 6.0,
+      "primary": 0.3848484848484849,
+      "reciprocal_rank": 0.2972727272727273,
+      "segment_recall": 0.41212121212121217,
+      "subgroups": {
+        "all_verifiable": {
+          "n": 106,
+          "primary": 0.39937106918238996
+        },
+        "multiple": {
+          "n": 16,
+          "primary": 0.2708333333333333
+        },
+        "no_reference": {
+          "n": 3,
+          "primary": 0.0
+        },
+        "single": {
+          "n": 91,
+          "primary": 0.4175824175824176
+        }
+      }
+    },
+    "conversation_minilm_all": {
+      "attempted": 1.0,
+      "bytes": 1081.8545454545454,
+      "complete": 0.2818181818181818,
+      "hit1": 0.17272727272727273,
+      "hit6": 0.3,
+      "messages": 6.0,
+      "primary": 0.2909090909090909,
+      "reciprocal_rank": 0.21727272727272726,
+      "segment_recall": 0.32727272727272727,
+      "subgroups": {
+        "all_verifiable": {
+          "n": 106,
+          "primary": 0.3018867924528302
+        },
+        "multiple": {
+          "n": 16,
+          "primary": 0.1875
+        },
+        "no_reference": {
+          "n": 3,
+          "primary": 0.0
+        },
+        "single": {
+          "n": 91,
+          "primary": 0.31868131868131866
+        }
+      }
+    },
+    "conversation_minilm_distinct": {
+      "attempted": 1.0,
+      "bytes": 1080.7181818181818,
+      "complete": 0.2727272727272727,
+      "hit1": 0.17272727272727273,
+      "hit6": 0.3,
+      "messages": 6.0,
+      "primary": 0.2863636363636364,
+      "reciprocal_rank": 0.21727272727272726,
+      "segment_recall": 0.32272727272727275,
+      "subgroups": {
+        "all_verifiable": {
+          "n": 106,
+          "primary": 0.2971698113207547
+        },
+        "multiple": {
+          "n": 16,
+          "primary": 0.15625
+        },
+        "no_reference": {
+          "n": 3,
+          "primary": 0.0
+        },
+        "single": {
+          "n": 91,
+          "primary": 0.31868131868131866
+        }
+      }
+    },
+    "conversation_minilm_user_distinct": {
+      "attempted": 1.0,
+      "bytes": 980.9636363636364,
+      "complete": 0.2818181818181818,
+      "hit1": 0.19090909090909092,
+      "hit6": 0.3181818181818182,
+      "messages": 6.0,
+      "primary": 0.3,
+      "reciprocal_rank": 0.23469696969696968,
+      "segment_recall": 0.33636363636363636,
+      "subgroups": {
+        "all_verifiable": {
+          "n": 106,
+          "primary": 0.3113207547169811
+        },
+        "multiple": {
+          "n": 16,
+          "primary": 0.1875
+        },
+        "no_reference": {
+          "n": 3,
+          "primary": 0.0
+        },
+        "single": {
+          "n": 91,
+          "primary": 0.32967032967032966
+        }
+      }
+    },
+    "conversation_user_distinct": {
+      "attempted": 1.0,
+      "bytes": 1069.6090909090908,
+      "complete": 0.21818181818181817,
+      "hit1": 0.15454545454545454,
+      "hit6": 0.23636363636363636,
+      "messages": 6.0,
+      "primary": 0.22727272727272727,
+      "reciprocal_rank": 0.18515151515151515,
+      "segment_recall": 0.2636363636363636,
+      "subgroups": {
+        "all_verifiable": {
+          "n": 106,
+          "primary": 0.2358490566037736
+        },
+        "multiple": {
+          "n": 16,
+          "primary": 0.125
+        },
+        "no_reference": {
+          "n": 3,
+          "primary": 0.0
+        },
+        "single": {
+          "n": 91,
+          "primary": 0.25274725274725274
+        }
+      }
+    },
+    "detail_bm25f_clar_fu_minilm_user_distinct": {
+      "attempted": 1.0,
+      "bytes": 1536.2545454545455,
+      "complete": 0.4909090909090909,
+      "hit1": 0.2818181818181818,
+      "hit6": 0.5454545454545454,
+      "messages": 6.0,
+      "primary": 0.5166666666666667,
+      "reciprocal_rank": 0.37636363636363634,
+      "segment_recall": 0.5166666666666667,
+      "subgroups": {
+        "all_verifiable": {
+          "n": 106,
+          "primary": 0.5361635220125787
+        },
+        "multiple": {
+          "n": 16,
+          "primary": 0.3645833333333333
+        },
+        "no_reference": {
+          "n": 3,
+          "primary": 0.0
+        },
+        "single": {
+          "n": 91,
+          "primary": 0.5604395604395604
+        }
+      }
+    },
+    "detail_bm25f_clar_fu_u1_minilm_user_distinct": {
+      "attempted": 1.0,
+      "bytes": 1449.9727272727273,
+      "complete": 0.5,
+      "hit1": 0.2636363636363636,
+      "hit6": 0.5545454545454546,
+      "messages": 6.0,
+      "primary": 0.5257575757575758,
+      "reciprocal_rank": 0.3693939393939394,
+      "segment_recall": 0.5257575757575758,
+      "subgroups": {
+        "all_verifiable": {
+          "n": 106,
+          "primary": 0.5455974842767296
+        },
+        "multiple": {
+          "n": 16,
+          "primary": 0.3645833333333333
+        },
+        "no_reference": {
+          "n": 3,
+          "primary": 0.0
+        },
+        "single": {
+          "n": 91,
+          "primary": 0.5714285714285714
+        }
+      }
+    },
+    "detail_bm25f_clar_fu_user_distinct": {
+      "attempted": 1.0,
+      "bytes": 2306.9,
+      "complete": 0.39090909090909093,
+      "hit1": 0.20909090909090908,
+      "hit6": 0.44545454545454544,
+      "messages": 6.0,
+      "primary": 0.4166666666666667,
+      "reciprocal_rank": 0.2912121212121212,
+      "segment_recall": 0.4166666666666667,
+      "subgroups": {
+        "all_verifiable": {
+          "n": 106,
+          "primary": 0.43238993710691825
+        },
+        "multiple": {
+          "n": 16,
+          "primary": 0.23958333333333334
+        },
+        "no_reference": {
+          "n": 3,
+          "primary": 0.0
+        },
+        "single": {
+          "n": 91,
+          "primary": 0.46153846153846156
+        }
+      }
+    },
+    "detail_bm25f_clarification_minilm_user_distinct": {
+      "attempted": 1.0,
+      "bytes": 1503.6,
+      "complete": 0.4727272727272727,
+      "hit1": 0.2909090909090909,
+      "hit6": 0.5272727272727272,
+      "messages": 6.0,
+      "primary": 0.49848484848484853,
+      "reciprocal_rank": 0.3793939393939394,
+      "segment_recall": 0.5257575757575758,
+      "subgroups": {
+        "all_verifiable": {
+          "n": 106,
+          "primary": 0.5172955974842768
+        },
+        "multiple": {
+          "n": 16,
+          "primary": 0.3645833333333333
+        },
+        "no_reference": {
+          "n": 3,
+          "primary": 0.0
+        },
+        "single": {
+          "n": 91,
+          "primary": 0.5384615384615384
+        }
+      }
+    },
+    "detail_bm25f_clarification_u1_minilm_user_distinct": {
+      "attempted": 1.0,
+      "bytes": 1427.1818181818182,
+      "complete": 0.4818181818181818,
+      "hit1": 0.2727272727272727,
+      "hit6": 0.5363636363636364,
+      "messages": 6.0,
+      "primary": 0.5075757575757576,
+      "reciprocal_rank": 0.37348484848484853,
+      "segment_recall": 0.5257575757575758,
+      "subgroups": {
+        "all_verifiable": {
+          "n": 106,
+          "primary": 0.5267295597484277
+        },
+        "multiple": {
+          "n": 16,
+          "primary": 0.3645833333333333
+        },
+        "no_reference": {
+          "n": 3,
+          "primary": 0.0
+        },
+        "single": {
+          "n": 91,
+          "primary": 0.5494505494505495
+        }
+      }
+    },
+    "detail_bm25f_clarification_u3_minilm_user_distinct": {
+      "attempted": 1.0,
+      "bytes": 1455.4636363636364,
+      "complete": 0.4636363636363636,
+      "hit1": 0.2909090909090909,
+      "hit6": 0.5181818181818182,
+      "messages": 6.0,
+      "primary": 0.48939393939393944,
+      "reciprocal_rank": 0.38575757575757574,
+      "segment_recall": 0.5075757575757576,
+      "subgroups": {
+        "all_verifiable": {
+          "n": 106,
+          "primary": 0.5078616352201258
+        },
+        "multiple": {
+          "n": 16,
+          "primary": 0.3645833333333333
+        },
+        "no_reference": {
+          "n": 3,
+          "primary": 0.0
+        },
+        "single": {
+          "n": 91,
+          "primary": 0.5274725274725275
+        }
+      }
+    },
+    "detail_bm25f_clarification_user_distinct": {
+      "attempted": 1.0,
+      "bytes": 2307.3,
+      "complete": 0.37272727272727274,
+      "hit1": 0.21818181818181817,
+      "hit6": 0.42727272727272725,
+      "messages": 6.0,
+      "primary": 0.3984848484848485,
+      "reciprocal_rank": 0.2912121212121212,
+      "segment_recall": 0.4166666666666667,
+      "subgroups": {
+        "all_verifiable": {
+          "n": 106,
+          "primary": 0.41352201257861637
+        },
+        "multiple": {
+          "n": 16,
+          "primary": 0.23958333333333334
+        },
+        "no_reference": {
+          "n": 3,
+          "primary": 0.0
+        },
+        "single": {
+          "n": 91,
+          "primary": 0.43956043956043955
+        }
+      }
+    },
+    "detail_bm25f_minilm_user_distinct": {
+      "attempted": 1.0,
+      "bytes": 1487.2727272727273,
+      "complete": 0.4636363636363636,
+      "hit1": 0.2818181818181818,
+      "hit6": 0.5181818181818182,
+      "messages": 6.0,
+      "primary": 0.48939393939393944,
+      "reciprocal_rank": 0.3703030303030303,
+      "segment_recall": 0.5257575757575758,
+      "subgroups": {
+        "all_verifiable": {
+          "n": 106,
+          "primary": 0.5078616352201258
+        },
+        "multiple": {
+          "n": 16,
+          "primary": 0.3645833333333333
+        },
+        "no_reference": {
+          "n": 3,
+          "primary": 0.0
+        },
+        "single": {
+          "n": 91,
+          "primary": 0.5274725274725275
+        }
+      }
+    },
+    "detail_bm25f_user_distinct": {
+      "attempted": 1.0,
+      "bytes": 2302.090909090909,
+      "complete": 0.36363636363636365,
+      "hit1": 0.21818181818181817,
+      "hit6": 0.41818181818181815,
+      "messages": 6.0,
+      "primary": 0.3893939393939394,
+      "reciprocal_rank": 0.2896969696969697,
+      "segment_recall": 0.4075757575757576,
+      "subgroups": {
+        "all_verifiable": {
+          "n": 106,
+          "primary": 0.40408805031446543
+        },
+        "multiple": {
+          "n": 16,
+          "primary": 0.23958333333333334
+        },
+        "no_reference": {
+          "n": 3,
+          "primary": 0.0
+        },
+        "single": {
+          "n": 91,
+          "primary": 0.42857142857142855
+        }
+      }
+    },
+    "detail_clarification_minilm_user_distinct": {
+      "attempted": 1.0,
+      "bytes": 1534.7818181818182,
+      "complete": 0.45454545454545453,
+      "hit1": 0.2909090909090909,
+      "hit6": 0.509090909090909,
+      "messages": 6.0,
+      "primary": 0.48030303030303034,
+      "reciprocal_rank": 0.37454545454545457,
+      "segment_recall": 0.49848484848484853,
+      "subgroups": {
+        "all_verifiable": {
+          "n": 106,
+          "primary": 0.49842767295597484
+        },
+        "multiple": {
+          "n": 16,
+          "primary": 0.3645833333333333
+        },
+        "no_reference": {
+          "n": 3,
+          "primary": 0.0
+        },
+        "single": {
+          "n": 91,
+          "primary": 0.5164835164835165
+        }
+      }
+    },
+    "detail_clarification_user_distinct": {
+      "attempted": 1.0,
+      "bytes": 2273.6272727272726,
+      "complete": 0.35454545454545455,
+      "hit1": 0.24545454545454545,
+      "hit6": 0.4,
+      "messages": 6.0,
+      "primary": 0.3757575757575758,
+      "reciprocal_rank": 0.30257575757575755,
+      "segment_recall": 0.393939393939394,
+      "subgroups": {
+        "all_verifiable": {
+          "n": 106,
+          "primary": 0.389937106918239
+        },
+        "multiple": {
+          "n": 16,
+          "primary": 0.2708333333333333
+        },
+        "no_reference": {
+          "n": 3,
+          "primary": 0.0
+        },
+        "single": {
+          "n": 91,
+          "primary": 0.4065934065934066
+        }
+      }
+    },
+    "detail_minilm_user_distinct": {
+      "attempted": 1.0,
+      "bytes": 1521.409090909091,
+      "complete": 0.44545454545454544,
+      "hit1": 0.2818181818181818,
+      "hit6": 0.5,
+      "messages": 6.0,
+      "primary": 0.47121212121212125,
+      "reciprocal_rank": 0.3654545454545455,
+      "segment_recall": 0.49848484848484853,
+      "subgroups": {
+        "all_verifiable": {
+          "n": 106,
+          "primary": 0.4889937106918239
+        },
+        "multiple": {
+          "n": 16,
+          "primary": 0.3645833333333333
+        },
+        "no_reference": {
+          "n": 3,
+          "primary": 0.0
+        },
+        "single": {
+          "n": 91,
+          "primary": 0.5054945054945055
+        }
+      }
+    },
+    "detail_user_distinct": {
+      "attempted": 1.0,
+      "bytes": 2267.672727272727,
+      "complete": 0.35454545454545455,
+      "hit1": 0.24545454545454545,
+      "hit6": 0.4,
+      "messages": 6.0,
+      "primary": 0.3757575757575758,
+      "reciprocal_rank": 0.30257575757575755,
+      "segment_recall": 0.393939393939394,
+      "subgroups": {
+        "all_verifiable": {
+          "n": 106,
+          "primary": 0.389937106918239
+        },
+        "multiple": {
+          "n": 16,
+          "primary": 0.2708333333333333
+        },
+        "no_reference": {
+          "n": 3,
+          "primary": 0.0
+        },
+        "single": {
+          "n": 91,
+          "primary": 0.4065934065934066
+        }
+      }
+    },
+    "direct_minilm_user_distinct": {
+      "attempted": 1.0,
+      "bytes": 1174.1636363636364,
+      "complete": 0.2818181818181818,
+      "hit1": 0.17272727272727273,
+      "hit6": 0.3090909090909091,
+      "messages": 6.0,
+      "primary": 0.29545454545454547,
+      "reciprocal_rank": 0.2193939393939394,
+      "segment_recall": 0.32272727272727275,
+      "subgroups": {
+        "all_verifiable": {
+          "n": 106,
+          "primary": 0.30660377358490565
+        },
+        "multiple": {
+          "n": 16,
+          "primary": 0.15625
+        },
+        "no_reference": {
+          "n": 3,
+          "primary": 0.0
+        },
+        "single": {
+          "n": 91,
+          "primary": 0.32967032967032966
+        }
+      }
+    },
+    "direct_user_distinct": {
+      "attempted": 1.0,
+      "bytes": 1236.918181818182,
+      "complete": 0.20909090909090908,
+      "hit1": 0.13636363636363635,
+      "hit6": 0.21818181818181817,
+      "messages": 6.0,
+      "primary": 0.21363636363636362,
+      "reciprocal_rank": 0.17075757575757577,
+      "segment_recall": 0.2409090909090909,
+      "subgroups": {
+        "all_verifiable": {
+          "n": 106,
+          "primary": 0.22169811320754718
+        },
+        "multiple": {
+          "n": 16,
+          "primary": 0.09375
+        },
+        "no_reference": {
+          "n": 3,
+          "primary": 0.0
+        },
+        "single": {
+          "n": 91,
+          "primary": 0.24175824175824176
+        }
+      }
+    },
+    "episode_neighbor_all": {
+      "attempted": 1.0,
+      "bytes": 1303.4363636363637,
+      "complete": 0.22727272727272727,
+      "hit1": 0.045454545454545456,
+      "hit6": 0.24545454545454545,
+      "messages": 6.0,
+      "primary": 0.23636363636363636,
+      "reciprocal_rank": 0.1268181818181818,
+      "segment_recall": 0.32272727272727275,
+      "subgroups": {
+        "all_verifiable": {
+          "n": 106,
+          "primary": 0.24528301886792453
+        },
+        "multiple": {
+          "n": 16,
+          "primary": 0.1875
+        },
+        "no_reference": {
+          "n": 3,
+          "primary": 0.0
+        },
+        "single": {
+          "n": 91,
+          "primary": 0.25274725274725274
+        }
+      }
+    },
+    "episode_neighbor_distinct": {
+      "attempted": 1.0,
+      "bytes": 1303.0181818181818,
+      "complete": 0.21818181818181817,
+      "hit1": 0.045454545454545456,
+      "hit6": 0.24545454545454545,
+      "messages": 6.0,
+      "primary": 0.2318181818181818,
+      "reciprocal_rank": 0.12727272727272726,
+      "segment_recall": 0.32272727272727275,
+      "subgroups": {
+        "all_verifiable": {
+          "n": 106,
+          "primary": 0.24056603773584906
+        },
+        "multiple": {
+          "n": 16,
+          "primary": 0.15625
+        },
+        "no_reference": {
+          "n": 3,
+          "primary": 0.0
+        },
+        "single": {
+          "n": 91,
+          "primary": 0.25274725274725274
+        }
+      }
+    },
+    "episode_neighbor_user": {
+      "attempted": 1.0,
+      "bytes": 952.5181818181818,
+      "complete": 0.32727272727272727,
+      "hit1": 0.20909090909090908,
+      "hit6": 0.33636363636363636,
+      "messages": 6.0,
+      "primary": 0.33181818181818185,
+      "reciprocal_rank": 0.25166666666666665,
+      "segment_recall": 0.35,
+      "subgroups": {
+        "all_verifiable": {
+          "n": 106,
+          "primary": 0.3443396226415094
+        },
+        "multiple": {
+          "n": 16,
+          "primary": 0.21875
+        },
+        "no_reference": {
+          "n": 3,
+          "primary": 0.0
+        },
+        "single": {
+          "n": 91,
+          "primary": 0.3626373626373626
+        }
+      }
+    },
+    "episode_neighbor_user_distinct": {
+      "attempted": 1.0,
+      "bytes": 953.7454545454545,
+      "complete": 0.3181818181818182,
+      "hit1": 0.20909090909090908,
+      "hit6": 0.33636363636363636,
+      "messages": 6.0,
+      "primary": 0.32727272727272727,
+      "reciprocal_rank": 0.25166666666666665,
+      "segment_recall": 0.34545454545454546,
+      "subgroups": {
+        "all_verifiable": {
+          "n": 106,
+          "primary": 0.33962264150943394
+        },
+        "multiple": {
+          "n": 16,
+          "primary": 0.1875
+        },
+        "no_reference": {
+          "n": 3,
+          "primary": 0.0
+        },
+        "single": {
+          "n": 91,
+          "primary": 0.3626373626373626
+        }
+      }
+    },
+    "exchange_minilm_user_distinct": {
+      "attempted": 1.0,
+      "bytes": 1290.6272727272728,
+      "complete": 0.43636363636363634,
+      "hit1": 0.2727272727272727,
+      "hit6": 0.4909090909090909,
+      "messages": 6.0,
+      "primary": 0.46212121212121215,
+      "reciprocal_rank": 0.3563636363636364,
+      "segment_recall": 0.48939393939393944,
+      "subgroups": {
+        "all_verifiable": {
+          "n": 106,
+          "primary": 0.47955974842767296
+        },
+        "multiple": {
+          "n": 16,
+          "primary": 0.3645833333333333
+        },
+        "no_reference": {
+          "n": 3,
+          "primary": 0.0
+        },
+        "single": {
+          "n": 91,
+          "primary": 0.4945054945054945
+        }
+      }
+    },
+    "exchange_user_distinct": {
+      "attempted": 1.0,
+      "bytes": 1989.7727272727273,
+      "complete": 0.36363636363636365,
+      "hit1": 0.22727272727272727,
+      "hit6": 0.4090909090909091,
+      "messages": 6.0,
+      "primary": 0.3848484848484849,
+      "reciprocal_rank": 0.29863636363636364,
+      "segment_recall": 0.40303030303030307,
+      "subgroups": {
+        "all_verifiable": {
+          "n": 106,
+          "primary": 0.39937106918238996
+        },
+        "multiple": {
+          "n": 16,
+          "primary": 0.2708333333333333
+        },
+        "no_reference": {
+          "n": 3,
+          "primary": 0.0
+        },
+        "single": {
+          "n": 91,
+          "primary": 0.4175824175824176
+        }
+      }
+    },
+    "harmony_aligned_bm25f_clar_fu_minilm_user_distinct": {
+      "attempted": 1.0,
+      "bytes": 1579.4272727272728,
+      "complete": 0.4727272727272727,
+      "hit1": 0.2727272727272727,
+      "hit6": 0.5272727272727272,
+      "messages": 6.0,
+      "primary": 0.49848484848484853,
+      "reciprocal_rank": 0.3668181818181818,
+      "segment_recall": 0.49848484848484853,
+      "subgroups": {
+        "all_verifiable": {
+          "n": 106,
+          "primary": 0.5172955974842768
+        },
+        "multiple": {
+          "n": 16,
+          "primary": 0.3645833333333333
+        },
+        "no_reference": {
+          "n": 3,
+          "primary": 0.0
+        },
+        "single": {
+          "n": 91,
+          "primary": 0.5384615384615384
+        }
+      }
+    },
+    "harmony_aligned_bm25f_clar_fu_u1_minilm_user_distinct": {
+      "attempted": 1.0,
+      "bytes": 1483.6454545454546,
+      "complete": 0.4727272727272727,
+      "hit1": 0.2636363636363636,
+      "hit6": 0.5272727272727272,
+      "messages": 6.0,
+      "primary": 0.49848484848484853,
+      "reciprocal_rank": 0.3612121212121212,
+      "segment_recall": 0.49848484848484853,
+      "subgroups": {
+        "all_verifiable": {
+          "n": 106,
+          "primary": 0.5172955974842768
+        },
+        "multiple": {
+          "n": 16,
+          "primary": 0.3645833333333333
+        },
+        "no_reference": {
+          "n": 3,
+          "primary": 0.0
+        },
+        "single": {
+          "n": 91,
+          "primary": 0.5384615384615384
+        }
+      }
+    },
+    "harmony_aligned_bm25f_clar_fu_u3_minilm_user_distinct": {
+      "attempted": 1.0,
+      "bytes": 1527.4363636363637,
+      "complete": 0.4727272727272727,
+      "hit1": 0.2636363636363636,
+      "hit6": 0.5272727272727272,
+      "messages": 6.0,
+      "primary": 0.49848484848484853,
+      "reciprocal_rank": 0.36833333333333335,
+      "segment_recall": 0.49848484848484853,
+      "subgroups": {
+        "all_verifiable": {
+          "n": 106,
+          "primary": 0.5172955974842768
+        },
+        "multiple": {
+          "n": 16,
+          "primary": 0.3645833333333333
+        },
+        "no_reference": {
+          "n": 3,
+          "primary": 0.0
+        },
+        "single": {
+          "n": 91,
+          "primary": 0.5384615384615384
+        }
+      }
+    },
+    "harmony_aligned_bm25f_clar_fu_user_distinct": {
+      "attempted": 1.0,
+      "bytes": 2213.3545454545456,
+      "complete": 0.4,
+      "hit1": 0.21818181818181817,
+      "hit6": 0.44545454545454544,
+      "messages": 6.0,
+      "primary": 0.42121212121212126,
+      "reciprocal_rank": 0.2910606060606061,
+      "segment_recall": 0.42121212121212126,
+      "subgroups": {
+        "all_verifiable": {
+          "n": 106,
+          "primary": 0.4371069182389937
+        },
+        "multiple": {
+          "n": 16,
+          "primary": 0.20833333333333334
+        },
+        "no_reference": {
+          "n": 3,
+          "primary": 0.0
+        },
+        "single": {
+          "n": 91,
+          "primary": 0.4725274725274725
+        }
+      }
+    },
+    "harmony_aligned_bm25f_clarification_minilm_user_distinct": {
+      "attempted": 1.0,
+      "bytes": 1554.409090909091,
+      "complete": 0.4636363636363636,
+      "hit1": 0.2909090909090909,
+      "hit6": 0.5181818181818182,
+      "messages": 6.0,
+      "primary": 0.48939393939393944,
+      "reciprocal_rank": 0.37666666666666665,
+      "segment_recall": 0.5075757575757576,
+      "subgroups": {
+        "all_verifiable": {
+          "n": 106,
+          "primary": 0.5078616352201258
+        },
+        "multiple": {
+          "n": 16,
+          "primary": 0.3645833333333333
+        },
+        "no_reference": {
+          "n": 3,
+          "primary": 0.0
+        },
+        "single": {
+          "n": 91,
+          "primary": 0.5274725274725275
+        }
+      }
+    },
+    "harmony_aligned_bm25f_clarification_u1_minilm_user_distinct": {
+      "attempted": 1.0,
+      "bytes": 1456.2545454545455,
+      "complete": 0.4636363636363636,
+      "hit1": 0.2727272727272727,
+      "hit6": 0.5181818181818182,
+      "messages": 6.0,
+      "primary": 0.48939393939393944,
+      "reciprocal_rank": 0.36651515151515157,
+      "segment_recall": 0.5075757575757576,
+      "subgroups": {
+        "all_verifiable": {
+          "n": 106,
+          "primary": 0.5078616352201258
+        },
+        "multiple": {
+          "n": 16,
+          "primary": 0.3645833333333333
+        },
+        "no_reference": {
+          "n": 3,
+          "primary": 0.0
+        },
+        "single": {
+          "n": 91,
+          "primary": 0.5274725274725275
+        }
+      }
+    },
+    "harmony_aligned_bm25f_clarification_u3_minilm_user_distinct": {
+      "attempted": 1.0,
+      "bytes": 1498.5727272727272,
+      "complete": 0.4636363636363636,
+      "hit1": 0.2727272727272727,
+      "hit6": 0.5181818181818182,
+      "messages": 6.0,
+      "primary": 0.48939393939393944,
+      "reciprocal_rank": 0.3718181818181818,
+      "segment_recall": 0.5075757575757576,
+      "subgroups": {
+        "all_verifiable": {
+          "n": 106,
+          "primary": 0.5078616352201258
+        },
+        "multiple": {
+          "n": 16,
+          "primary": 0.3645833333333333
+        },
+        "no_reference": {
+          "n": 3,
+          "primary": 0.0
+        },
+        "single": {
+          "n": 91,
+          "primary": 0.5274725274725275
+        }
+      }
+    },
+    "harmony_aligned_bm25f_clarification_user_distinct": {
+      "attempted": 1.0,
+      "bytes": 2223.7090909090907,
+      "complete": 0.38181818181818183,
+      "hit1": 0.21818181818181817,
+      "hit6": 0.42727272727272725,
+      "messages": 6.0,
+      "primary": 0.40303030303030307,
+      "reciprocal_rank": 0.28575757575757577,
+      "segment_recall": 0.42121212121212126,
+      "subgroups": {
+        "all_verifiable": {
+          "n": 106,
+          "primary": 0.41823899371069184
+        },
+        "multiple": {
+          "n": 16,
+          "primary": 0.20833333333333334
+        },
+        "no_reference": {
+          "n": 3,
+          "primary": 0.0
+        },
+        "single": {
+          "n": 91,
+          "primary": 0.45054945054945056
+        }
+      }
+    },
+    "harmony_aligned_details_clarification_minilm_user_distinct": {
+      "attempted": 1.0,
+      "bytes": 1584.1636363636364,
+      "complete": 0.44545454545454544,
+      "hit1": 0.2727272727272727,
+      "hit6": 0.5,
+      "messages": 6.0,
+      "primary": 0.47121212121212125,
+      "reciprocal_rank": 0.36287878787878786,
+      "segment_recall": 0.48939393939393944,
+      "subgroups": {
+        "all_verifiable": {
+          "n": 106,
+          "primary": 0.4889937106918239
+        },
+        "multiple": {
+          "n": 16,
+          "primary": 0.3645833333333333
+        },
+        "no_reference": {
+          "n": 3,
+          "primary": 0.0
+        },
+        "single": {
+          "n": 91,
+          "primary": 0.5054945054945055
+        }
+      }
+    },
+    "harmony_aligned_details_clarification_user_distinct": {
+      "attempted": 1.0,
+      "bytes": 2213.8818181818183,
+      "complete": 0.38181818181818183,
+      "hit1": 0.22727272727272727,
+      "hit6": 0.42727272727272725,
+      "messages": 6.0,
+      "primary": 0.40303030303030307,
+      "reciprocal_rank": 0.29954545454545456,
+      "segment_recall": 0.42121212121212126,
+      "subgroups": {
+        "all_verifiable": {
+          "n": 106,
+          "primary": 0.41823899371069184
+        },
+        "multiple": {
+          "n": 16,
+          "primary": 0.2708333333333333
+        },
+        "no_reference": {
+          "n": 3,
+          "primary": 0.0
+        },
+        "single": {
+          "n": 91,
+          "primary": 0.43956043956043955
+        }
+      }
+    },
+    "harmony_all": {
+      "attempted": 1.0,
+      "bytes": 1229.918181818182,
+      "complete": 0.22727272727272727,
+      "hit1": 0.14545454545454545,
+      "hit6": 0.23636363636363636,
+      "messages": 6.0,
+      "primary": 0.2318181818181818,
+      "reciprocal_rank": 0.17893939393939395,
+      "segment_recall": 0.2681818181818182,
+      "subgroups": {
+        "all_verifiable": {
+          "n": 106,
+          "primary": 0.24056603773584906
+        },
+        "multiple": {
+          "n": 16,
+          "primary": 0.15625
+        },
+        "no_reference": {
+          "n": 3,
+          "primary": 0.0
+        },
+        "single": {
+          "n": 91,
+          "primary": 0.25274725274725274
+        }
+      }
+    },
+    "harmony_clarification_minilm_user_distinct": {
+      "attempted": 1.0,
+      "bytes": 1360.2,
+      "complete": 0.42727272727272725,
+      "hit1": 0.2545454545454545,
+      "hit6": 0.4909090909090909,
+      "messages": 6.0,
+      "primary": 0.4575757575757576,
+      "reciprocal_rank": 0.34439393939393936,
+      "segment_recall": 0.47575757575757577,
+      "subgroups": {
+        "all_verifiable": {
+          "n": 106,
+          "primary": 0.4748427672955975
+        },
+        "multiple": {
+          "n": 16,
+          "primary": 0.3333333333333333
+        },
+        "no_reference": {
+          "n": 3,
+          "primary": 0.0
+        },
+        "single": {
+          "n": 91,
+          "primary": 0.4945054945054945
+        }
+      }
+    },
+    "harmony_clarification_user_distinct": {
+      "attempted": 1.0,
+      "bytes": 1959.9636363636364,
+      "complete": 0.37272727272727274,
+      "hit1": 0.22727272727272727,
+      "hit6": 0.41818181818181815,
+      "messages": 6.0,
+      "primary": 0.393939393939394,
+      "reciprocal_rank": 0.2965151515151515,
+      "segment_recall": 0.42121212121212126,
+      "subgroups": {
+        "all_verifiable": {
+          "n": 106,
+          "primary": 0.4088050314465409
+        },
+        "multiple": {
+          "n": 16,
+          "primary": 0.2708333333333333
+        },
+        "no_reference": {
+          "n": 3,
+          "primary": 0.0
+        },
+        "single": {
+          "n": 91,
+          "primary": 0.42857142857142855
+        }
+      }
+    },
+    "harmony_details_bm25f_clarification_minilm_user_distinct": {
+      "attempted": 1.0,
+      "bytes": 1533.7636363636364,
+      "complete": 0.43636363636363634,
+      "hit1": 0.2909090909090909,
+      "hit6": 0.5,
+      "messages": 6.0,
+      "primary": 0.4666666666666667,
+      "reciprocal_rank": 0.37333333333333335,
+      "segment_recall": 0.48484848484848486,
+      "subgroups": {
+        "all_verifiable": {
+          "n": 106,
+          "primary": 0.48427672955974843
+        },
+        "multiple": {
+          "n": 16,
+          "primary": 0.3333333333333333
+        },
+        "no_reference": {
+          "n": 3,
+          "primary": 0.0
+        },
+        "single": {
+          "n": 91,
+          "primary": 0.5054945054945055
+        }
+      }
+    },
+    "harmony_details_bm25f_clarification_user_distinct": {
+      "attempted": 1.0,
+      "bytes": 2174.2363636363634,
+      "complete": 0.37272727272727274,
+      "hit1": 0.21818181818181817,
+      "hit6": 0.4090909090909091,
+      "messages": 6.0,
+      "primary": 0.3893939393939394,
+      "reciprocal_rank": 0.28318181818181815,
+      "segment_recall": 0.4075757575757576,
+      "subgroups": {
+        "all_verifiable": {
+          "n": 106,
+          "primary": 0.40408805031446543
+        },
+        "multiple": {
+          "n": 16,
+          "primary": 0.17708333333333334
+        },
+        "no_reference": {
+          "n": 3,
+          "primary": 0.0
+        },
+        "single": {
+          "n": 91,
+          "primary": 0.43956043956043955
+        }
+      }
+    },
+    "harmony_details_clarification_minilm_user_distinct": {
+      "attempted": 1.0,
+      "bytes": 1575.090909090909,
+      "complete": 0.42727272727272725,
+      "hit1": 0.2545454545454545,
+      "hit6": 0.4909090909090909,
+      "messages": 6.0,
+      "primary": 0.4575757575757576,
+      "reciprocal_rank": 0.3487878787878788,
+      "segment_recall": 0.47575757575757577,
+      "subgroups": {
+        "all_verifiable": {
+          "n": 106,
+          "primary": 0.4748427672955975
+        },
+        "multiple": {
+          "n": 16,
+          "primary": 0.3333333333333333
+        },
+        "no_reference": {
+          "n": 3,
+          "primary": 0.0
+        },
+        "single": {
+          "n": 91,
+          "primary": 0.4945054945054945
+        }
+      }
+    },
+    "harmony_details_clarification_user_distinct": {
+      "attempted": 1.0,
+      "bytes": 2178.8727272727274,
+      "complete": 0.38181818181818183,
+      "hit1": 0.22727272727272727,
+      "hit6": 0.42727272727272725,
+      "messages": 6.0,
+      "primary": 0.40303030303030307,
+      "reciprocal_rank": 0.30333333333333334,
+      "segment_recall": 0.42121212121212126,
+      "subgroups": {
+        "all_verifiable": {
+          "n": 106,
+          "primary": 0.41823899371069184
+        },
+        "multiple": {
+          "n": 16,
+          "primary": 0.2708333333333333
+        },
+        "no_reference": {
+          "n": 3,
+          "primary": 0.0
+        },
+        "single": {
+          "n": 91,
+          "primary": 0.43956043956043955
+        }
+      }
+    },
+    "harmony_details_minilm_user_distinct": {
+      "attempted": 1.0,
+      "bytes": 1561.1636363636364,
+      "complete": 0.41818181818181815,
+      "hit1": 0.2545454545454545,
+      "hit6": 0.4818181818181818,
+      "messages": 6.0,
+      "primary": 0.4484848484848485,
+      "reciprocal_rank": 0.3465151515151515,
+      "segment_recall": 0.47575757575757577,
+      "subgroups": {
+        "all_verifiable": {
+          "n": 106,
+          "primary": 0.46540880503144655
+        },
+        "multiple": {
+          "n": 16,
+          "primary": 0.3333333333333333
+        },
+        "no_reference": {
+          "n": 3,
+          "primary": 0.0
+        },
+        "single": {
+          "n": 91,
+          "primary": 0.4835164835164835
+        }
+      }
+    },
+    "harmony_details_user_distinct": {
+      "attempted": 1.0,
+      "bytes": 2171.7181818181816,
+      "complete": 0.38181818181818183,
+      "hit1": 0.22727272727272727,
+      "hit6": 0.42727272727272725,
+      "messages": 6.0,
+      "primary": 0.40303030303030307,
+      "reciprocal_rank": 0.30333333333333334,
+      "segment_recall": 0.42121212121212126,
+      "subgroups": {
+        "all_verifiable": {
+          "n": 106,
+          "primary": 0.41823899371069184
+        },
+        "multiple": {
+          "n": 16,
+          "primary": 0.2708333333333333
+        },
+        "no_reference": {
+          "n": 3,
+          "primary": 0.0
+        },
+        "single": {
+          "n": 91,
+          "primary": 0.43956043956043955
+        }
+      }
+    },
+    "harmony_distinct": {
+      "attempted": 1.0,
+      "bytes": 1230.5454545454545,
+      "complete": 0.21818181818181817,
+      "hit1": 0.14545454545454545,
+      "hit6": 0.23636363636363636,
+      "messages": 6.0,
+      "primary": 0.22727272727272727,
+      "reciprocal_rank": 0.18045454545454548,
+      "segment_recall": 0.2636363636363636,
+      "subgroups": {
+        "all_verifiable": {
+          "n": 106,
+          "primary": 0.2358490566037736
+        },
+        "multiple": {
+          "n": 16,
+          "primary": 0.125
+        },
+        "no_reference": {
+          "n": 3,
+          "primary": 0.0
+        },
+        "single": {
+          "n": 91,
+          "primary": 0.25274725274725274
+        }
+      }
+    },
+    "harmony_ex100_aligned_bm25f_clar_fu_u1_minilm_user_distinct": {
+      "attempted": 1.0,
+      "bytes": 1486.081818181818,
+      "complete": 0.5,
+      "hit1": 0.2727272727272727,
+      "hit6": 0.5545454545454546,
+      "messages": 6.0,
+      "primary": 0.5257575757575758,
+      "reciprocal_rank": 0.3698484848484848,
+      "segment_recall": 0.5257575757575758,
+      "subgroups": {
+        "all_verifiable": {
+          "n": 106,
+          "primary": 0.5455974842767296
+        },
+        "multiple": {
+          "n": 16,
+          "primary": 0.3645833333333333
+        },
+        "no_reference": {
+          "n": 3,
+          "primary": 0.0
+        },
+        "single": {
+          "n": 91,
+          "primary": 0.5714285714285714
+        }
+      }
+    },
+    "harmony_ex100_aligned_bm25f_clar_fu_u3_minilm_user_distinct": {
+      "attempted": 1.0,
+      "bytes": 1522.9272727272728,
+      "complete": 0.4727272727272727,
+      "hit1": 0.2636363636363636,
+      "hit6": 0.5272727272727272,
+      "messages": 6.0,
+      "primary": 0.49848484848484853,
+      "reciprocal_rank": 0.3710606060606061,
+      "segment_recall": 0.49848484848484853,
+      "subgroups": {
+        "all_verifiable": {
+          "n": 106,
+          "primary": 0.5172955974842768
+        },
+        "multiple": {
+          "n": 16,
+          "primary": 0.3645833333333333
+        },
+        "no_reference": {
+          "n": 3,
+          "primary": 0.0
+        },
+        "single": {
+          "n": 91,
+          "primary": 0.5384615384615384
+        }
+      }
+    },
+    "harmony_ex100_aligned_bm25f_clarification_minilm_user_distinct": {
+      "attempted": 1.0,
+      "bytes": 1553.8727272727272,
+      "complete": 0.4636363636363636,
+      "hit1": 0.2909090909090909,
+      "hit6": 0.5181818181818182,
+      "messages": 6.0,
+      "primary": 0.48939393939393944,
+      "reciprocal_rank": 0.3751515151515151,
+      "segment_recall": 0.5075757575757576,
+      "subgroups": {
+        "all_verifiable": {
+          "n": 106,
+          "primary": 0.5078616352201258
+        },
+        "multiple": {
+          "n": 16,
+          "primary": 0.3645833333333333
+        },
+        "no_reference": {
+          "n": 3,
+          "primary": 0.0
+        },
+        "single": {
+          "n": 91,
+          "primary": 0.5274725274725275
+        }
+      }
+    },
+    "harmony_ex100_aligned_bm25f_clarification_u1_minilm_user_distinct": {
+      "attempted": 1.0,
+      "bytes": 1465.4272727272728,
+      "complete": 0.4818181818181818,
+      "hit1": 0.2818181818181818,
+      "hit6": 0.5363636363636364,
+      "messages": 6.0,
+      "primary": 0.5075757575757576,
+      "reciprocal_rank": 0.3740909090909091,
+      "segment_recall": 0.5257575757575758,
+      "subgroups": {
+        "all_verifiable": {
+          "n": 106,
+          "primary": 0.5267295597484277
+        },
+        "multiple": {
+          "n": 16,
+          "primary": 0.3645833333333333
+        },
+        "no_reference": {
+          "n": 3,
+          "primary": 0.0
+        },
+        "single": {
+          "n": 91,
+          "primary": 0.5494505494505495
+        }
+      }
+    },
+    "harmony_ex100_aligned_bm25f_clarification_u3_minilm_user_distinct": {
+      "attempted": 1.0,
+      "bytes": 1493.7727272727273,
+      "complete": 0.4636363636363636,
+      "hit1": 0.2727272727272727,
+      "hit6": 0.5181818181818182,
+      "messages": 6.0,
+      "primary": 0.48939393939393944,
+      "reciprocal_rank": 0.37257575757575756,
+      "segment_recall": 0.5075757575757576,
+      "subgroups": {
+        "all_verifiable": {
+          "n": 106,
+          "primary": 0.5078616352201258
+        },
+        "multiple": {
+          "n": 16,
+          "primary": 0.3645833333333333
+        },
+        "no_reference": {
+          "n": 3,
+          "primary": 0.0
+        },
+        "single": {
+          "n": 91,
+          "primary": 0.5274725274725275
+        }
+      }
+    },
+    "harmony_ex100_aligned_bm25f_clarification_user_distinct": {
+      "attempted": 1.0,
+      "bytes": 2295.663636363636,
+      "complete": 0.38181818181818183,
+      "hit1": 0.21818181818181817,
+      "hit6": 0.42727272727272725,
+      "messages": 6.0,
+      "primary": 0.40303030303030307,
+      "reciprocal_rank": 0.2877272727272727,
+      "segment_recall": 0.42121212121212126,
+      "subgroups": {
+        "all_verifiable": {
+          "n": 106,
+          "primary": 0.41823899371069184
+        },
+        "multiple": {
+          "n": 16,
+          "primary": 0.20833333333333334
+        },
+        "no_reference": {
+          "n": 3,
+          "primary": 0.0
+        },
+        "single": {
+          "n": 91,
+          "primary": 0.45054945054945056
+        }
+      }
+    },
+    "harmony_ex100_aligned_details_clarification_minilm_user_distinct": {
+      "attempted": 1.0,
+      "bytes": 1568.590909090909,
+      "complete": 0.45454545454545453,
+      "hit1": 0.2818181818181818,
+      "hit6": 0.509090909090909,
+      "messages": 6.0,
+      "primary": 0.48030303030303034,
+      "reciprocal_rank": 0.36924242424242426,
+      "segment_recall": 0.49848484848484853,
+      "subgroups": {
+        "all_verifiable": {
+          "n": 106,
+          "primary": 0.49842767295597484
+        },
+        "multiple": {
+          "n": 16,
+          "primary": 0.3645833333333333
+        },
+        "no_reference": {
+          "n": 3,
+          "primary": 0.0
+        },
+        "single": {
+          "n": 91,
+          "primary": 0.5164835164835165
+        }
+      }
+    },
+    "harmony_ex100_aligned_details_clarification_user_distinct": {
+      "attempted": 1.0,
+      "bytes": 2289.6181818181817,
+      "complete": 0.36363636363636365,
+      "hit1": 0.24545454545454545,
+      "hit6": 0.4090909090909091,
+      "messages": 6.0,
+      "primary": 0.3848484848484849,
+      "reciprocal_rank": 0.3028787878787879,
+      "segment_recall": 0.40303030303030307,
+      "subgroups": {
+        "all_verifiable": {
+          "n": 106,
+          "primary": 0.39937106918238996
+        },
+        "multiple": {
+          "n": 16,
+          "primary": 0.2708333333333333
+        },
+        "no_reference": {
+          "n": 3,
+          "primary": 0.0
+        },
+        "single": {
+          "n": 91,
+          "primary": 0.4175824175824176
+        }
+      }
+    },
+    "harmony_exchange_minilm_user_distinct": {
+      "attempted": 1.0,
+      "bytes": 1347.0181818181818,
+      "complete": 0.41818181818181815,
+      "hit1": 0.2545454545454545,
+      "hit6": 0.4818181818181818,
+      "messages": 6.0,
+      "primary": 0.4484848484848485,
+      "reciprocal_rank": 0.3421212121212121,
+      "segment_recall": 0.47575757575757577,
+      "subgroups": {
+        "all_verifiable": {
+          "n": 106,
+          "primary": 0.46540880503144655
+        },
+        "multiple": {
+          "n": 16,
+          "primary": 0.3333333333333333
+        },
+        "no_reference": {
+          "n": 3,
+          "primary": 0.0
+        },
+        "single": {
+          "n": 91,
+          "primary": 0.4835164835164835
+        }
+      }
+    },
+    "harmony_exchange_user_distinct": {
+      "attempted": 1.0,
+      "bytes": 1959.9636363636364,
+      "complete": 0.37272727272727274,
+      "hit1": 0.22727272727272727,
+      "hit6": 0.41818181818181815,
+      "messages": 6.0,
+      "primary": 0.393939393939394,
+      "reciprocal_rank": 0.2965151515151515,
+      "segment_recall": 0.42121212121212126,
+      "subgroups": {
+        "all_verifiable": {
+          "n": 106,
+          "primary": 0.4088050314465409
+        },
+        "multiple": {
+          "n": 16,
+          "primary": 0.2708333333333333
+        },
+        "no_reference": {
+          "n": 3,
+          "primary": 0.0
+        },
+        "single": {
+          "n": 91,
+          "primary": 0.42857142857142855
+        }
+      }
+    },
+    "harmony_minilm_all": {
+      "attempted": 1.0,
+      "bytes": 1105.8909090909092,
+      "complete": 0.2636363636363636,
+      "hit1": 0.16363636363636364,
+      "hit6": 0.2818181818181818,
+      "messages": 6.0,
+      "primary": 0.2727272727272727,
+      "reciprocal_rank": 0.2121212121212121,
+      "segment_recall": 0.3212121212121212,
+      "subgroups": {
+        "all_verifiable": {
+          "n": 106,
+          "primary": 0.2830188679245283
+        },
+        "multiple": {
+          "n": 16,
+          "primary": 0.1875
+        },
+        "no_reference": {
+          "n": 3,
+          "primary": 0.0
+        },
+        "single": {
+          "n": 91,
+          "primary": 0.2967032967032967
+        }
+      }
+    },
+    "harmony_minilm_distinct": {
+      "attempted": 1.0,
+      "bytes": 1107.709090909091,
+      "complete": 0.2545454545454545,
+      "hit1": 0.16363636363636364,
+      "hit6": 0.2818181818181818,
+      "messages": 6.0,
+      "primary": 0.2681818181818182,
+      "reciprocal_rank": 0.2121212121212121,
+      "segment_recall": 0.3166666666666667,
+      "subgroups": {
+        "all_verifiable": {
+          "n": 106,
+          "primary": 0.2783018867924528
+        },
+        "multiple": {
+          "n": 16,
+          "primary": 0.15625
+        },
+        "no_reference": {
+          "n": 3,
+          "primary": 0.0
+        },
+        "single": {
+          "n": 91,
+          "primary": 0.2967032967032967
+        }
+      }
+    },
+    "harmony_minilm_user_distinct": {
+      "attempted": 1.0,
+      "bytes": 1063.5545454545454,
+      "complete": 0.2727272727272727,
+      "hit1": 0.17272727272727273,
+      "hit6": 0.3090909090909091,
+      "messages": 6.0,
+      "primary": 0.2909090909090909,
+      "reciprocal_rank": 0.22348484848484848,
+      "segment_recall": 0.32727272727272727,
+      "subgroups": {
+        "all_verifiable": {
+          "n": 106,
+          "primary": 0.3018867924528302
+        },
+        "multiple": {
+          "n": 16,
+          "primary": 0.1875
+        },
+        "no_reference": {
+          "n": 3,
+          "primary": 0.0
+        },
+        "single": {
+          "n": 91,
+          "primary": 0.31868131868131866
+        }
+      }
+    },
+    "harmony_user_distinct": {
+      "attempted": 1.0,
+      "bytes": 1132.0181818181818,
+      "complete": 0.21818181818181817,
+      "hit1": 0.14545454545454545,
+      "hit6": 0.23636363636363636,
+      "messages": 6.0,
+      "primary": 0.22727272727272727,
+      "reciprocal_rank": 0.1796969696969697,
+      "segment_recall": 0.2636363636363636,
+      "subgroups": {
+        "all_verifiable": {
+          "n": 106,
+          "primary": 0.2358490566037736
+        },
+        "multiple": {
+          "n": 16,
+          "primary": 0.125
+        },
+        "no_reference": {
+          "n": 3,
+          "primary": 0.0
+        },
+        "single": {
+          "n": 91,
+          "primary": 0.25274725274725274
+        }
+      }
+    },
+    "hint_bm25_blend_next1_user_distinct": {
+      "attempted": 1.0,
+      "bytes": 1247.0545454545454,
+      "complete": 0.44545454545454544,
+      "hit1": 0.22727272727272727,
+      "hit6": 0.5,
+      "messages": 6.0,
+      "primary": 0.47121212121212125,
+      "reciprocal_rank": 0.31893939393939397,
+      "segment_recall": 0.48939393939393944,
+      "subgroups": {
+        "all_verifiable": {
+          "n": 106,
+          "primary": 0.4889937106918239
+        },
+        "multiple": {
+          "n": 16,
+          "primary": 0.3020833333333333
+        },
+        "no_reference": {
+          "n": 3,
+          "primary": 0.0
+        },
+        "single": {
+          "n": 91,
+          "primary": 0.5164835164835165
+        }
+      }
+    },
+    "hint_bm25_blend_next_user_user_distinct": {
+      "attempted": 1.0,
+      "bytes": 1157.8181818181818,
+      "complete": 0.34545454545454546,
+      "hit1": 0.22727272727272727,
+      "hit6": 0.4,
+      "messages": 6.0,
+      "primary": 0.37272727272727274,
+      "reciprocal_rank": 0.2840909090909091,
+      "segment_recall": 0.39090909090909093,
+      "subgroups": {
+        "all_verifiable": {
+          "n": 106,
+          "primary": 0.3867924528301887
+        },
+        "multiple": {
+          "n": 16,
+          "primary": 0.25
+        },
+        "no_reference": {
+          "n": 3,
+          "primary": 0.0
+        },
+        "single": {
+          "n": 91,
+          "primary": 0.4065934065934066
+        }
+      }
+    },
+    "hint_bm25_blend_user": {
+      "attempted": 1.0,
+      "bytes": 1242.1363636363637,
+      "complete": 0.4636363636363636,
+      "hit1": 0.22727272727272727,
+      "hit6": 0.5272727272727272,
+      "messages": 6.0,
+      "primary": 0.4912121212121212,
+      "reciprocal_rank": 0.3234848484848485,
+      "segment_recall": 0.5184848484848484,
+      "subgroups": {
+        "all_verifiable": {
+          "n": 106,
+          "primary": 0.5097484276729559
+        },
+        "multiple": {
+          "n": 16,
+          "primary": 0.3770833333333333
+        },
+        "no_reference": {
+          "n": 3,
+          "primary": 0.0
+        },
+        "single": {
+          "n": 91,
+          "primary": 0.5274725274725275
+        }
+      }
+    },
+    "hint_bm25_blend_user_distinct": {
+      "attempted": 1.0,
+      "bytes": 1243.6181818181817,
+      "complete": 0.45454545454545453,
+      "hit1": 0.22727272727272727,
+      "hit6": 0.5272727272727272,
+      "messages": 6.0,
+      "primary": 0.48666666666666664,
+      "reciprocal_rank": 0.3234848484848485,
+      "segment_recall": 0.5139393939393939,
+      "subgroups": {
+        "all_verifiable": {
+          "n": 106,
+          "primary": 0.5050314465408805
+        },
+        "multiple": {
+          "n": 16,
+          "primary": 0.3458333333333333
+        },
+        "no_reference": {
+          "n": 3,
+          "primary": 0.0
+        },
+        "single": {
+          "n": 91,
+          "primary": 0.5274725274725275
+        }
+      }
+    },
+    "hint_bm25_next1_user_distinct": {
+      "attempted": 1.0,
+      "bytes": 1448.8181818181818,
+      "complete": 0.2909090909090909,
+      "hit1": 0.16363636363636364,
+      "hit6": 0.3090909090909091,
+      "messages": 6.0,
+      "primary": 0.3,
+      "reciprocal_rank": 0.22106060606060607,
+      "segment_recall": 0.3090909090909091,
+      "subgroups": {
+        "all_verifiable": {
+          "n": 106,
+          "primary": 0.3113207547169811
+        },
+        "multiple": {
+          "n": 16,
+          "primary": 0.125
+        },
+        "no_reference": {
+          "n": 3,
+          "primary": 0.0
+        },
+        "single": {
+          "n": 91,
+          "primary": 0.34065934065934067
+        }
+      }
+    },
+    "hint_bm25_next_user_user_distinct": {
+      "attempted": 1.0,
+      "bytes": 1267.1454545454546,
+      "complete": 0.2727272727272727,
+      "hit1": 0.16363636363636364,
+      "hit6": 0.2909090909090909,
+      "messages": 6.0,
+      "primary": 0.2818181818181818,
+      "reciprocal_rank": 0.20227272727272727,
+      "segment_recall": 0.2909090909090909,
+      "subgroups": {
+        "all_verifiable": {
+          "n": 106,
+          "primary": 0.29245283018867924
+        },
+        "multiple": {
+          "n": 16,
+          "primary": 0.125
+        },
+        "no_reference": {
+          "n": 3,
+          "primary": 0.0
+        },
+        "single": {
+          "n": 91,
+          "primary": 0.31868131868131866
+        }
+      }
+    },
+    "hint_bm25_rrf10_user": {
+      "attempted": 1.0,
+      "bytes": 1146.3818181818183,
+      "complete": 0.41818181818181815,
+      "hit1": 0.22727272727272727,
+      "hit6": 0.4636363636363636,
+      "messages": 6.0,
+      "primary": 0.4409090909090909,
+      "reciprocal_rank": 0.31212121212121213,
+      "segment_recall": 0.4772727272727273,
+      "subgroups": {
+        "all_verifiable": {
+          "n": 106,
+          "primary": 0.45754716981132076
+        },
+        "multiple": {
+          "n": 16,
+          "primary": 0.34375
+        },
+        "no_reference": {
+          "n": 3,
+          "primary": 0.0
+        },
+        "single": {
+          "n": 91,
+          "primary": 0.4725274725274725
+        }
+      }
+    },
+    "hint_bm25_rrf10_user_distinct": {
+      "attempted": 1.0,
+      "bytes": 1146.3454545454545,
+      "complete": 0.4090909090909091,
+      "hit1": 0.22727272727272727,
+      "hit6": 0.4636363636363636,
+      "messages": 6.0,
+      "primary": 0.43636363636363634,
+      "reciprocal_rank": 0.31212121212121213,
+      "segment_recall": 0.4727272727272727,
+      "subgroups": {
+        "all_verifiable": {
+          "n": 106,
+          "primary": 0.4528301886792453
+        },
+        "multiple": {
+          "n": 16,
+          "primary": 0.3125
+        },
+        "no_reference": {
+          "n": 3,
+          "primary": 0.0
+        },
+        "single": {
+          "n": 91,
+          "primary": 0.4725274725274725
+        }
+      }
+    },
+    "hint_bm25_rrf60_user": {
+      "attempted": 1.0,
+      "bytes": 1193.5363636363636,
+      "complete": 0.41818181818181815,
+      "hit1": 0.20909090909090908,
+      "hit6": 0.4818181818181818,
+      "messages": 6.0,
+      "primary": 0.44575757575757574,
+      "reciprocal_rank": 0.29515151515151516,
+      "segment_recall": 0.4912121212121212,
+      "subgroups": {
+        "all_verifiable": {
+          "n": 106,
+          "primary": 0.46257861635220127
+        },
+        "multiple": {
+          "n": 16,
+          "primary": 0.3145833333333333
+        },
+        "no_reference": {
+          "n": 3,
+          "primary": 0.0
+        },
+        "single": {
+          "n": 91,
+          "primary": 0.4835164835164835
+        }
+      }
+    },
+    "hint_bm25_rrf60_user_distinct": {
+      "attempted": 1.0,
+      "bytes": 1194.2454545454545,
+      "complete": 0.4090909090909091,
+      "hit1": 0.20909090909090908,
+      "hit6": 0.4818181818181818,
+      "messages": 6.0,
+      "primary": 0.4412121212121212,
+      "reciprocal_rank": 0.29515151515151516,
+      "segment_recall": 0.48666666666666664,
+      "subgroups": {
+        "all_verifiable": {
+          "n": 106,
+          "primary": 0.4578616352201258
+        },
+        "multiple": {
+          "n": 16,
+          "primary": 0.2833333333333333
+        },
+        "no_reference": {
+          "n": 3,
+          "primary": 0.0
+        },
+        "single": {
+          "n": 91,
+          "primary": 0.4835164835164835
+        }
+      }
+    },
+    "hint_bm25_user": {
+      "attempted": 1.0,
+      "bytes": 1470.581818181818,
+      "complete": 0.3,
+      "hit1": 0.16363636363636364,
+      "hit6": 0.3090909090909091,
+      "messages": 6.0,
+      "primary": 0.30454545454545456,
+      "reciprocal_rank": 0.22106060606060607,
+      "segment_recall": 0.31363636363636366,
+      "subgroups": {
+        "all_verifiable": {
+          "n": 106,
+          "primary": 0.3160377358490566
+        },
+        "multiple": {
+          "n": 16,
+          "primary": 0.15625
+        },
+        "no_reference": {
+          "n": 3,
+          "primary": 0.0
+        },
+        "single": {
+          "n": 91,
+          "primary": 0.34065934065934067
+        }
+      }
+    },
+    "hint_bm25_user_distinct": {
+      "attempted": 1.0,
+      "bytes": 1474.409090909091,
+      "complete": 0.2909090909090909,
+      "hit1": 0.16363636363636364,
+      "hit6": 0.3090909090909091,
+      "messages": 6.0,
+      "primary": 0.3,
+      "reciprocal_rank": 0.22106060606060607,
+      "segment_recall": 0.3090909090909091,
+      "subgroups": {
+        "all_verifiable": {
+          "n": 106,
+          "primary": 0.3113207547169811
+        },
+        "multiple": {
+          "n": 16,
+          "primary": 0.125
+        },
+        "no_reference": {
+          "n": 3,
+          "primary": 0.0
+        },
+        "single": {
+          "n": 91,
+          "primary": 0.34065934065934067
+        }
+      }
+    },
+    "hybrid_all": {
+      "attempted": 1.0,
+      "bytes": 1240.4818181818182,
+      "complete": 0.2636363636363636,
+      "hit1": 0.12727272727272726,
+      "hit6": 0.3,
+      "messages": 6.0,
+      "primary": 0.2818181818181818,
+      "reciprocal_rank": 0.18954545454545454,
+      "segment_recall": 0.3848484848484849,
+      "subgroups": {
+        "all_verifiable": {
+          "n": 106,
+          "primary": 0.29245283018867924
+        },
+        "multiple": {
+          "n": 16,
+          "primary": 0.3125
+        },
+        "no_reference": {
+          "n": 3,
+          "primary": 0.0
+        },
+        "single": {
+          "n": 91,
+          "primary": 0.2857142857142857
+        }
+      }
+    },
+    "hybrid_distinct": {
+      "attempted": 1.0,
+      "bytes": 1244.1090909090908,
+      "complete": 0.2545454545454545,
+      "hit1": 0.12727272727272726,
+      "hit6": 0.3,
+      "messages": 6.0,
+      "primary": 0.2772727272727273,
+      "reciprocal_rank": 0.18954545454545454,
+      "segment_recall": 0.3848484848484849,
+      "subgroups": {
+        "all_verifiable": {
+          "n": 106,
+          "primary": 0.28773584905660377
+        },
+        "multiple": {
+          "n": 16,
+          "primary": 0.28125
+        },
+        "no_reference": {
+          "n": 3,
+          "primary": 0.0
+        },
+        "single": {
+          "n": 91,
+          "primary": 0.2857142857142857
+        }
+      }
+    },
+    "hybrid_refit_user": {
+      "attempted": 1.0,
+      "bytes": 806.1454545454545,
+      "complete": 0.32727272727272727,
+      "hit1": 0.18181818181818182,
+      "hit6": 0.36363636363636365,
+      "messages": 6.0,
+      "primary": 0.34545454545454546,
+      "reciprocal_rank": 0.2493939393939394,
+      "segment_recall": 0.38181818181818183,
+      "subgroups": {
+        "all_verifiable": {
+          "n": 106,
+          "primary": 0.3584905660377358
+        },
+        "multiple": {
+          "n": 16,
+          "primary": 0.3125
+        },
+        "no_reference": {
+          "n": 3,
+          "primary": 0.0
+        },
+        "single": {
+          "n": 91,
+          "primary": 0.3626373626373626
+        }
+      }
+    },
+    "hybrid_refit_user_distinct": {
+      "attempted": 1.0,
+      "bytes": 807.7545454545455,
+      "complete": 0.3181818181818182,
+      "hit1": 0.18181818181818182,
+      "hit6": 0.36363636363636365,
+      "messages": 6.0,
+      "primary": 0.3409090909090909,
+      "reciprocal_rank": 0.2493939393939394,
+      "segment_recall": 0.37727272727272726,
+      "subgroups": {
+        "all_verifiable": {
+          "n": 106,
+          "primary": 0.35377358490566035
+        },
+        "multiple": {
+          "n": 16,
+          "primary": 0.28125
+        },
+        "no_reference": {
+          "n": 3,
+          "primary": 0.0
+        },
+        "single": {
+          "n": 91,
+          "primary": 0.3626373626373626
+        }
+      }
+    },
+    "hybrid_user": {
+      "attempted": 1.0,
+      "bytes": 897.9090909090909,
+      "complete": 0.33636363636363636,
+      "hit1": 0.20909090909090908,
+      "hit6": 0.37272727272727274,
+      "messages": 6.0,
+      "primary": 0.35454545454545455,
+      "reciprocal_rank": 0.26181818181818184,
+      "segment_recall": 0.39090909090909093,
+      "subgroups": {
+        "all_verifiable": {
+          "n": 106,
+          "primary": 0.36792452830188677
+        },
+        "multiple": {
+          "n": 16,
+          "primary": 0.3125
+        },
+        "no_reference": {
+          "n": 3,
+          "primary": 0.0
+        },
+        "single": {
+          "n": 91,
+          "primary": 0.37362637362637363
+        }
+      }
+    },
+    "hybrid_user_distinct": {
+      "attempted": 1.0,
+      "bytes": 901.0,
+      "complete": 0.32727272727272727,
+      "hit1": 0.20909090909090908,
+      "hit6": 0.37272727272727274,
+      "messages": 6.0,
+      "primary": 0.35,
+      "reciprocal_rank": 0.26181818181818184,
+      "segment_recall": 0.38636363636363635,
+      "subgroups": {
+        "all_verifiable": {
+          "n": 106,
+          "primary": 0.3632075471698113
+        },
+        "multiple": {
+          "n": 16,
+          "primary": 0.28125
+        },
+        "no_reference": {
+          "n": 3,
+          "primary": 0.0
+        },
+        "single": {
+          "n": 91,
+          "primary": 0.37362637362637363
+        }
+      }
+    },
+    "joined_bm25_blend_next1_user_distinct": {
+      "attempted": 1.0,
+      "bytes": 1223.8545454545454,
+      "complete": 0.43636363636363634,
+      "hit1": 0.22727272727272727,
+      "hit6": 0.4818181818181818,
+      "messages": 6.0,
+      "primary": 0.4563636363636364,
+      "reciprocal_rank": 0.3275757575757576,
+      "segment_recall": 0.47454545454545455,
+      "subgroups": {
+        "all_verifiable": {
+          "n": 106,
+          "primary": 0.47358490566037736
+        },
+        "multiple": {
+          "n": 16,
+          "primary": 0.325
+        },
+        "no_reference": {
+          "n": 3,
+          "primary": 0.0
+        },
+        "single": {
+          "n": 91,
+          "primary": 0.4945054945054945
+        }
+      }
+    },
+    "joined_bm25_blend_next_user_user_distinct": {
+      "attempted": 1.0,
+      "bytes": 1154.909090909091,
+      "complete": 0.4090909090909091,
+      "hit1": 0.22727272727272727,
+      "hit6": 0.45454545454545453,
+      "messages": 6.0,
+      "primary": 0.4318181818181818,
+      "reciprocal_rank": 0.3004545454545454,
+      "segment_recall": 0.4409090909090909,
+      "subgroups": {
+        "all_verifiable": {
+          "n": 106,
+          "primary": 0.4481132075471698
+        },
+        "multiple": {
+          "n": 16,
+          "primary": 0.28125
+        },
+        "no_reference": {
+          "n": 3,
+          "primary": 0.0
+        },
+        "single": {
+          "n": 91,
+          "primary": 0.4725274725274725
+        }
+      }
+    },
+    "joined_bm25_blend_user": {
+      "attempted": 1.0,
+      "bytes": 1209.090909090909,
+      "complete": 0.4636363636363636,
+      "hit1": 0.22727272727272727,
+      "hit6": 0.5,
+      "messages": 6.0,
+      "primary": 0.4790909090909091,
+      "reciprocal_rank": 0.3306060606060606,
+      "segment_recall": 0.4972727272727273,
+      "subgroups": {
+        "all_verifiable": {
+          "n": 106,
+          "primary": 0.4971698113207547
+        },
+        "multiple": {
+          "n": 16,
+          "primary": 0.35625
+        },
+        "no_reference": {
+          "n": 3,
+          "primary": 0.0
+        },
+        "single": {
+          "n": 91,
+          "primary": 0.5164835164835165
+        }
+      }
+    },
+    "joined_bm25_blend_user_distinct": {
+      "attempted": 1.0,
+      "bytes": 1215.4818181818182,
+      "complete": 0.45454545454545453,
+      "hit1": 0.22727272727272727,
+      "hit6": 0.5,
+      "messages": 6.0,
+      "primary": 0.47454545454545455,
+      "reciprocal_rank": 0.3306060606060606,
+      "segment_recall": 0.49272727272727274,
+      "subgroups": {
+        "all_verifiable": {
+          "n": 106,
+          "primary": 0.49245283018867925
+        },
+        "multiple": {
+          "n": 16,
+          "primary": 0.325
+        },
+        "no_reference": {
+          "n": 3,
+          "primary": 0.0
+        },
+        "single": {
+          "n": 91,
+          "primary": 0.5164835164835165
+        }
+      }
+    },
+    "joined_bm25_next1_user_distinct": {
+      "attempted": 1.0,
+      "bytes": 1471.5545454545454,
+      "complete": 0.3181818181818182,
+      "hit1": 0.16363636363636364,
+      "hit6": 0.33636363636363636,
+      "messages": 6.0,
+      "primary": 0.32727272727272727,
+      "reciprocal_rank": 0.23393939393939395,
+      "segment_recall": 0.33636363636363636,
+      "subgroups": {
+        "all_verifiable": {
+          "n": 106,
+          "primary": 0.33962264150943394
+        },
+        "multiple": {
+          "n": 16,
+          "primary": 0.125
+        },
+        "no_reference": {
+          "n": 3,
+          "primary": 0.0
+        },
+        "single": {
+          "n": 91,
+          "primary": 0.37362637362637363
+        }
+      }
+    },
+    "joined_bm25_next_user_user_distinct": {
+      "attempted": 1.0,
+      "bytes": 1325.209090909091,
+      "complete": 0.2818181818181818,
+      "hit1": 0.16363636363636364,
+      "hit6": 0.3,
+      "messages": 6.0,
+      "primary": 0.2909090909090909,
+      "reciprocal_rank": 0.2062121212121212,
+      "segment_recall": 0.3,
+      "subgroups": {
+        "all_verifiable": {
+          "n": 106,
+          "primary": 0.3018867924528302
+        },
+        "multiple": {
+          "n": 16,
+          "primary": 0.125
+        },
+        "no_reference": {
+          "n": 3,
+          "primary": 0.0
+        },
+        "single": {
+          "n": 91,
+          "primary": 0.32967032967032966
+        }
+      }
+    },
+    "joined_bm25_rrf10_user": {
+      "attempted": 1.0,
+      "bytes": 1149.081818181818,
+      "complete": 0.45454545454545453,
+      "hit1": 0.24545454545454545,
+      "hit6": 0.5,
+      "messages": 6.0,
+      "primary": 0.47454545454545455,
+      "reciprocal_rank": 0.343030303030303,
+      "segment_recall": 0.510909090909091,
+      "subgroups": {
+        "all_verifiable": {
+          "n": 106,
+          "primary": 0.49245283018867925
+        },
+        "multiple": {
+          "n": 16,
+          "primary": 0.3875
+        },
+        "no_reference": {
+          "n": 3,
+          "primary": 0.0
+        },
+        "single": {
+          "n": 91,
+          "primary": 0.5054945054945055
+        }
+      }
+    },
+    "joined_bm25_rrf10_user_distinct": {
+      "attempted": 1.0,
+      "bytes": 1149.2545454545455,
+      "complete": 0.44545454545454544,
+      "hit1": 0.24545454545454545,
+      "hit6": 0.5,
+      "messages": 6.0,
+      "primary": 0.47000000000000003,
+      "reciprocal_rank": 0.343030303030303,
+      "segment_recall": 0.5063636363636363,
+      "subgroups": {
+        "all_verifiable": {
+          "n": 106,
+          "primary": 0.4877358490566038
+        },
+        "multiple": {
+          "n": 16,
+          "primary": 0.35625
+        },
+        "no_reference": {
+          "n": 3,
+          "primary": 0.0
+        },
+        "single": {
+          "n": 91,
+          "primary": 0.5054945054945055
+        }
+      }
+    },
+    "joined_bm25_rrf60_user": {
+      "attempted": 1.0,
+      "bytes": 1111.490909090909,
+      "complete": 0.39090909090909093,
+      "hit1": 0.20909090909090908,
+      "hit6": 0.45454545454545453,
+      "messages": 6.0,
+      "primary": 0.41848484848484846,
+      "reciprocal_rank": 0.2975757575757576,
+      "segment_recall": 0.46393939393939393,
+      "subgroups": {
+        "all_verifiable": {
+          "n": 106,
+          "primary": 0.4342767295597484
+        },
+        "multiple": {
+          "n": 16,
+          "primary": 0.3770833333333333
+        },
+        "no_reference": {
+          "n": 3,
+          "primary": 0.0
+        },
+        "single": {
+          "n": 91,
+          "primary": 0.43956043956043955
+        }
+      }
+    },
+    "joined_bm25_rrf60_user_distinct": {
+      "attempted": 1.0,
+      "bytes": 1109.4545454545455,
+      "complete": 0.38181818181818183,
+      "hit1": 0.20909090909090908,
+      "hit6": 0.45454545454545453,
+      "messages": 6.0,
+      "primary": 0.41393939393939394,
+      "reciprocal_rank": 0.2975757575757576,
+      "segment_recall": 0.45939393939393935,
+      "subgroups": {
+        "all_verifiable": {
+          "n": 106,
+          "primary": 0.4295597484276729
+        },
+        "multiple": {
+          "n": 16,
+          "primary": 0.3458333333333333
+        },
+        "no_reference": {
+          "n": 3,
+          "primary": 0.0
+        },
+        "single": {
+          "n": 91,
+          "primary": 0.43956043956043955
+        }
+      }
+    },
+    "joined_bm25_user": {
+      "attempted": 1.0,
+      "bytes": 1541.1818181818182,
+      "complete": 0.36363636363636365,
+      "hit1": 0.16363636363636364,
+      "hit6": 0.37272727272727274,
+      "messages": 6.0,
+      "primary": 0.36818181818181817,
+      "reciprocal_rank": 0.24,
+      "segment_recall": 0.37727272727272726,
+      "subgroups": {
+        "all_verifiable": {
+          "n": 106,
+          "primary": 0.38207547169811323
+        },
+        "multiple": {
+          "n": 16,
+          "primary": 0.15625
+        },
+        "no_reference": {
+          "n": 3,
+          "primary": 0.0
+        },
+        "single": {
+          "n": 91,
+          "primary": 0.4175824175824176
+        }
+      }
+    },
+    "joined_bm25_user_distinct": {
+      "attempted": 1.0,
+      "bytes": 1548.290909090909,
+      "complete": 0.35454545454545455,
+      "hit1": 0.16363636363636364,
+      "hit6": 0.37272727272727274,
+      "messages": 6.0,
+      "primary": 0.36363636363636365,
+      "reciprocal_rank": 0.24,
+      "segment_recall": 0.37272727272727274,
+      "subgroups": {
+        "all_verifiable": {
+          "n": 106,
+          "primary": 0.37735849056603776
+        },
+        "multiple": {
+          "n": 16,
+          "primary": 0.125
+        },
+        "no_reference": {
+          "n": 3,
+          "primary": 0.0
+        },
+        "single": {
+          "n": 91,
+          "primary": 0.4175824175824176
+        }
+      }
+    },
+    "joined_tfidf_blend_user": {
+      "attempted": 1.0,
+      "bytes": 913.3272727272728,
+      "complete": 0.4,
+      "hit1": 0.21818181818181817,
+      "hit6": 0.42727272727272725,
+      "messages": 6.0,
+      "primary": 0.41212121212121217,
+      "reciprocal_rank": 0.2927272727272728,
+      "segment_recall": 0.4303030303030303,
+      "subgroups": {
+        "all_verifiable": {
+          "n": 106,
+          "primary": 0.4276729559748428
+        },
+        "multiple": {
+          "n": 16,
+          "primary": 0.3333333333333333
+        },
+        "no_reference": {
+          "n": 3,
+          "primary": 0.0
+        },
+        "single": {
+          "n": 91,
+          "primary": 0.43956043956043955
+        }
+      }
+    },
+    "joined_tfidf_blend_user_distinct": {
+      "attempted": 1.0,
+      "bytes": 914.1909090909091,
+      "complete": 0.39090909090909093,
+      "hit1": 0.21818181818181817,
+      "hit6": 0.42727272727272725,
+      "messages": 6.0,
+      "primary": 0.4075757575757576,
+      "reciprocal_rank": 0.2927272727272728,
+      "segment_recall": 0.4257575757575758,
+      "subgroups": {
+        "all_verifiable": {
+          "n": 106,
+          "primary": 0.4229559748427673
+        },
+        "multiple": {
+          "n": 16,
+          "primary": 0.3020833333333333
+        },
+        "no_reference": {
+          "n": 3,
+          "primary": 0.0
+        },
+        "single": {
+          "n": 91,
+          "primary": 0.43956043956043955
+        }
+      }
+    },
+    "joined_tfidf_rrf10_user": {
+      "attempted": 1.0,
+      "bytes": 854.1363636363636,
+      "complete": 0.38181818181818183,
+      "hit1": 0.20909090909090908,
+      "hit6": 0.4090909090909091,
+      "messages": 6.0,
+      "primary": 0.39545454545454545,
+      "reciprocal_rank": 0.29,
+      "segment_recall": 0.4318181818181818,
+      "subgroups": {
+        "all_verifiable": {
+          "n": 106,
+          "primary": 0.41037735849056606
+        },
+        "multiple": {
+          "n": 16,
+          "primary": 0.28125
+        },
+        "no_reference": {
+          "n": 3,
+          "primary": 0.0
+        },
+        "single": {
+          "n": 91,
+          "primary": 0.42857142857142855
+        }
+      }
+    },
+    "joined_tfidf_rrf10_user_distinct": {
+      "attempted": 1.0,
+      "bytes": 854.5090909090909,
+      "complete": 0.37272727272727274,
+      "hit1": 0.20909090909090908,
+      "hit6": 0.4090909090909091,
+      "messages": 6.0,
+      "primary": 0.39090909090909093,
+      "reciprocal_rank": 0.29,
+      "segment_recall": 0.42727272727272725,
+      "subgroups": {
+        "all_verifiable": {
+          "n": 106,
+          "primary": 0.4056603773584906
+        },
+        "multiple": {
+          "n": 16,
+          "primary": 0.25
+        },
+        "no_reference": {
+          "n": 3,
+          "primary": 0.0
+        },
+        "single": {
+          "n": 91,
+          "primary": 0.42857142857142855
+        }
+      }
+    },
+    "joined_tfidf_rrf60_user": {
+      "attempted": 1.0,
+      "bytes": 890.8636363636364,
+      "complete": 0.39090909090909093,
+      "hit1": 0.2,
+      "hit6": 0.42727272727272725,
+      "messages": 6.0,
+      "primary": 0.4075757575757576,
+      "reciprocal_rank": 0.27166666666666667,
+      "segment_recall": 0.44393939393939397,
+      "subgroups": {
+        "all_verifiable": {
+          "n": 106,
+          "primary": 0.4229559748427673
+        },
+        "multiple": {
+          "n": 16,
+          "primary": 0.3020833333333333
+        },
+        "no_reference": {
+          "n": 3,
+          "primary": 0.0
+        },
+        "single": {
+          "n": 91,
+          "primary": 0.43956043956043955
+        }
+      }
+    },
+    "joined_tfidf_rrf60_user_distinct": {
+      "attempted": 1.0,
+      "bytes": 890.4090909090909,
+      "complete": 0.38181818181818183,
+      "hit1": 0.2,
+      "hit6": 0.42727272727272725,
+      "messages": 6.0,
+      "primary": 0.40303030303030307,
+      "reciprocal_rank": 0.27166666666666667,
+      "segment_recall": 0.4393939393939394,
+      "subgroups": {
+        "all_verifiable": {
+          "n": 106,
+          "primary": 0.41823899371069184
+        },
+        "multiple": {
+          "n": 16,
+          "primary": 0.2708333333333333
+        },
+        "no_reference": {
+          "n": 3,
+          "primary": 0.0
+        },
+        "single": {
+          "n": 91,
+          "primary": 0.43956043956043955
+        }
+      }
+    },
+    "joined_tfidf_user": {
+      "attempted": 1.0,
+      "bytes": 894.8818181818182,
+      "complete": 0.2727272727272727,
+      "hit1": 0.14545454545454545,
+      "hit6": 0.2727272727272727,
+      "messages": 6.0,
+      "primary": 0.2727272727272727,
+      "reciprocal_rank": 0.19196969696969698,
+      "segment_recall": 0.2818181818181818,
+      "subgroups": {
+        "all_verifiable": {
+          "n": 106,
+          "primary": 0.2830188679245283
+        },
+        "multiple": {
+          "n": 16,
+          "primary": 0.125
+        },
+        "no_reference": {
+          "n": 3,
+          "primary": 0.0
+        },
+        "single": {
+          "n": 91,
+          "primary": 0.3076923076923077
+        }
+      }
+    },
+    "joined_tfidf_user_distinct": {
+      "attempted": 1.0,
+      "bytes": 900.4454545454546,
+      "complete": 0.2636363636363636,
+      "hit1": 0.14545454545454545,
+      "hit6": 0.2727272727272727,
+      "messages": 6.0,
+      "primary": 0.2681818181818182,
+      "reciprocal_rank": 0.19196969696969698,
+      "segment_recall": 0.2772727272727273,
+      "subgroups": {
+        "all_verifiable": {
+          "n": 106,
+          "primary": 0.2783018867924528
+        },
+        "multiple": {
+          "n": 16,
+          "primary": 0.09375
+        },
+        "no_reference": {
+          "n": 3,
+          "primary": 0.0
+        },
+        "single": {
+          "n": 91,
+          "primary": 0.3076923076923077
+        }
+      }
+    },
+    "lexical_blend_all": {
+      "attempted": 1.0,
+      "bytes": 1220.290909090909,
+      "complete": 0.22727272727272727,
+      "hit1": 0.03636363636363636,
+      "hit6": 0.23636363636363636,
+      "messages": 6.0,
+      "primary": 0.2318181818181818,
+      "reciprocal_rank": 0.11348484848484848,
+      "segment_recall": 0.35,
+      "subgroups": {
+        "all_verifiable": {
+          "n": 106,
+          "primary": 0.24056603773584906
+        },
+        "multiple": {
+          "n": 16,
+          "primary": 0.21875
+        },
+        "no_reference": {
+          "n": 3,
+          "primary": 0.0
+        },
+        "single": {
+          "n": 91,
+          "primary": 0.24175824175824176
+        }
+      }
+    },
+    "lexical_blend_distinct": {
+      "attempted": 1.0,
+      "bytes": 1220.4363636363637,
+      "complete": 0.21818181818181817,
+      "hit1": 0.03636363636363636,
+      "hit6": 0.23636363636363636,
+      "messages": 6.0,
+      "primary": 0.22727272727272727,
+      "reciprocal_rank": 0.11424242424242424,
+      "segment_recall": 0.35,
+      "subgroups": {
+        "all_verifiable": {
+          "n": 106,
+          "primary": 0.2358490566037736
+        },
+        "multiple": {
+          "n": 16,
+          "primary": 0.1875
+        },
+        "no_reference": {
+          "n": 3,
+          "primary": 0.0
+        },
+        "single": {
+          "n": 91,
+          "primary": 0.24175824175824176
+        }
+      }
+    },
+    "lexical_blend_user": {
+      "attempted": 1.0,
+      "bytes": 870.1636363636363,
+      "complete": 0.3,
+      "hit1": 0.14545454545454545,
+      "hit6": 0.3090909090909091,
+      "messages": 6.0,
+      "primary": 0.30454545454545456,
+      "reciprocal_rank": 0.20575757575757575,
+      "segment_recall": 0.33181818181818185,
+      "subgroups": {
+        "all_verifiable": {
+          "n": 106,
+          "primary": 0.3160377358490566
+        },
+        "multiple": {
+          "n": 16,
+          "primary": 0.21875
+        },
+        "no_reference": {
+          "n": 3,
+          "primary": 0.0
+        },
+        "single": {
+          "n": 91,
+          "primary": 0.32967032967032966
+        }
+      }
+    },
+    "lexical_blend_user_distinct": {
+      "attempted": 1.0,
+      "bytes": 880.9272727272727,
+      "complete": 0.2909090909090909,
+      "hit1": 0.14545454545454545,
+      "hit6": 0.3090909090909091,
+      "messages": 6.0,
+      "primary": 0.3,
+      "reciprocal_rank": 0.20575757575757575,
+      "segment_recall": 0.32727272727272727,
+      "subgroups": {
+        "all_verifiable": {
+          "n": 106,
+          "primary": 0.3113207547169811
+        },
+        "multiple": {
+          "n": 16,
+          "primary": 0.1875
+        },
+        "no_reference": {
+          "n": 3,
+          "primary": 0.0
+        },
+        "single": {
+          "n": 91,
+          "primary": 0.32967032967032966
+        }
+      }
+    },
+    "minilm_all": {
+      "attempted": 1.0,
+      "bytes": 1349.7454545454545,
+      "complete": 0.24545454545454545,
+      "hit1": 0.14545454545454545,
+      "hit6": 0.2909090909090909,
+      "messages": 6.0,
+      "primary": 0.2681818181818182,
+      "reciprocal_rank": 0.2056060606060606,
+      "segment_recall": 0.33636363636363636,
+      "subgroups": {
+        "all_verifiable": {
+          "n": 106,
+          "primary": 0.2783018867924528
+        },
+        "multiple": {
+          "n": 16,
+          "primary": 0.21875
+        },
+        "no_reference": {
+          "n": 3,
+          "primary": 0.0
+        },
+        "single": {
+          "n": 91,
+          "primary": 0.2857142857142857
+        }
+      }
+    },
+    "minilm_distinct": {
+      "attempted": 1.0,
+      "bytes": 1350.8090909090909,
+      "complete": 0.24545454545454545,
+      "hit1": 0.14545454545454545,
+      "hit6": 0.2909090909090909,
+      "messages": 6.0,
+      "primary": 0.2681818181818182,
+      "reciprocal_rank": 0.2056060606060606,
+      "segment_recall": 0.33636363636363636,
+      "subgroups": {
+        "all_verifiable": {
+          "n": 106,
+          "primary": 0.2783018867924528
+        },
+        "multiple": {
+          "n": 16,
+          "primary": 0.21875
+        },
+        "no_reference": {
+          "n": 3,
+          "primary": 0.0
+        },
+        "single": {
+          "n": 91,
+          "primary": 0.2857142857142857
+        }
+      }
+    },
+    "minilm_user": {
+      "attempted": 1.0,
+      "bytes": 757.2818181818182,
+      "complete": 0.2545454545454545,
+      "hit1": 0.17272727272727273,
+      "hit6": 0.3,
+      "messages": 6.0,
+      "primary": 0.2772727272727273,
+      "reciprocal_rank": 0.22833333333333333,
+      "segment_recall": 0.32272727272727275,
+      "subgroups": {
+        "all_verifiable": {
+          "n": 106,
+          "primary": 0.28773584905660377
+        },
+        "multiple": {
+          "n": 16,
+          "primary": 0.21875
+        },
+        "no_reference": {
+          "n": 3,
+          "primary": 0.0
+        },
+        "single": {
+          "n": 91,
+          "primary": 0.2967032967032967
+        }
+      }
+    },
+    "minilm_user_distinct": {
+      "attempted": 1.0,
+      "bytes": 756.4454545454546,
+      "complete": 0.2545454545454545,
+      "hit1": 0.17272727272727273,
+      "hit6": 0.3,
+      "messages": 6.0,
+      "primary": 0.2772727272727273,
+      "reciprocal_rank": 0.22833333333333333,
+      "segment_recall": 0.32272727272727275,
+      "subgroups": {
+        "all_verifiable": {
+          "n": 106,
+          "primary": 0.28773584905660377
+        },
+        "multiple": {
+          "n": 16,
+          "primary": 0.21875
+        },
+        "no_reference": {
+          "n": 3,
+          "primary": 0.0
+        },
+        "single": {
+          "n": 91,
+          "primary": 0.2967032967032967
+        }
+      }
+    },
+    "paired_bm25_blend_user": {
+      "attempted": 1.0,
+      "bytes": 1171.6727272727273,
+      "complete": 0.43636363636363634,
+      "hit1": 0.23636363636363636,
+      "hit6": 0.4818181818181818,
+      "messages": 6.0,
+      "primary": 0.4590909090909091,
+      "reciprocal_rank": 0.3322727272727272,
+      "segment_recall": 0.4863636363636364,
+      "subgroups": {
+        "all_verifiable": {
+          "n": 106,
+          "primary": 0.47641509433962265
+        },
+        "multiple": {
+          "n": 16,
+          "primary": 0.40625
+        },
+        "no_reference": {
+          "n": 3,
+          "primary": 0.0
+        },
+        "single": {
+          "n": 91,
+          "primary": 0.4835164835164835
+        }
+      }
+    },
+    "paired_bm25_blend_user_distinct": {
+      "attempted": 1.0,
+      "bytes": 1169.409090909091,
+      "complete": 0.42727272727272725,
+      "hit1": 0.23636363636363636,
+      "hit6": 0.4818181818181818,
+      "messages": 6.0,
+      "primary": 0.45454545454545453,
+      "reciprocal_rank": 0.3322727272727272,
+      "segment_recall": 0.4818181818181818,
+      "subgroups": {
+        "all_verifiable": {
+          "n": 106,
+          "primary": 0.4716981132075472
+        },
+        "multiple": {
+          "n": 16,
+          "primary": 0.375
+        },
+        "no_reference": {
+          "n": 3,
+          "primary": 0.0
+        },
+        "single": {
+          "n": 91,
+          "primary": 0.4835164835164835
+        }
+      }
+    },
+    "paired_bm25_rrf10_user": {
+      "attempted": 1.0,
+      "bytes": 1153.8090909090909,
+      "complete": 0.41818181818181815,
+      "hit1": 0.24545454545454545,
+      "hit6": 0.4636363636363636,
+      "messages": 6.0,
+      "primary": 0.4409090909090909,
+      "reciprocal_rank": 0.3290909090909091,
+      "segment_recall": 0.4681818181818182,
+      "subgroups": {
+        "all_verifiable": {
+          "n": 106,
+          "primary": 0.45754716981132076
+        },
+        "multiple": {
+          "n": 16,
+          "primary": 0.40625
+        },
+        "no_reference": {
+          "n": 3,
+          "primary": 0.0
+        },
+        "single": {
+          "n": 91,
+          "primary": 0.46153846153846156
+        }
+      }
+    },
+    "paired_bm25_rrf10_user_distinct": {
+      "attempted": 1.0,
+      "bytes": 1155.418181818182,
+      "complete": 0.4090909090909091,
+      "hit1": 0.24545454545454545,
+      "hit6": 0.4636363636363636,
+      "messages": 6.0,
+      "primary": 0.43636363636363634,
+      "reciprocal_rank": 0.3290909090909091,
+      "segment_recall": 0.4636363636363636,
+      "subgroups": {
+        "all_verifiable": {
+          "n": 106,
+          "primary": 0.4528301886792453
+        },
+        "multiple": {
+          "n": 16,
+          "primary": 0.375
+        },
+        "no_reference": {
+          "n": 3,
+          "primary": 0.0
+        },
+        "single": {
+          "n": 91,
+          "primary": 0.46153846153846156
+        }
+      }
+    },
+    "paired_bm25_rrf60_user": {
+      "attempted": 1.0,
+      "bytes": 1135.1181818181817,
+      "complete": 0.39090909090909093,
+      "hit1": 0.2,
+      "hit6": 0.45454545454545453,
+      "messages": 6.0,
+      "primary": 0.42121212121212126,
+      "reciprocal_rank": 0.2963636363636364,
+      "segment_recall": 0.4484848484848485,
+      "subgroups": {
+        "all_verifiable": {
+          "n": 106,
+          "primary": 0.4371069182389937
+        },
+        "multiple": {
+          "n": 16,
+          "primary": 0.3958333333333333
+        },
+        "no_reference": {
+          "n": 3,
+          "primary": 0.0
+        },
+        "single": {
+          "n": 91,
+          "primary": 0.43956043956043955
+        }
+      }
+    },
+    "paired_bm25_rrf60_user_distinct": {
+      "attempted": 1.0,
+      "bytes": 1131.6909090909091,
+      "complete": 0.38181818181818183,
+      "hit1": 0.2,
+      "hit6": 0.45454545454545453,
+      "messages": 6.0,
+      "primary": 0.4166666666666667,
+      "reciprocal_rank": 0.2963636363636364,
+      "segment_recall": 0.44393939393939397,
+      "subgroups": {
+        "all_verifiable": {
+          "n": 106,
+          "primary": 0.43238993710691825
+        },
+        "multiple": {
+          "n": 16,
+          "primary": 0.3645833333333333
+        },
+        "no_reference": {
+          "n": 3,
+          "primary": 0.0
+        },
+        "single": {
+          "n": 91,
+          "primary": 0.43956043956043955
+        }
+      }
+    },
+    "paired_bm25_user": {
+      "attempted": 1.0,
+      "bytes": 1592.3272727272727,
+      "complete": 0.3181818181818182,
+      "hit1": 0.2,
+      "hit6": 0.35454545454545455,
+      "messages": 6.0,
+      "primary": 0.33636363636363636,
+      "reciprocal_rank": 0.2536363636363636,
+      "segment_recall": 0.35454545454545455,
+      "subgroups": {
+        "all_verifiable": {
+          "n": 106,
+          "primary": 0.3490566037735849
+        },
+        "multiple": {
+          "n": 16,
+          "primary": 0.25
+        },
+        "no_reference": {
+          "n": 3,
+          "primary": 0.0
+        },
+        "single": {
+          "n": 91,
+          "primary": 0.3626373626373626
+        }
+      }
+    },
+    "paired_bm25_user_distinct": {
+      "attempted": 1.0,
+      "bytes": 1598.8818181818183,
+      "complete": 0.3090909090909091,
+      "hit1": 0.2,
+      "hit6": 0.35454545454545455,
+      "messages": 6.0,
+      "primary": 0.33181818181818185,
+      "reciprocal_rank": 0.2536363636363636,
+      "segment_recall": 0.35,
+      "subgroups": {
+        "all_verifiable": {
+          "n": 106,
+          "primary": 0.3443396226415094
+        },
+        "multiple": {
+          "n": 16,
+          "primary": 0.21875
+        },
+        "no_reference": {
+          "n": 3,
+          "primary": 0.0
+        },
+        "single": {
+          "n": 91,
+          "primary": 0.3626373626373626
+        }
+      }
+    },
+    "paired_minilm_next_user_user_distinct": {
+      "attempted": 1.0,
+      "bytes": 880.5818181818182,
+      "complete": 0.2545454545454545,
+      "hit1": 0.21818181818181817,
+      "hit6": 0.3090909090909091,
+      "messages": 6.0,
+      "primary": 0.2818181818181818,
+      "reciprocal_rank": 0.2462121212121212,
+      "segment_recall": 0.2909090909090909,
+      "subgroups": {
+        "all_verifiable": {
+          "n": 106,
+          "primary": 0.29245283018867924
+        },
+        "multiple": {
+          "n": 16,
+          "primary": 0.25
+        },
+        "no_reference": {
+          "n": 3,
+          "primary": 0.0
+        },
+        "single": {
+          "n": 91,
+          "primary": 0.2967032967032967
+        }
+      }
+    },
+    "paired_minilm_user": {
+      "attempted": 1.0,
+      "bytes": 887.0818181818182,
+      "complete": 0.3090909090909091,
+      "hit1": 0.21818181818181817,
+      "hit6": 0.38181818181818183,
+      "messages": 6.0,
+      "primary": 0.34272727272727277,
+      "reciprocal_rank": 0.2686363636363636,
+      "segment_recall": 0.3790909090909091,
+      "subgroups": {
+        "all_verifiable": {
+          "n": 106,
+          "primary": 0.3556603773584906
+        },
+        "multiple": {
+          "n": 16,
+          "primary": 0.29375
+        },
+        "no_reference": {
+          "n": 3,
+          "primary": 0.0
+        },
+        "single": {
+          "n": 91,
+          "primary": 0.3626373626373626
+        }
+      }
+    },
+    "paired_minilm_user_distinct": {
+      "attempted": 1.0,
+      "bytes": 884.0727272727273,
+      "complete": 0.3090909090909091,
+      "hit1": 0.21818181818181817,
+      "hit6": 0.38181818181818183,
+      "messages": 6.0,
+      "primary": 0.34272727272727277,
+      "reciprocal_rank": 0.2690909090909091,
+      "segment_recall": 0.3790909090909091,
+      "subgroups": {
+        "all_verifiable": {
+          "n": 106,
+          "primary": 0.3556603773584906
+        },
+        "multiple": {
+          "n": 16,
+          "primary": 0.29375
+        },
+        "no_reference": {
+          "n": 3,
+          "primary": 0.0
+        },
+        "single": {
+          "n": 91,
+          "primary": 0.3626373626373626
+        }
+      }
+    },
+    "paired_tfidf_blend_user": {
+      "attempted": 1.0,
+      "bytes": 874.5545454545454,
+      "complete": 0.4090909090909091,
+      "hit1": 0.2,
+      "hit6": 0.44545454545454544,
+      "messages": 6.0,
+      "primary": 0.42727272727272725,
+      "reciprocal_rank": 0.2903030303030303,
+      "segment_recall": 0.4636363636363636,
+      "subgroups": {
+        "all_verifiable": {
+          "n": 106,
+          "primary": 0.44339622641509435
+        },
+        "multiple": {
+          "n": 16,
+          "primary": 0.3125
+        },
+        "no_reference": {
+          "n": 3,
+          "primary": 0.0
+        },
+        "single": {
+          "n": 91,
+          "primary": 0.46153846153846156
+        }
+      }
+    },
+    "paired_tfidf_blend_user_distinct": {
+      "attempted": 1.0,
+      "bytes": 869.8636363636364,
+      "complete": 0.4,
+      "hit1": 0.2,
+      "hit6": 0.44545454545454544,
+      "messages": 6.0,
+      "primary": 0.42272727272727273,
+      "reciprocal_rank": 0.2903030303030303,
+      "segment_recall": 0.4590909090909091,
+      "subgroups": {
+        "all_verifiable": {
+          "n": 106,
+          "primary": 0.4386792452830189
+        },
+        "multiple": {
+          "n": 16,
+          "primary": 0.28125
+        },
+        "no_reference": {
+          "n": 3,
+          "primary": 0.0
+        },
+        "single": {
+          "n": 91,
+          "primary": 0.46153846153846156
+        }
+      }
+    },
+    "paired_tfidf_rrf10_user": {
+      "attempted": 1.0,
+      "bytes": 846.5272727272727,
+      "complete": 0.4,
+      "hit1": 0.24545454545454545,
+      "hit6": 0.44545454545454544,
+      "messages": 6.0,
+      "primary": 0.42272727272727273,
+      "reciprocal_rank": 0.3127272727272727,
+      "segment_recall": 0.45,
+      "subgroups": {
+        "all_verifiable": {
+          "n": 106,
+          "primary": 0.4386792452830189
+        },
+        "multiple": {
+          "n": 16,
+          "primary": 0.34375
+        },
+        "no_reference": {
+          "n": 3,
+          "primary": 0.0
+        },
+        "single": {
+          "n": 91,
+          "primary": 0.45054945054945056
+        }
+      }
+    },
+    "paired_tfidf_rrf10_user_distinct": {
+      "attempted": 1.0,
+      "bytes": 841.5727272727273,
+      "complete": 0.39090909090909093,
+      "hit1": 0.24545454545454545,
+      "hit6": 0.44545454545454544,
+      "messages": 6.0,
+      "primary": 0.41818181818181815,
+      "reciprocal_rank": 0.3127272727272727,
+      "segment_recall": 0.44545454545454544,
+      "subgroups": {
+        "all_verifiable": {
+          "n": 106,
+          "primary": 0.4339622641509434
+        },
+        "multiple": {
+          "n": 16,
+          "primary": 0.3125
+        },
+        "no_reference": {
+          "n": 3,
+          "primary": 0.0
+        },
+        "single": {
+          "n": 91,
+          "primary": 0.45054945054945056
+        }
+      }
+    },
+    "paired_tfidf_rrf60_user": {
+      "attempted": 1.0,
+      "bytes": 869.4181818181818,
+      "complete": 0.33636363636363636,
+      "hit1": 0.20909090909090908,
+      "hit6": 0.38181818181818183,
+      "messages": 6.0,
+      "primary": 0.35909090909090907,
+      "reciprocal_rank": 0.2733333333333333,
+      "segment_recall": 0.41363636363636364,
+      "subgroups": {
+        "all_verifiable": {
+          "n": 106,
+          "primary": 0.37264150943396224
+        },
+        "multiple": {
+          "n": 16,
+          "primary": 0.34375
+        },
+        "no_reference": {
+          "n": 3,
+          "primary": 0.0
+        },
+        "single": {
+          "n": 91,
+          "primary": 0.37362637362637363
+        }
+      }
+    },
+    "paired_tfidf_rrf60_user_distinct": {
+      "attempted": 1.0,
+      "bytes": 866.9636363636364,
+      "complete": 0.32727272727272727,
+      "hit1": 0.20909090909090908,
+      "hit6": 0.38181818181818183,
+      "messages": 6.0,
+      "primary": 0.35454545454545455,
+      "reciprocal_rank": 0.2733333333333333,
+      "segment_recall": 0.4090909090909091,
+      "subgroups": {
+        "all_verifiable": {
+          "n": 106,
+          "primary": 0.36792452830188677
+        },
+        "multiple": {
+          "n": 16,
+          "primary": 0.3125
+        },
+        "no_reference": {
+          "n": 3,
+          "primary": 0.0
+        },
+        "single": {
+          "n": 91,
+          "primary": 0.37362637362637363
+        }
+      }
+    },
+    "paired_tfidf_user": {
+      "attempted": 1.0,
+      "bytes": 861.3727272727273,
+      "complete": 0.3090909090909091,
+      "hit1": 0.13636363636363635,
+      "hit6": 0.32727272727272727,
+      "messages": 6.0,
+      "primary": 0.3181818181818182,
+      "reciprocal_rank": 0.20757575757575755,
+      "segment_recall": 0.32727272727272727,
+      "subgroups": {
+        "all_verifiable": {
+          "n": 106,
+          "primary": 0.330188679245283
+        },
+        "multiple": {
+          "n": 16,
+          "primary": 0.1875
+        },
+        "no_reference": {
+          "n": 3,
+          "primary": 0.0
+        },
+        "single": {
+          "n": 91,
+          "primary": 0.3516483516483517
+        }
+      }
+    },
+    "paired_tfidf_user_distinct": {
+      "attempted": 1.0,
+      "bytes": 859.4909090909091,
+      "complete": 0.3,
+      "hit1": 0.13636363636363635,
+      "hit6": 0.32727272727272727,
+      "messages": 6.0,
+      "primary": 0.31363636363636366,
+      "reciprocal_rank": 0.20757575757575755,
+      "segment_recall": 0.32272727272727275,
+      "subgroups": {
+        "all_verifiable": {
+          "n": 106,
+          "primary": 0.32547169811320753
+        },
+        "multiple": {
+          "n": 16,
+          "primary": 0.15625
+        },
+        "no_reference": {
+          "n": 3,
+          "primary": 0.0
+        },
+        "single": {
+          "n": 91,
+          "primary": 0.3516483516483517
+        }
+      }
+    },
+    "rrf60_all": {
+      "attempted": 1.0,
+      "bytes": 1583.2545454545455,
+      "complete": 0.3181818181818182,
+      "hit1": 0.16363636363636364,
+      "hit6": 0.35454545454545455,
+      "messages": 6.0,
+      "primary": 0.33636363636363636,
+      "reciprocal_rank": 0.22727272727272727,
+      "segment_recall": 0.43636363636363634,
+      "subgroups": {
+        "all_verifiable": {
+          "n": 106,
+          "primary": 0.3490566037735849
+        },
+        "multiple": {
+          "n": 16,
+          "primary": 0.3125
+        },
+        "no_reference": {
+          "n": 3,
+          "primary": 0.0
+        },
+        "single": {
+          "n": 91,
+          "primary": 0.3516483516483517
+        }
+      }
+    },
+    "rrf60_distinct": {
+      "attempted": 1.0,
+      "bytes": 1585.4727272727273,
+      "complete": 0.3090909090909091,
+      "hit1": 0.16363636363636364,
+      "hit6": 0.35454545454545455,
+      "messages": 6.0,
+      "primary": 0.33181818181818185,
+      "reciprocal_rank": 0.22727272727272727,
+      "segment_recall": 0.43636363636363634,
+      "subgroups": {
+        "all_verifiable": {
+          "n": 106,
+          "primary": 0.3443396226415094
+        },
+        "multiple": {
+          "n": 16,
+          "primary": 0.28125
+        },
+        "no_reference": {
+          "n": 3,
+          "primary": 0.0
+        },
+        "single": {
+          "n": 91,
+          "primary": 0.3516483516483517
+        }
+      }
+    },
+    "rrf60_three_all": {
+      "attempted": 1.0,
+      "bytes": 1238.9,
+      "complete": 0.2727272727272727,
+      "hit1": 0.16363636363636364,
+      "hit6": 0.3090909090909091,
+      "messages": 6.0,
+      "primary": 0.2909090909090909,
+      "reciprocal_rank": 0.21000000000000002,
+      "segment_recall": 0.4090909090909091,
+      "subgroups": {
+        "all_verifiable": {
+          "n": 106,
+          "primary": 0.3018867924528302
+        },
+        "multiple": {
+          "n": 16,
+          "primary": 0.3125
+        },
+        "no_reference": {
+          "n": 3,
+          "primary": 0.0
+        },
+        "single": {
+          "n": 91,
+          "primary": 0.2967032967032967
+        }
+      }
+    },
+    "rrf60_three_distinct": {
+      "attempted": 1.0,
+      "bytes": 1241.9363636363637,
+      "complete": 0.2636363636363636,
+      "hit1": 0.16363636363636364,
+      "hit6": 0.3090909090909091,
+      "messages": 6.0,
+      "primary": 0.2863636363636364,
+      "reciprocal_rank": 0.21000000000000002,
+      "segment_recall": 0.4090909090909091,
+      "subgroups": {
+        "all_verifiable": {
+          "n": 106,
+          "primary": 0.2971698113207547
+        },
+        "multiple": {
+          "n": 16,
+          "primary": 0.28125
+        },
+        "no_reference": {
+          "n": 3,
+          "primary": 0.0
+        },
+        "single": {
+          "n": 91,
+          "primary": 0.2967032967032967
+        }
+      }
+    },
+    "rrf60_three_user": {
+      "attempted": 1.0,
+      "bytes": 928.5909090909091,
+      "complete": 0.2909090909090909,
+      "hit1": 0.18181818181818182,
+      "hit6": 0.32727272727272727,
+      "messages": 6.0,
+      "primary": 0.3090909090909091,
+      "reciprocal_rank": 0.23969696969696971,
+      "segment_recall": 0.35454545454545455,
+      "subgroups": {
+        "all_verifiable": {
+          "n": 106,
+          "primary": 0.32075471698113206
+        },
+        "multiple": {
+          "n": 16,
+          "primary": 0.3125
+        },
+        "no_reference": {
+          "n": 3,
+          "primary": 0.0
+        },
+        "single": {
+          "n": 91,
+          "primary": 0.31868131868131866
+        }
+      }
+    },
+    "rrf60_three_user_distinct": {
+      "attempted": 1.0,
+      "bytes": 931.4818181818182,
+      "complete": 0.2818181818181818,
+      "hit1": 0.18181818181818182,
+      "hit6": 0.32727272727272727,
+      "messages": 6.0,
+      "primary": 0.30454545454545456,
+      "reciprocal_rank": 0.23969696969696971,
+      "segment_recall": 0.35,
+      "subgroups": {
+        "all_verifiable": {
+          "n": 106,
+          "primary": 0.3160377358490566
+        },
+        "multiple": {
+          "n": 16,
+          "primary": 0.28125
+        },
+        "no_reference": {
+          "n": 3,
+          "primary": 0.0
+        },
+        "single": {
+          "n": 91,
+          "primary": 0.31868131868131866
+        }
+      }
+    },
+    "rrf60_user": {
+      "attempted": 1.0,
+      "bytes": 1088.2363636363636,
+      "complete": 0.34545454545454546,
+      "hit1": 0.20909090909090908,
+      "hit6": 0.38181818181818183,
+      "messages": 6.0,
+      "primary": 0.36363636363636365,
+      "reciprocal_rank": 0.2634848484848485,
+      "segment_recall": 0.39090909090909093,
+      "subgroups": {
+        "all_verifiable": {
+          "n": 106,
+          "primary": 0.37735849056603776
+        },
+        "multiple": {
+          "n": 16,
+          "primary": 0.4375
+        },
+        "no_reference": {
+          "n": 3,
+          "primary": 0.0
+        },
+        "single": {
+          "n": 91,
+          "primary": 0.3626373626373626
+        }
+      }
+    },
+    "rrf60_user_distinct": {
+      "attempted": 1.0,
+      "bytes": 1088.490909090909,
+      "complete": 0.33636363636363636,
+      "hit1": 0.20909090909090908,
+      "hit6": 0.38181818181818183,
+      "messages": 6.0,
+      "primary": 0.35909090909090907,
+      "reciprocal_rank": 0.2634848484848485,
+      "segment_recall": 0.38636363636363635,
+      "subgroups": {
+        "all_verifiable": {
+          "n": 106,
+          "primary": 0.37264150943396224
+        },
+        "multiple": {
+          "n": 16,
+          "primary": 0.40625
+        },
+        "no_reference": {
+          "n": 3,
+          "primary": 0.0
+        },
+        "single": {
+          "n": 91,
+          "primary": 0.3626373626373626
+        }
+      }
+    },
+    "tfidf_all": {
+      "attempted": 1.0,
+      "bytes": 811.8454545454546,
+      "complete": 0.16363636363636364,
+      "hit1": 0.01818181818181818,
+      "hit6": 0.19090909090909092,
+      "messages": 6.0,
+      "primary": 0.17727272727272728,
+      "reciprocal_rank": 0.06848484848484848,
+      "segment_recall": 0.23636363636363636,
+      "subgroups": {
+        "all_verifiable": {
+          "n": 106,
+          "primary": 0.18396226415094338
+        },
+        "multiple": {
+          "n": 16,
+          "primary": 0.15625
+        },
+        "no_reference": {
+          "n": 3,
+          "primary": 0.0
+        },
+        "single": {
+          "n": 91,
+          "primary": 0.18681318681318682
+        }
+      }
+    },
+    "tfidf_distinct": {
+      "attempted": 1.0,
+      "bytes": 812.4636363636364,
+      "complete": 0.15454545454545454,
+      "hit1": 0.01818181818181818,
+      "hit6": 0.19090909090909092,
+      "messages": 6.0,
+      "primary": 0.17272727272727273,
+      "reciprocal_rank": 0.06893939393939394,
+      "segment_recall": 0.2318181818181818,
+      "subgroups": {
+        "all_verifiable": {
+          "n": 106,
+          "primary": 0.1792452830188679
+        },
+        "multiple": {
+          "n": 16,
+          "primary": 0.125
+        },
+        "no_reference": {
+          "n": 3,
+          "primary": 0.0
+        },
+        "single": {
+          "n": 91,
+          "primary": 0.18681318681318682
+        }
+      }
+    },
+    "tfidf_refit_user": {
+      "attempted": 1.0,
+      "bytes": 631.8181818181819,
+      "complete": 0.23636363636363636,
+      "hit1": 0.08181818181818182,
+      "hit6": 0.2545454545454545,
+      "messages": 6.0,
+      "primary": 0.24545454545454545,
+      "reciprocal_rank": 0.15212121212121213,
+      "segment_recall": 0.2727272727272727,
+      "subgroups": {
+        "all_verifiable": {
+          "n": 106,
+          "primary": 0.25471698113207547
+        },
+        "multiple": {
+          "n": 16,
+          "primary": 0.1875
+        },
+        "no_reference": {
+          "n": 3,
+          "primary": 0.0
+        },
+        "single": {
+          "n": 91,
+          "primary": 0.26373626373626374
+        }
+      }
+    },
+    "tfidf_refit_user_distinct": {
+      "attempted": 1.0,
+      "bytes": 634.290909090909,
+      "complete": 0.22727272727272727,
+      "hit1": 0.08181818181818182,
+      "hit6": 0.2545454545454545,
+      "messages": 6.0,
+      "primary": 0.2409090909090909,
+      "reciprocal_rank": 0.15212121212121213,
+      "segment_recall": 0.2681818181818182,
+      "subgroups": {
+        "all_verifiable": {
+          "n": 106,
+          "primary": 0.25
+        },
+        "multiple": {
+          "n": 16,
+          "primary": 0.15625
+        },
+        "no_reference": {
+          "n": 3,
+          "primary": 0.0
+        },
+        "single": {
+          "n": 91,
+          "primary": 0.26373626373626374
+        }
+      }
+    },
+    "tfidf_user": {
+      "attempted": 1.0,
+      "bytes": 609.2363636363636,
+      "complete": 0.21818181818181817,
+      "hit1": 0.06363636363636363,
+      "hit6": 0.23636363636363636,
+      "messages": 6.0,
+      "primary": 0.22727272727272727,
+      "reciprocal_rank": 0.1274242424242424,
+      "segment_recall": 0.2545454545454545,
+      "subgroups": {
+        "all_verifiable": {
+          "n": 106,
+          "primary": 0.2358490566037736
+        },
+        "multiple": {
+          "n": 16,
+          "primary": 0.1875
+        },
+        "no_reference": {
+          "n": 3,
+          "primary": 0.0
+        },
+        "single": {
+          "n": 91,
+          "primary": 0.24175824175824176
+        }
+      }
+    },
+    "tfidf_user_distinct": {
+      "attempted": 1.0,
+      "bytes": 615.0909090909091,
+      "complete": 0.20909090909090908,
+      "hit1": 0.06363636363636363,
+      "hit6": 0.23636363636363636,
+      "messages": 6.0,
+      "primary": 0.22272727272727272,
+      "reciprocal_rank": 0.1274242424242424,
+      "segment_recall": 0.25,
+      "subgroups": {
+        "all_verifiable": {
+          "n": 106,
+          "primary": 0.23113207547169812
+        },
+        "multiple": {
+          "n": 16,
+          "primary": 0.15625
+        },
+        "no_reference": {
+          "n": 3,
+          "primary": 0.0
+        },
+        "single": {
+          "n": 91,
+          "primary": 0.24175824175824176
+        }
+      }
+    }
+  },
+  "metric": "macro_verbatim_recall_at_6",
+  "paired_primary_minus_method": {
+    "bm25_all": {
+      "delta": 0.21666666666666665,
+      "family_95": [
+        0.09014630247428418,
+        0.3431870308590491
+      ],
+      "losses": 2,
+      "paired_95": [
+        0.13716814159292035,
+        0.2993833988856113
+      ],
+      "ties": 80,
+      "wins": 28
+    },
+    "bm25_distinct": {
+      "delta": 0.2212121212121212,
+      "family_95": [
+        0.09469175701973873,
+        0.34773248540450363
+      ],
+      "losses": 1,
+      "paired_95": [
+        0.14263718263718264,
+        0.3037383177570093
+      ],
+      "ties": 81,
+      "wins": 28
+    },
+    "bm25_next_user_user_distinct": {
+      "delta": 0.14848484848484847,
+      "family_95": [
+        0.021964484292466002,
+        0.27500521267723094
+      ],
+      "losses": 4,
+      "paired_95": [
+        0.06666666666666667,
+        0.23333333333333334
+      ],
+      "ties": 83,
+      "wins": 23
+    },
+    "bm25_refit_user": {
+      "delta": 0.17575757575757575,
+      "family_95": [
+        0.049237211565193284,
+        0.3022779399499582
+      ],
+      "losses": 5,
+      "paired_95": [
+        0.0943952802359882,
+        0.2633989448051947
+      ],
+      "ties": 79,
+      "wins": 26
+    },
+    "bm25_refit_user_distinct": {
+      "delta": 0.1803030303030303,
+      "family_95": [
+        0.05378266611064783,
+        0.30682339449541274
+      ],
+      "losses": 4,
+      "paired_95": [
+        0.1,
+        0.26666666666666666
+      ],
+      "ties": 80,
+      "wins": 26
+    },
+    "bm25_user": {
+      "delta": 0.13484848484848486,
+      "family_95": [
+        0.008328120656102389,
+        0.2613688490408673
+      ],
+      "losses": 4,
+      "paired_95": [
+        0.06074412347776834,
+        0.21363636363636362
+      ],
+      "ties": 86,
+      "wins": 20
+    },
+    "bm25_user_distinct": {
+      "delta": 0.1393939393939394,
+      "family_95": [
+        0.012873575201556936,
+        0.26591430358632184
+      ],
+      "losses": 3,
+      "paired_95": [
+        0.06638386830658467,
+        0.2175925925925926
+      ],
+      "ties": 87,
+      "wins": 20
+    },
+    "bm25f_minilm_user_distinct": {
+      "delta": -0.013636363636363636,
+      "family_95": [
+        -0.1401567278287461,
+        0.11288400055601883
+      ],
+      "losses": 2,
+      "paired_95": [
+        -0.03636363636363636,
+        0.0
+      ],
+      "ties": 108,
+      "wins": 0
+    },
+    "bm25f_user_distinct": {
+      "delta": 0.05909090909090909,
+      "family_95": [
+        -0.06742945510147338,
+        0.18561127328329155
+      ],
+      "losses": 5,
+      "paired_95": [
+        -0.00909090909090909,
+        0.12962962962962962
+      ],
+      "ties": 92,
+      "wins": 13
+    },
+    "clarification_minilm_user_distinct": {
+      "delta": -0.022727272727272728,
+      "family_95": [
+        -0.1492476369196552,
+        0.10379309146510973
+      ],
+      "losses": 3,
+      "paired_95": [
+        -0.05263157894736842,
+        0.0
+      ],
+      "ties": 107,
+      "wins": 0
+    },
+    "clarification_user_distinct": {
+      "delta": 0.06363636363636363,
+      "family_95": [
+        -0.06288400055601884,
+        0.1901567278287461
+      ],
+      "losses": 3,
+      "paired_95": [
+        0.004347826086956522,
+        0.12727272727272726
+      ],
+      "ties": 96,
+      "wins": 11
+    },
+    "conversation_all": {
+      "delta": 0.21666666666666665,
+      "family_95": [
+        0.09014630247428418,
+        0.3431870308590491
+      ],
+      "losses": 2,
+      "paired_95": [
+        0.13551401869158877,
+        0.3028849637681159
+      ],
+      "ties": 80,
+      "wins": 28
+    },
+    "conversation_distinct": {
+      "delta": 0.2212121212121212,
+      "family_95": [
+        0.09469175701973873,
+        0.34773248540450363
+      ],
+      "losses": 1,
+      "paired_95": [
+        0.14150943396226415,
+        0.3067863838116505
+      ],
+      "ties": 81,
+      "wins": 28
+    },
+    "conversation_exchange_minilm_user_distinct": {
+      "delta": 0.0,
+      "family_95": [
+        -0.12652036419238247,
+        0.12652036419238247
+      ],
+      "losses": 0,
+      "paired_95": [
+        0.0,
+        0.0
+      ],
+      "ties": 110,
+      "wins": 0
+    },
+    "conversation_exchange_user_distinct": {
+      "delta": 0.06363636363636363,
+      "family_95": [
+        -0.06288400055601884,
+        0.1901567278287461
+      ],
+      "losses": 3,
+      "paired_95": [
+        0.004347826086956522,
+        0.12727272727272726
+      ],
+      "ties": 96,
+      "wins": 11
+    },
+    "conversation_minilm_all": {
+      "delta": 0.15757575757575756,
+      "family_95": [
+        0.031055393383375096,
+        0.28409612176814003
+      ],
+      "losses": 2,
+      "paired_95": [
+        0.08411179227757294,
+        0.23484848484848483
+      ],
+      "ties": 87,
+      "wins": 21
+    },
+    "conversation_minilm_distinct": {
+      "delta": 0.1621212121212121,
+      "family_95": [
+        0.03560084792882964,
+        0.28864157631359455
+      ],
+      "losses": 1,
+      "paired_95": [
+        0.09009009009009009,
+        0.23853211009174313
+      ],
+      "ties": 88,
+      "wins": 21
+    },
+    "conversation_minilm_user_distinct": {
+      "delta": 0.14848484848484847,
+      "family_95": [
+        0.021964484292466002,
+        0.27500521267723094
+      ],
+      "losses": 1,
+      "paired_95": [
+        0.07738095238095237,
+        0.2232639987345773
+      ],
+      "ties": 90,
+      "wins": 19
+    },
+    "conversation_user_distinct": {
+      "delta": 0.2212121212121212,
+      "family_95": [
+        0.09469175701973873,
+        0.34773248540450363
+      ],
+      "losses": 1,
+      "paired_95": [
+        0.14150943396226415,
+        0.3067863838116505
+      ],
+      "ties": 81,
+      "wins": 28
+    },
+    "detail_bm25f_clar_fu_minilm_user_distinct": {
+      "delta": -0.06818181818181818,
+      "family_95": [
+        -0.19470218237420064,
+        0.05833854601056429
+      ],
+      "losses": 8,
+      "paired_95": [
+        -0.11818181818181818,
+        -0.026785714285714284
+      ],
+      "ties": 102,
+      "wins": 0
+    },
+    "detail_bm25f_clar_fu_u1_minilm_user_distinct": {
+      "delta": -0.07727272727272727,
+      "family_95": [
+        -0.20379309146510974,
+        0.0492476369196552
+      ],
+      "losses": 9,
+      "paired_95": [
+        -0.12962962962962962,
+        -0.031818181818181815
+      ],
+      "ties": 101,
+      "wins": 0
+    },
+    "detail_bm25f_clar_fu_user_distinct": {
+      "delta": 0.031818181818181815,
+      "family_95": [
+        -0.09470218237420065,
+        0.1583385460105643
+      ],
+      "losses": 8,
+      "paired_95": [
+        -0.04386935258500232,
+        0.10909090909090909
+      ],
+      "ties": 89,
+      "wins": 13
+    },
+    "detail_bm25f_clarification_minilm_user_distinct": {
+      "delta": -0.05,
+      "family_95": [
+        -0.17652036419238248,
+        0.07652036419238246
+      ],
+      "losses": 6,
+      "paired_95": [
+        -0.09292035398230089,
+        -0.013636363636363636
+      ],
+      "ties": 104,
+      "wins": 0
+    },
+    "detail_bm25f_clarification_u1_minilm_user_distinct": {
+      "delta": -0.05909090909090909,
+      "family_95": [
+        -0.18561127328329155,
+        0.06742945510147338
+      ],
+      "losses": 7,
+      "paired_95": [
+        -0.10550458715596331,
+        -0.018691588785046728
+      ],
+      "ties": 103,
+      "wins": 0
+    },
+    "detail_bm25f_clarification_u3_minilm_user_distinct": {
+      "delta": -0.04090909090909091,
+      "family_95": [
+        -0.1674294551014734,
+        0.08561127328329156
+      ],
+      "losses": 5,
+      "paired_95": [
+        -0.0794392523364486,
+        -0.009174311926605505
+      ],
+      "ties": 105,
+      "wins": 0
+    },
+    "detail_bm25f_clarification_user_distinct": {
+      "delta": 0.05,
+      "family_95": [
+        -0.07652036419238246,
+        0.17652036419238248
+      ],
+      "losses": 6,
+      "paired_95": [
+        -0.02193467629250116,
+        0.12380952380952381
+      ],
+      "ties": 91,
+      "wins": 13
+    },
+    "detail_bm25f_minilm_user_distinct": {
+      "delta": -0.04090909090909091,
+      "family_95": [
+        -0.1674294551014734,
+        0.08561127328329156
+      ],
+      "losses": 5,
+      "paired_95": [
+        -0.0794392523364486,
+        -0.009174311926605505
+      ],
+      "ties": 105,
+      "wins": 0
+    },
+    "detail_bm25f_user_distinct": {
+      "delta": 0.05909090909090909,
+      "family_95": [
+        -0.06742945510147338,
+        0.18561127328329155
+      ],
+      "losses": 5,
+      "paired_95": [
+        -0.00909090909090909,
+        0.12962962962962962
+      ],
+      "ties": 92,
+      "wins": 13
+    },
+    "detail_clarification_minilm_user_distinct": {
+      "delta": -0.031818181818181815,
+      "family_95": [
+        -0.1583385460105643,
+        0.09470218237420065
+      ],
+      "losses": 4,
+      "paired_95": [
+        -0.06731418918918917,
+        -0.0045045045045045045
+      ],
+      "ties": 106,
+      "wins": 0
+    },
+    "detail_clarification_user_distinct": {
+      "delta": 0.07272727272727272,
+      "family_95": [
+        -0.053793091465109744,
+        0.1992476369196552
+      ],
+      "losses": 3,
+      "paired_95": [
+        0.009259259259259259,
+        0.13761467889908258
+      ],
+      "ties": 95,
+      "wins": 12
+    },
+    "detail_minilm_user_distinct": {
+      "delta": -0.022727272727272728,
+      "family_95": [
+        -0.1492476369196552,
+        0.10379309146510973
+      ],
+      "losses": 3,
+      "paired_95": [
+        -0.05217391304347826,
+        0.0
+      ],
+      "ties": 107,
+      "wins": 0
+    },
+    "detail_user_distinct": {
+      "delta": 0.07272727272727272,
+      "family_95": [
+        -0.053793091465109744,
+        0.1992476369196552
+      ],
+      "losses": 3,
+      "paired_95": [
+        0.009259259259259259,
+        0.13761467889908258
+      ],
+      "ties": 95,
+      "wins": 12
+    },
+    "direct_minilm_user_distinct": {
+      "delta": 0.15303030303030302,
+      "family_95": [
+        0.02650993883792055,
+        0.2795506672226855
+      ],
+      "losses": 1,
+      "paired_95": [
+        0.08189459247648903,
+        0.2286135693215339
+      ],
+      "ties": 89,
+      "wins": 20
+    },
+    "direct_user_distinct": {
+      "delta": 0.23484848484848483,
+      "family_95": [
+        0.10832812065610237,
+        0.3613688490408673
+      ],
+      "losses": 1,
+      "paired_95": [
+        0.1542056074766355,
+        0.3201754385964912
+      ],
+      "ties": 79,
+      "wins": 30
+    },
+    "episode_neighbor_all": {
+      "delta": 0.2121212121212121,
+      "family_95": [
+        0.08560084792882963,
+        0.3386415763135946
+      ],
+      "losses": 3,
+      "paired_95": [
+        0.12962962962962962,
+        0.2972240990990991
+      ],
+      "ties": 79,
+      "wins": 28
+    },
+    "episode_neighbor_distinct": {
+      "delta": 0.21666666666666665,
+      "family_95": [
+        0.09014630247428418,
+        0.3431870308590491
+      ],
+      "losses": 2,
+      "paired_95": [
+        0.13568873542304194,
+        0.30092592592592593
+      ],
+      "ties": 80,
+      "wins": 28
+    },
+    "episode_neighbor_user": {
+      "delta": 0.11666666666666667,
+      "family_95": [
+        -0.009853697525715799,
+        0.24318703085904914
+      ],
+      "losses": 7,
+      "paired_95": [
+        0.034848484848484844,
+        0.2037037037037037
+      ],
+      "ties": 82,
+      "wins": 21
+    },
+    "episode_neighbor_user_distinct": {
+      "delta": 0.12121212121212122,
+      "family_95": [
+        -0.005308242980261252,
+        0.24773248540450368
+      ],
+      "losses": 6,
+      "paired_95": [
+        0.04054054054054054,
+        0.20833333333333334
+      ],
+      "ties": 83,
+      "wins": 21
+    },
+    "exchange_minilm_user_distinct": {
+      "delta": -0.013636363636363636,
+      "family_95": [
+        -0.1401567278287461,
+        0.11288400055601883
+      ],
+      "losses": 2,
+      "paired_95": [
+        -0.03636363636363636,
+        0.0
+      ],
+      "ties": 108,
+      "wins": 0
+    },
+    "exchange_user_distinct": {
+      "delta": 0.06363636363636363,
+      "family_95": [
+        -0.06288400055601884,
+        0.1901567278287461
+      ],
+      "losses": 3,
+      "paired_95": [
+        0.004347826086956522,
+        0.12727272727272726
+      ],
+      "ties": 96,
+      "wins": 11
+    },
+    "harmony_aligned_bm25f_clar_fu_minilm_user_distinct": {
+      "delta": -0.05,
+      "family_95": [
+        -0.17652036419238248,
+        0.07652036419238246
+      ],
+      "losses": 6,
+      "paired_95": [
+        -0.09211744639376217,
+        -0.013761467889908258
+      ],
+      "ties": 104,
+      "wins": 0
+    },
+    "harmony_aligned_bm25f_clar_fu_u1_minilm_user_distinct": {
+      "delta": -0.05,
+      "family_95": [
+        -0.17652036419238248,
+        0.07652036419238246
+      ],
+      "losses": 6,
+      "paired_95": [
+        -0.09211744639376217,
+        -0.013761467889908258
+      ],
+      "ties": 104,
+      "wins": 0
+    },
+    "harmony_aligned_bm25f_clar_fu_u3_minilm_user_distinct": {
+      "delta": -0.05,
+      "family_95": [
+        -0.17652036419238248,
+        0.07652036419238246
+      ],
+      "losses": 6,
+      "paired_95": [
+        -0.09211744639376217,
+        -0.013761467889908258
+      ],
+      "ties": 104,
+      "wins": 0
+    },
+    "harmony_aligned_bm25f_clar_fu_user_distinct": {
+      "delta": 0.02727272727272727,
+      "family_95": [
+        -0.0992476369196552,
+        0.15379309146510975
+      ],
+      "losses": 8,
+      "paired_95": [
+        -0.04782608695652174,
+        0.1036036036036036
+      ],
+      "ties": 89,
+      "wins": 13
+    },
+    "harmony_aligned_bm25f_clarification_minilm_user_distinct": {
+      "delta": -0.04090909090909091,
+      "family_95": [
+        -0.1674294551014734,
+        0.08561127328329156
+      ],
+      "losses": 5,
+      "paired_95": [
+        -0.0794392523364486,
+        -0.009174311926605505
+      ],
+      "ties": 105,
+      "wins": 0
+    },
+    "harmony_aligned_bm25f_clarification_u1_minilm_user_distinct": {
+      "delta": -0.04090909090909091,
+      "family_95": [
+        -0.1674294551014734,
+        0.08561127328329156
+      ],
+      "losses": 5,
+      "paired_95": [
+        -0.0794392523364486,
+        -0.009174311926605505
+      ],
+      "ties": 105,
+      "wins": 0
+    },
+    "harmony_aligned_bm25f_clarification_u3_minilm_user_distinct": {
+      "delta": -0.04090909090909091,
+      "family_95": [
+        -0.1674294551014734,
+        0.08561127328329156
+      ],
+      "losses": 5,
+      "paired_95": [
+        -0.0794392523364486,
+        -0.009174311926605505
+      ],
+      "ties": 105,
+      "wins": 0
+    },
+    "harmony_aligned_bm25f_clarification_user_distinct": {
+      "delta": 0.045454545454545456,
+      "family_95": [
+        -0.08106581873783701,
+        0.1719749096469279
+      ],
+      "losses": 6,
+      "paired_95": [
+        -0.02654867256637168,
+        0.11682242990654206
+      ],
+      "ties": 91,
+      "wins": 13
+    },
+    "harmony_aligned_details_clarification_minilm_user_distinct": {
+      "delta": -0.022727272727272728,
+      "family_95": [
+        -0.1492476369196552,
+        0.10379309146510973
+      ],
+      "losses": 3,
+      "paired_95": [
+        -0.05263157894736842,
+        0.0
+      ],
+      "ties": 107,
+      "wins": 0
+    },
+    "harmony_aligned_details_clarification_user_distinct": {
+      "delta": 0.045454545454545456,
+      "family_95": [
+        -0.08106581873783701,
+        0.1719749096469279
+      ],
+      "losses": 4,
+      "paired_95": [
+        -0.017547741034000926,
+        0.1084956931911402
+      ],
+      "ties": 96,
+      "wins": 10
+    },
+    "harmony_all": {
+      "delta": 0.21666666666666665,
+      "family_95": [
+        0.09014630247428418,
+        0.3431870308590491
+      ],
+      "losses": 2,
+      "paired_95": [
+        0.13734567901234568,
+        0.3030335684430512
+      ],
+      "ties": 80,
+      "wins": 28
+    },
+    "harmony_clarification_minilm_user_distinct": {
+      "delta": -0.00909090909090909,
+      "family_95": [
+        -0.13561127328329156,
+        0.11742945510147337
+      ],
+      "losses": 1,
+      "paired_95": [
+        -0.028037383177570093,
+        0.0
+      ],
+      "ties": 109,
+      "wins": 0
+    },
+    "harmony_clarification_user_distinct": {
+      "delta": 0.05454545454545454,
+      "family_95": [
+        -0.07197490964692793,
+        0.181065818737837
+      ],
+      "losses": 3,
+      "paired_95": [
+        -0.0045045045045045045,
+        0.11504424778761062
+      ],
+      "ties": 97,
+      "wins": 10
+    },
+    "harmony_details_bm25f_clarification_minilm_user_distinct": {
+      "delta": -0.01818181818181818,
+      "family_95": [
+        -0.14470218237420066,
+        0.10833854601056428
+      ],
+      "losses": 2,
+      "paired_95": [
+        -0.045871559633027525,
+        0.0
+      ],
+      "ties": 108,
+      "wins": 0
+    },
+    "harmony_details_bm25f_clarification_user_distinct": {
+      "delta": 0.05909090909090909,
+      "family_95": [
+        -0.06742945510147338,
+        0.18561127328329155
+      ],
+      "losses": 5,
+      "paired_95": [
+        -0.009345794392523364,
+        0.12844036697247707
+      ],
+      "ties": 91,
+      "wins": 14
+    },
+    "harmony_details_clarification_minilm_user_distinct": {
+      "delta": -0.00909090909090909,
+      "family_95": [
+        -0.13561127328329156,
+        0.11742945510147337
+      ],
+      "losses": 1,
+      "paired_95": [
+        -0.028037383177570093,
+        0.0
+      ],
+      "ties": 109,
+      "wins": 0
+    },
+    "harmony_details_clarification_user_distinct": {
+      "delta": 0.045454545454545456,
+      "family_95": [
+        -0.08106581873783701,
+        0.1719749096469279
+      ],
+      "losses": 4,
+      "paired_95": [
+        -0.017547741034000926,
+        0.1084956931911402
+      ],
+      "ties": 96,
+      "wins": 10
+    },
+    "harmony_details_user_distinct": {
+      "delta": 0.045454545454545456,
+      "family_95": [
+        -0.08106581873783701,
+        0.1719749096469279
+      ],
+      "losses": 4,
+      "paired_95": [
+        -0.017547741034000926,
+        0.1084956931911402
+      ],
+      "ties": 96,
+      "wins": 10
+    },
+    "harmony_distinct": {
+      "delta": 0.2212121212121212,
+      "family_95": [
+        0.09469175701973873,
+        0.34773248540450363
+      ],
+      "losses": 1,
+      "paired_95": [
+        0.14330218068535827,
+        0.3055619266055045
+      ],
+      "ties": 81,
+      "wins": 28
+    },
+    "harmony_ex100_aligned_bm25f_clar_fu_u1_minilm_user_distinct": {
+      "delta": -0.07727272727272727,
+      "family_95": [
+        -0.20379309146510974,
+        0.0492476369196552
+      ],
+      "losses": 9,
+      "paired_95": [
+        -0.12962962962962962,
+        -0.031818181818181815
+      ],
+      "ties": 101,
+      "wins": 0
+    },
+    "harmony_ex100_aligned_bm25f_clar_fu_u3_minilm_user_distinct": {
+      "delta": -0.05,
+      "family_95": [
+        -0.17652036419238248,
+        0.07652036419238246
+      ],
+      "losses": 6,
+      "paired_95": [
+        -0.09211744639376217,
+        -0.013761467889908258
+      ],
+      "ties": 104,
+      "wins": 0
+    },
+    "harmony_ex100_aligned_bm25f_clarification_minilm_user_distinct": {
+      "delta": -0.04090909090909091,
+      "family_95": [
+        -0.1674294551014734,
+        0.08561127328329156
+      ],
+      "losses": 5,
+      "paired_95": [
+        -0.0794392523364486,
+        -0.009174311926605505
+      ],
+      "ties": 105,
+      "wins": 0
+    },
+    "harmony_ex100_aligned_bm25f_clarification_u1_minilm_user_distinct": {
+      "delta": -0.05909090909090909,
+      "family_95": [
+        -0.18561127328329155,
+        0.06742945510147338
+      ],
+      "losses": 7,
+      "paired_95": [
+        -0.10550458715596331,
+        -0.018691588785046728
+      ],
+      "ties": 103,
+      "wins": 0
+    },
+    "harmony_ex100_aligned_bm25f_clarification_u3_minilm_user_distinct": {
+      "delta": -0.04090909090909091,
+      "family_95": [
+        -0.1674294551014734,
+        0.08561127328329156
+      ],
+      "losses": 5,
+      "paired_95": [
+        -0.0794392523364486,
+        -0.009174311926605505
+      ],
+      "ties": 105,
+      "wins": 0
+    },
+    "harmony_ex100_aligned_bm25f_clarification_user_distinct": {
+      "delta": 0.045454545454545456,
+      "family_95": [
+        -0.08106581873783701,
+        0.1719749096469279
+      ],
+      "losses": 6,
+      "paired_95": [
+        -0.02654867256637168,
+        0.11682242990654206
+      ],
+      "ties": 91,
+      "wins": 13
+    },
+    "harmony_ex100_aligned_details_clarification_minilm_user_distinct": {
+      "delta": -0.031818181818181815,
+      "family_95": [
+        -0.1583385460105643,
+        0.09470218237420065
+      ],
+      "losses": 4,
+      "paired_95": [
+        -0.06731418918918917,
+        -0.0045045045045045045
+      ],
+      "ties": 106,
+      "wins": 0
+    },
+    "harmony_ex100_aligned_details_clarification_user_distinct": {
+      "delta": 0.06363636363636363,
+      "family_95": [
+        -0.06288400055601884,
+        0.1901567278287461
+      ],
+      "losses": 3,
+      "paired_95": [
+        0.004463298040455121,
+        0.1261682242990654
+      ],
+      "ties": 96,
+      "wins": 11
+    },
+    "harmony_exchange_minilm_user_distinct": {
+      "delta": 0.0,
+      "family_95": [
+        -0.12652036419238247,
+        0.12652036419238247
+      ],
+      "losses": 0,
+      "paired_95": [
+        0.0,
+        0.0
+      ],
+      "ties": 110,
+      "wins": 0
+    },
+    "harmony_exchange_user_distinct": {
+      "delta": 0.05454545454545454,
+      "family_95": [
+        -0.07197490964692793,
+        0.181065818737837
+      ],
+      "losses": 3,
+      "paired_95": [
+        -0.0045045045045045045,
+        0.11504424778761062
+      ],
+      "ties": 97,
+      "wins": 10
+    },
+    "harmony_minilm_all": {
+      "delta": 0.17575757575757575,
+      "family_95": [
+        0.049237211565193284,
+        0.3022779399499582
+      ],
+      "losses": 2,
+      "paired_95": [
+        0.10030864197530864,
+        0.25471698113207547
+      ],
+      "ties": 85,
+      "wins": 23
+    },
+    "harmony_minilm_distinct": {
+      "delta": 0.1803030303030303,
+      "family_95": [
+        0.05378266611064783,
+        0.30682339449541274
+      ],
+      "losses": 1,
+      "paired_95": [
+        0.10509652509652509,
+        0.2592708333333332
+      ],
+      "ties": 86,
+      "wins": 23
+    },
+    "harmony_minilm_user_distinct": {
+      "delta": 0.15757575757575756,
+      "family_95": [
+        0.031055393383375096,
+        0.28409612176814003
+      ],
+      "losses": 1,
+      "paired_95": [
+        0.08562691131498472,
+        0.23423423423423423
+      ],
+      "ties": 89,
+      "wins": 20
+    },
+    "harmony_user_distinct": {
+      "delta": 0.2212121212121212,
+      "family_95": [
+        0.09469175701973873,
+        0.34773248540450363
+      ],
+      "losses": 1,
+      "paired_95": [
+        0.14330218068535827,
+        0.3055619266055045
+      ],
+      "ties": 81,
+      "wins": 28
+    },
+    "hint_bm25_blend_next1_user_distinct": {
+      "delta": -0.022727272727272728,
+      "family_95": [
+        -0.1492476369196552,
+        0.10379309146510973
+      ],
+      "losses": 8,
+      "paired_95": [
+        -0.08333333333333333,
+        0.037037037037037035
+      ],
+      "ties": 96,
+      "wins": 6
+    },
+    "hint_bm25_blend_next_user_user_distinct": {
+      "delta": 0.07575757575757576,
+      "family_95": [
+        -0.05076278843480671,
+        0.20227793994995824
+      ],
+      "losses": 3,
+      "paired_95": [
+        0.013761467889908258,
+        0.1406786905754795
+      ],
+      "ties": 94,
+      "wins": 13
+    },
+    "hint_bm25_blend_user": {
+      "delta": -0.04272727272727273,
+      "family_95": [
+        -0.1692476369196552,
+        0.08379309146510974
+      ],
+      "losses": 10,
+      "paired_95": [
+        -0.10098097826086955,
+        0.014018691588785047
+      ],
+      "ties": 96,
+      "wins": 4
+    },
+    "hint_bm25_blend_user_distinct": {
+      "delta": -0.038181818181818185,
+      "family_95": [
+        -0.16470218237420065,
+        0.08833854601056429
+      ],
+      "losses": 9,
+      "paired_95": [
+        -0.09553571428571428,
+        0.018018018018018018
+      ],
+      "ties": 97,
+      "wins": 4
+    },
+    "hint_bm25_next1_user_distinct": {
+      "delta": 0.14848484848484847,
+      "family_95": [
+        0.021964484292466002,
+        0.27500521267723094
+      ],
+      "losses": 3,
+      "paired_95": [
+        0.07272727272727272,
+        0.22477064220183487
+      ],
+      "ties": 85,
+      "wins": 22
+    },
+    "hint_bm25_next_user_user_distinct": {
+      "delta": 0.16666666666666666,
+      "family_95": [
+        0.04014630247428419,
+        0.2931870308590491
+      ],
+      "losses": 3,
+      "paired_95": [
+        0.08779761904761905,
+        0.24766355140186916
+      ],
+      "ties": 83,
+      "wins": 24
+    },
+    "hint_bm25_rrf10_user": {
+      "delta": 0.007575757575757575,
+      "family_95": [
+        -0.1189446066166249,
+        0.13409612176814004
+      ],
+      "losses": 7,
+      "paired_95": [
+        -0.051987767584097865,
+        0.06880891904870218
+      ],
+      "ties": 95,
+      "wins": 8
+    },
+    "hint_bm25_rrf10_user_distinct": {
+      "delta": 0.012121212121212121,
+      "family_95": [
+        -0.11439915207117035,
+        0.13864157631359458
+      ],
+      "losses": 6,
+      "paired_95": [
+        -0.04716981132075472,
+        0.07253086419753087
+      ],
+      "ties": 96,
+      "wins": 8
+    },
+    "hint_bm25_rrf60_user": {
+      "delta": 0.002727272727272727,
+      "family_95": [
+        -0.12379309146510974,
+        0.12924763691965518
+      ],
+      "losses": 8,
+      "paired_95": [
+        -0.06190806878306878,
+        0.06517857142857143
+      ],
+      "ties": 94,
+      "wins": 8
+    },
+    "hint_bm25_rrf60_user_distinct": {
+      "delta": 0.007272727272727273,
+      "family_95": [
+        -0.11924763691965519,
+        0.13379309146510973
+      ],
+      "losses": 7,
+      "paired_95": [
+        -0.05739170692431562,
+        0.06944444444444445
+      ],
+      "ties": 95,
+      "wins": 8
+    },
+    "hint_bm25_user": {
+      "delta": 0.14393939393939395,
+      "family_95": [
+        0.017419029747011483,
+        0.2704597581317764
+      ],
+      "losses": 4,
+      "paired_95": [
+        0.0678396316670653,
+        0.22121279163314558
+      ],
+      "ties": 84,
+      "wins": 22
+    },
+    "hint_bm25_user_distinct": {
+      "delta": 0.14848484848484847,
+      "family_95": [
+        0.021964484292466002,
+        0.27500521267723094
+      ],
+      "losses": 3,
+      "paired_95": [
+        0.07272727272727272,
+        0.22477064220183487
+      ],
+      "ties": 85,
+      "wins": 22
+    },
+    "hybrid_all": {
+      "delta": 0.16666666666666666,
+      "family_95": [
+        0.04014630247428419,
+        0.2931870308590491
+      ],
+      "losses": 4,
+      "paired_95": [
+        0.08333333333333333,
+        0.2536873156342183
+      ],
+      "ties": 84,
+      "wins": 22
+    },
+    "hybrid_distinct": {
+      "delta": 0.1712121212121212,
+      "family_95": [
+        0.04469175701973874,
+        0.2977324854045037
+      ],
+      "losses": 3,
+      "paired_95": [
+        0.08858626325440486,
+        0.25744047619047616
+      ],
+      "ties": 85,
+      "wins": 22
+    },
+    "hybrid_refit_user": {
+      "delta": 0.10303030303030304,
+      "family_95": [
+        -0.023490061162079426,
+        0.22955066722268552
+      ],
+      "losses": 5,
+      "paired_95": [
+        0.028980566534914362,
+        0.1822429906542056
+      ],
+      "ties": 88,
+      "wins": 17
+    },
+    "hybrid_refit_user_distinct": {
+      "delta": 0.10757575757575757,
+      "family_95": [
+        -0.018944606616624893,
+        0.23409612176814004
+      ],
+      "losses": 4,
+      "paired_95": [
+        0.034782608695652174,
+        0.18571744627054357
+      ],
+      "ties": 89,
+      "wins": 17
+    },
+    "hybrid_user": {
+      "delta": 0.09393939393939395,
+      "family_95": [
+        -0.03258097025298852,
+        0.22045975813177643
+      ],
+      "losses": 5,
+      "paired_95": [
+        0.019519519519519517,
+        0.17117117117117117
+      ],
+      "ties": 89,
+      "wins": 16
+    },
+    "hybrid_user_distinct": {
+      "delta": 0.0984848484848485,
+      "family_95": [
+        -0.028035515707533973,
+        0.22500521267723095
+      ],
+      "losses": 4,
+      "paired_95": [
+        0.025525525525525523,
+        0.1755952380952381
+      ],
+      "ties": 90,
+      "wins": 16
+    },
+    "joined_bm25_blend_next1_user_distinct": {
+      "delta": -0.00787878787878788,
+      "family_95": [
+        -0.13439915207117034,
+        0.1186415763135946
+      ],
+      "losses": 6,
+      "paired_95": [
+        -0.0568832170208317,
+        0.039090909090909086
+      ],
+      "ties": 99,
+      "wins": 5
+    },
+    "joined_bm25_blend_next_user_user_distinct": {
+      "delta": 0.016666666666666666,
+      "family_95": [
+        -0.1098536975257158,
+        0.14318703085904913
+      ],
+      "losses": 5,
+      "paired_95": [
+        -0.03809851463521188,
+        0.07121212121212121
+      ],
+      "ties": 97,
+      "wins": 8
+    },
+    "joined_bm25_blend_user": {
+      "delta": -0.030606060606060605,
+      "family_95": [
+        -0.15712642479844308,
+        0.09591430358632186
+      ],
+      "losses": 8,
+      "paired_95": [
+        -0.07958083083083084,
+        0.016819571865443424
+      ],
+      "ties": 98,
+      "wins": 4
+    },
+    "joined_bm25_blend_user_distinct": {
+      "delta": -0.026060606060606062,
+      "family_95": [
+        -0.15258097025298853,
+        0.1004597581317764
+      ],
+      "losses": 7,
+      "paired_95": [
+        -0.07449407114624505,
+        0.020008849557521993
+      ],
+      "ties": 99,
+      "wins": 4
+    },
+    "joined_bm25_next1_user_distinct": {
+      "delta": 0.12121212121212122,
+      "family_95": [
+        -0.005308242980261252,
+        0.24773248540450368
+      ],
+      "losses": 4,
+      "paired_95": [
+        0.04463534840541722,
+        0.19753086419753085
+      ],
+      "ties": 86,
+      "wins": 20
+    },
+    "joined_bm25_next_user_user_distinct": {
+      "delta": 0.15757575757575756,
+      "family_95": [
+        0.031055393383375096,
+        0.28409612176814003
+      ],
+      "losses": 3,
+      "paired_95": [
+        0.07976892822025564,
+        0.23700470578930713
+      ],
+      "ties": 84,
+      "wins": 23
+    },
+    "joined_bm25_rrf10_user": {
+      "delta": -0.026060606060606062,
+      "family_95": [
+        -0.15258097025298853,
+        0.1004597581317764
+      ],
+      "losses": 9,
+      "paired_95": [
+        -0.07890107997906162,
+        0.024530359137130402
+      ],
+      "ties": 96,
+      "wins": 5
+    },
+    "joined_bm25_rrf10_user_distinct": {
+      "delta": -0.021515151515151515,
+      "family_95": [
+        -0.14803551570753398,
+        0.10500521267723095
+      ],
+      "losses": 8,
+      "paired_95": [
+        -0.07284005244182234,
+        0.028847713864306762
+      ],
+      "ties": 97,
+      "wins": 5
+    },
+    "joined_bm25_rrf60_user": {
+      "delta": 0.03,
+      "family_95": [
+        -0.09652036419238247,
+        0.15652036419238247
+      ],
+      "losses": 7,
+      "paired_95": [
+        -0.03394495412844037,
+        0.0943950956014747
+      ],
+      "ties": 94,
+      "wins": 9
+    },
+    "joined_bm25_rrf60_user_distinct": {
+      "delta": 0.034545454545454546,
+      "family_95": [
+        -0.09197490964692792,
+        0.161065818737837
+      ],
+      "losses": 6,
+      "paired_95": [
+        -0.029357798165137616,
+        0.09818181818181819
+      ],
+      "ties": 95,
+      "wins": 9
+    },
+    "joined_bm25_user": {
+      "delta": 0.0803030303030303,
+      "family_95": [
+        -0.04621733388935216,
+        0.20682339449541276
+      ],
+      "losses": 7,
+      "paired_95": [
+        0.0,
+        0.1590909090909091
+      ],
+      "ties": 85,
+      "wins": 18
+    },
+    "joined_bm25_user_distinct": {
+      "delta": 0.08484848484848485,
+      "family_95": [
+        -0.041671879343897614,
+        0.21136884904086733
+      ],
+      "losses": 6,
+      "paired_95": [
+        0.005771221532091119,
+        0.16363636363636364
+      ],
+      "ties": 86,
+      "wins": 18
+    },
+    "joined_tfidf_blend_user": {
+      "delta": 0.03636363636363636,
+      "family_95": [
+        -0.0901567278287461,
+        0.16288400055601882
+      ],
+      "losses": 6,
+      "paired_95": [
+        -0.02702702702702703,
+        0.10176991150442478
+      ],
+      "ties": 94,
+      "wins": 10
+    },
+    "joined_tfidf_blend_user_distinct": {
+      "delta": 0.04090909090909091,
+      "family_95": [
+        -0.08561127328329156,
+        0.1674294551014734
+      ],
+      "losses": 5,
+      "paired_95": [
+        -0.02252252252252252,
+        0.10550458715596331
+      ],
+      "ties": 95,
+      "wins": 10
+    },
+    "joined_tfidf_rrf10_user": {
+      "delta": 0.053030303030303025,
+      "family_95": [
+        -0.07349006116207944,
+        0.17955066722268548
+      ],
+      "losses": 7,
+      "paired_95": [
+        -0.016520270270270268,
+        0.125
+      ],
+      "ties": 89,
+      "wins": 14
+    },
+    "joined_tfidf_rrf10_user_distinct": {
+      "delta": 0.05757575757575757,
+      "family_95": [
+        -0.0689446066166249,
+        0.18409612176814005
+      ],
+      "losses": 6,
+      "paired_95": [
+        -0.012017522109265225,
+        0.12931419334975364
+      ],
+      "ties": 90,
+      "wins": 14
+    },
+    "joined_tfidf_rrf60_user": {
+      "delta": 0.04090909090909091,
+      "family_95": [
+        -0.08561127328329156,
+        0.1674294551014734
+      ],
+      "losses": 5,
+      "paired_95": [
+        -0.022123893805309734,
+        0.10577986725663702
+      ],
+      "ties": 95,
+      "wins": 10
+    },
+    "joined_tfidf_rrf60_user_distinct": {
+      "delta": 0.045454545454545456,
+      "family_95": [
+        -0.08106581873783701,
+        0.1719749096469279
+      ],
+      "losses": 4,
+      "paired_95": [
+        -0.017241379310344827,
+        0.10909090909090909
+      ],
+      "ties": 96,
+      "wins": 10
+    },
+    "joined_tfidf_user": {
+      "delta": 0.17575757575757575,
+      "family_95": [
+        0.049237211565193284,
+        0.3022779399499582
+      ],
+      "losses": 6,
+      "paired_95": [
+        0.08641835016835017,
+        0.26666666666666666
+      ],
+      "ties": 76,
+      "wins": 28
+    },
+    "joined_tfidf_user_distinct": {
+      "delta": 0.1803030303030303,
+      "family_95": [
+        0.05378266611064783,
+        0.30682339449541274
+      ],
+      "losses": 5,
+      "paired_95": [
+        0.09225798872180452,
+        0.26956521739130435
+      ],
+      "ties": 77,
+      "wins": 28
+    },
+    "lexical_blend_all": {
+      "delta": 0.21666666666666665,
+      "family_95": [
+        0.09014630247428418,
+        0.3431870308590491
+      ],
+      "losses": 3,
+      "paired_95": [
+        0.13333333333333333,
+        0.3042813455657492
+      ],
+      "ties": 79,
+      "wins": 28
+    },
+    "lexical_blend_distinct": {
+      "delta": 0.2212121212121212,
+      "family_95": [
+        0.09469175701973873,
+        0.34773248540450363
+      ],
+      "losses": 2,
+      "paired_95": [
+        0.1388888888888889,
+        0.3075872564935064
+      ],
+      "ties": 80,
+      "wins": 28
+    },
+    "lexical_blend_user": {
+      "delta": 0.14393939393939395,
+      "family_95": [
+        0.017419029747011483,
+        0.2704597581317764
+      ],
+      "losses": 4,
+      "paired_95": [
+        0.06969696969696969,
+        0.22566606328774466
+      ],
+      "ties": 85,
+      "wins": 21
+    },
+    "lexical_blend_user_distinct": {
+      "delta": 0.14848484848484847,
+      "family_95": [
+        0.021964484292466002,
+        0.27500521267723094
+      ],
+      "losses": 3,
+      "paired_95": [
+        0.07407407407407407,
+        0.22956399796022428
+      ],
+      "ties": 86,
+      "wins": 21
+    },
+    "minilm_all": {
+      "delta": 0.1803030303030303,
+      "family_95": [
+        0.05378266611064783,
+        0.30682339449541274
+      ],
+      "losses": 4,
+      "paired_95": [
+        0.09586542663607561,
+        0.26666666666666666
+      ],
+      "ties": 81,
+      "wins": 25
+    },
+    "minilm_distinct": {
+      "delta": 0.1803030303030303,
+      "family_95": [
+        0.05378266611064783,
+        0.30682339449541274
+      ],
+      "losses": 4,
+      "paired_95": [
+        0.09586542663607561,
+        0.26666666666666666
+      ],
+      "ties": 81,
+      "wins": 25
+    },
+    "minilm_user": {
+      "delta": 0.1712121212121212,
+      "family_95": [
+        0.04469175701973874,
+        0.2977324854045037
+      ],
+      "losses": 5,
+      "paired_95": [
+        0.084070796460177,
+        0.26061745776347534
+      ],
+      "ties": 80,
+      "wins": 25
+    },
+    "minilm_user_distinct": {
+      "delta": 0.1712121212121212,
+      "family_95": [
+        0.04469175701973874,
+        0.2977324854045037
+      ],
+      "losses": 5,
+      "paired_95": [
+        0.084070796460177,
+        0.26061745776347534
+      ],
+      "ties": 80,
+      "wins": 25
+    },
+    "paired_bm25_blend_user": {
+      "delta": -0.010606060606060607,
+      "family_95": [
+        -0.1371264247984431,
+        0.11591430358632186
+      ],
+      "losses": 6,
+      "paired_95": [
+        -0.05709986772486773,
+        0.037037037037037035
+      ],
+      "ties": 100,
+      "wins": 4
+    },
+    "paired_bm25_blend_user_distinct": {
+      "delta": -0.0060606060606060615,
+      "family_95": [
+        -0.13258097025298854,
+        0.12045975813177641
+      ],
+      "losses": 5,
+      "paired_95": [
+        -0.052552552552552555,
+        0.04090909090909091
+      ],
+      "ties": 101,
+      "wins": 4
+    },
+    "paired_bm25_rrf10_user": {
+      "delta": 0.007575757575757575,
+      "family_95": [
+        -0.1189446066166249,
+        0.13409612176814004
+      ],
+      "losses": 8,
+      "paired_95": [
+        -0.053623188405797106,
+        0.07339449541284404
+      ],
+      "ties": 94,
+      "wins": 8
+    },
+    "paired_bm25_rrf10_user_distinct": {
+      "delta": 0.012121212121212121,
+      "family_95": [
+        -0.11439915207117035,
+        0.13864157631359458
+      ],
+      "losses": 7,
+      "paired_95": [
+        -0.04874484927347647,
+        0.07670777340762575
+      ],
+      "ties": 95,
+      "wins": 8
+    },
+    "paired_bm25_rrf60_user": {
+      "delta": 0.02727272727272727,
+      "family_95": [
+        -0.0992476369196552,
+        0.15379309146510975
+      ],
+      "losses": 6,
+      "paired_95": [
+        -0.036036036036036036,
+        0.09090909090909091
+      ],
+      "ties": 96,
+      "wins": 8
+    },
+    "paired_bm25_rrf60_user_distinct": {
+      "delta": 0.031818181818181815,
+      "family_95": [
+        -0.09470218237420065,
+        0.1583385460105643
+      ],
+      "losses": 5,
+      "paired_95": [
+        -0.030973451327433628,
+        0.09345794392523364
+      ],
+      "ties": 97,
+      "wins": 8
+    },
+    "paired_bm25_user": {
+      "delta": 0.11212121212121212,
+      "family_95": [
+        -0.014399152071170346,
+        0.2386415763135946
+      ],
+      "losses": 7,
+      "paired_95": [
+        0.03270373280401401,
+        0.19290123456790123
+      ],
+      "ties": 82,
+      "wins": 21
+    },
+    "paired_bm25_user_distinct": {
+      "delta": 0.11666666666666667,
+      "family_95": [
+        -0.009853697525715799,
+        0.24318703085904914
+      ],
+      "losses": 6,
+      "paired_95": [
+        0.03787521440823327,
+        0.19626585447263012
+      ],
+      "ties": 83,
+      "wins": 21
+    },
+    "paired_minilm_next_user_user_distinct": {
+      "delta": 0.16666666666666666,
+      "family_95": [
+        0.04014630247428419,
+        0.2931870308590491
+      ],
+      "losses": 7,
+      "paired_95": [
+        0.07142857142857142,
+        0.26147324873531674
+      ],
+      "ties": 76,
+      "wins": 27
+    },
+    "paired_minilm_user": {
+      "delta": 0.10575757575757576,
+      "family_95": [
+        -0.02076278843480671,
+        0.2322779399499582
+      ],
+      "losses": 6,
+      "paired_95": [
+        0.02878683625243258,
+        0.18807394058540847
+      ],
+      "ties": 86,
+      "wins": 18
+    },
+    "paired_minilm_user_distinct": {
+      "delta": 0.10575757575757576,
+      "family_95": [
+        -0.02076278843480671,
+        0.2322779399499582
+      ],
+      "losses": 6,
+      "paired_95": [
+        0.02878683625243258,
+        0.18807394058540847
+      ],
+      "ties": 86,
+      "wins": 18
+    },
+    "paired_tfidf_blend_user": {
+      "delta": 0.021212121212121213,
+      "family_95": [
+        -0.10530824298026126,
+        0.14773248540450368
+      ],
+      "losses": 8,
+      "paired_95": [
+        -0.05140470121778533,
+        0.09735144436471861
+      ],
+      "ties": 91,
+      "wins": 11
+    },
+    "paired_tfidf_blend_user_distinct": {
+      "delta": 0.02575757575757576,
+      "family_95": [
+        -0.10076278843480671,
+        0.15227793994995822
+      ],
+      "losses": 7,
+      "paired_95": [
+        -0.04505195985459143,
+        0.10091743119266056
+      ],
+      "ties": 92,
+      "wins": 11
+    },
+    "paired_tfidf_rrf10_user": {
+      "delta": 0.02575757575757576,
+      "family_95": [
+        -0.10076278843480671,
+        0.15227793994995822
+      ],
+      "losses": 10,
+      "paired_95": [
+        -0.05555555555555555,
+        0.11009174311926606
+      ],
+      "ties": 87,
+      "wins": 13
+    },
+    "paired_tfidf_rrf10_user_distinct": {
+      "delta": 0.030303030303030304,
+      "family_95": [
+        -0.09621733388935216,
+        0.15682339449541277
+      ],
+      "losses": 9,
+      "paired_95": [
+        -0.0489296636085627,
+        0.11467889908256881
+      ],
+      "ties": 88,
+      "wins": 13
+    },
+    "paired_tfidf_rrf60_user": {
+      "delta": 0.0893939393939394,
+      "family_95": [
+        -0.03712642479844307,
+        0.21591430358632185
+      ],
+      "losses": 4,
+      "paired_95": [
+        0.019875084227440006,
+        0.1651376146788991
+      ],
+      "ties": 92,
+      "wins": 14
+    },
+    "paired_tfidf_rrf60_user_distinct": {
+      "delta": 0.09393939393939395,
+      "family_95": [
+        -0.03258097025298852,
+        0.22045975813177643
+      ],
+      "losses": 3,
+      "paired_95": [
+        0.024242424242424242,
+        0.16822429906542055
+      ],
+      "ties": 93,
+      "wins": 14
+    },
+    "paired_tfidf_user": {
+      "delta": 0.1303030303030303,
+      "family_95": [
+        0.003782666110647842,
+        0.2568233944954128
+      ],
+      "losses": 9,
+      "paired_95": [
+        0.03636363636363636,
+        0.2287878787878788
+      ],
+      "ties": 76,
+      "wins": 25
+    },
+    "paired_tfidf_user_distinct": {
+      "delta": 0.13484848484848486,
+      "family_95": [
+        0.008328120656102389,
+        0.2613688490408673
+      ],
+      "losses": 8,
+      "paired_95": [
+        0.04205607476635514,
+        0.2318181818181818
+      ],
+      "ties": 77,
+      "wins": 25
+    },
+    "rrf60_all": {
+      "delta": 0.11212121212121212,
+      "family_95": [
+        -0.014399152071170346,
+        0.2386415763135946
+      ],
+      "losses": 6,
+      "paired_95": [
+        0.03363914373088685,
+        0.1949404761904762
+      ],
+      "ties": 85,
+      "wins": 19
+    },
+    "rrf60_distinct": {
+      "delta": 0.11666666666666667,
+      "family_95": [
+        -0.009853697525715799,
+        0.24318703085904914
+      ],
+      "losses": 5,
+      "paired_95": [
+        0.039039039039039033,
+        0.1981153323134455
+      ],
+      "ties": 86,
+      "wins": 19
+    },
+    "rrf60_three_all": {
+      "delta": 0.15757575757575756,
+      "family_95": [
+        0.031055393383375096,
+        0.28409612176814003
+      ],
+      "losses": 4,
+      "paired_95": [
+        0.07738095238095237,
+        0.24216524216524216
+      ],
+      "ties": 84,
+      "wins": 22
+    },
+    "rrf60_three_distinct": {
+      "delta": 0.1621212121212121,
+      "family_95": [
+        0.03560084792882964,
+        0.28864157631359455
+      ],
+      "losses": 3,
+      "paired_95": [
+        0.08333333333333333,
+        0.24537037037037038
+      ],
+      "ties": 85,
+      "wins": 22
+    },
+    "rrf60_three_user": {
+      "delta": 0.1393939393939394,
+      "family_95": [
+        0.012873575201556936,
+        0.26591430358632184
+      ],
+      "losses": 3,
+      "paired_95": [
+        0.0672782874617737,
+        0.2175925925925926
+      ],
+      "ties": 88,
+      "wins": 19
+    },
+    "rrf60_three_user_distinct": {
+      "delta": 0.14393939393939395,
+      "family_95": [
+        0.017419029747011483,
+        0.2704597581317764
+      ],
+      "losses": 2,
+      "paired_95": [
+        0.07291666666666666,
+        0.22122427101200667
+      ],
+      "ties": 89,
+      "wins": 19
+    },
+    "rrf60_user": {
+      "delta": 0.08484848484848485,
+      "family_95": [
+        -0.041671879343897614,
+        0.21136884904086733
+      ],
+      "losses": 5,
+      "paired_95": [
+        0.013761467889908258,
+        0.16203703703703703
+      ],
+      "ties": 91,
+      "wins": 14
+    },
+    "rrf60_user_distinct": {
+      "delta": 0.0893939393939394,
+      "family_95": [
+        -0.03712642479844307,
+        0.21591430358632185
+      ],
+      "losses": 4,
+      "paired_95": [
+        0.019340958175305522,
+        0.16666666666666666
+      ],
+      "ties": 92,
+      "wins": 14
+    },
+    "tfidf_all": {
+      "delta": 0.2712121212121212,
+      "family_95": [
+        0.14469175701973871,
+        0.3977324854045037
+      ],
+      "losses": 3,
+      "paired_95": [
+        0.1792452830188679,
+        0.3644859813084112
+      ],
+      "ties": 72,
+      "wins": 35
+    },
+    "tfidf_distinct": {
+      "delta": 0.27575757575757576,
+      "family_95": [
+        0.1492372115651933,
+        0.4022779399499582
+      ],
+      "losses": 2,
+      "paired_95": [
+        0.18517740429505136,
+        0.36760791164996764
+      ],
+      "ties": 73,
+      "wins": 35
+    },
+    "tfidf_refit_user": {
+      "delta": 0.20303030303030303,
+      "family_95": [
+        0.07650993883792057,
+        0.3295506672226855
+      ],
+      "losses": 4,
+      "paired_95": [
+        0.11969696969696969,
+        0.2931047311165845
+      ],
+      "ties": 78,
+      "wins": 28
+    },
+    "tfidf_refit_user_distinct": {
+      "delta": 0.20757575757575755,
+      "family_95": [
+        0.08105539338337509,
+        0.33409612176814
+      ],
+      "losses": 3,
+      "paired_95": [
+        0.12426900584795321,
+        0.2966108173949101
+      ],
+      "ties": 79,
+      "wins": 28
+    },
+    "tfidf_user": {
+      "delta": 0.2212121212121212,
+      "family_95": [
+        0.09469175701973873,
+        0.34773248540450363
+      ],
+      "losses": 4,
+      "paired_95": [
+        0.13551401869158877,
+        0.3132716049382716
+      ],
+      "ties": 76,
+      "wins": 30
+    },
+    "tfidf_user_distinct": {
+      "delta": 0.22575757575757574,
+      "family_95": [
+        0.09923721156519327,
+        0.3522779399499582
+      ],
+      "losses": 3,
+      "paired_95": [
+        0.1406667657718881,
+        0.3177570093457944
+      ],
+      "ties": 77,
+      "wins": 30
+    }
+  },
+  "primary": "harmony_details_minilm_user_distinct",
+  "reference": "hint_bm25_blend_user_distinct",
+  "run_sha256": [
+    "d943dadcf493b73acbda25bbf85861ac90aa5d07cfaf865411687d9c35897c26"
+  ],
+  "split": "dev",
+  "unit": "question"
+}

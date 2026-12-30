@@ -1121,6 +1121,61 @@ mod tests {
     }
 
     #[test]
+    fn a_correction_only_blocks_a_clarification_in_the_same_live_run() {
+        let op = forecast_op();
+        let q = ConversationQuery::new("10-day weather forecast")
+            .with_operation(&op)
+            .with_clarifications()
+            .with_tool_followups()
+            .with_echoed_details()
+            .with_exchange_bm25();
+        for (bridge, second, continuous) in [
+            ("Assistant: Checking the forecast.", 4, true),
+            ("Assistant: Checking the forecast.", 5, false),
+            ("Unlabelled record.", 4, false),
+        ] {
+            let index = ConversationIndex::build_scoped(
+                vec![
+                    row("start", 1, "User: Give me the 10-day weather forecast."),
+                    row(
+                        "ask",
+                        2,
+                        "Assistant: Please provide latitude and longitude?",
+                    ),
+                    row(
+                        "answer",
+                        3,
+                        "User: My latitude is 34.0522 and longitude is -118.2437.",
+                    ),
+                    row("bridge", second, bridge),
+                    row(
+                        "change",
+                        5,
+                        "User: My latitude is 40.7128 and longitude is -74.0060.",
+                    ),
+                ],
+                Visibility::Public,
+            )
+            .unwrap();
+            let find = |veto: &[&str]| {
+                let blocked = veto.iter().map(|s| s.to_string()).collect();
+                index
+                    .exchange_pool(&q, 6, 6000, 128, &blocked)
+                    .unwrap()
+                    .into_iter()
+                    .find(|h| h.key == "answer")
+                    .and_then(|h| h.clarification)
+            };
+            let initial = find(&[]);
+            assert_eq!(initial.is_none(), continuous, "{bridge}, {second}");
+            assert!(find(&["bridge"]).is_some());
+            assert!(find(&["change"]).is_some());
+            assert!(find(&["ask"]).is_none());
+            assert_eq!(find(&[]), initial);
+        }
+    }
+
+    #[test]
     fn downstream_exchange_confirms_bare_values_and_redaction_subsets_match_rebuild() {
         let op = forecast_op();
         let records = [

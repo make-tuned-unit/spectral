@@ -1,0 +1,185 @@
+{
+  "abcd": {
+    "common_errors": [
+      {
+        "count": 22,
+        "expected": "verify-identity",
+        "predicted": "pull-up-account"
+      },
+      {
+        "count": 15,
+        "expected": "search-pricing",
+        "predicted": "select-faq"
+      },
+      {
+        "count": 13,
+        "expected": "verify-identity",
+        "predicted": "validate-purchase"
+      },
+      {
+        "count": 10,
+        "expected": "search-policy",
+        "predicted": "select-faq"
+      },
+      {
+        "count": 9,
+        "expected": "record-reason",
+        "predicted": "verify-identity"
+      },
+      {
+        "count": 8,
+        "expected": "search-faq",
+        "predicted": "pull-up-account"
+      },
+      {
+        "count": 8,
+        "expected": "pull-up-account",
+        "predicted": "search-faq"
+      },
+      {
+        "count": 7,
+        "expected": "update-order",
+        "predicted": "shipping-status"
+      },
+      {
+        "count": 7,
+        "expected": "validate-purchase",
+        "predicted": "verify-identity"
+      },
+      {
+        "count": 7,
+        "expected": "search-timing",
+        "predicted": "select-faq"
+      }
+    ],
+    "decisions": {
+      "also_missed_by_logistic": 419,
+      "available_at_2_or_3": 307,
+      "missed": 523,
+      "new": 3547,
+      "new_correct": 3105,
+      "repeat": 137,
+      "repeat_correct": 56
+    },
+    "manifest_sha256": "6ef1062f05ddd4ccde3124afecc23c151e8b9b83c45edcba73df1e42828c94dc",
+    "predictions_sha256": "816713d2a7d14a74a4e766ff1f0ffeafd97e76f1781232008ac0dc5110ecfd8a"
+  },
+  "mem2act": {
+    "control": "joined_bm25_blend_user_distinct",
+    "fields": {
+      "copyable": 75,
+      "explicit": 94,
+      "harmony_details_minilm_user_distinct": 44,
+      "harmony_ex100_aligned_bm25f_clar_fu_u1_minilm_user_distinct": 47,
+      "joined_bm25_blend_user_distinct": 41,
+      "no_literal_in_labeled_user_turn": 10,
+      "unsupported_or_missing": 9
+    },
+    "fusion": {
+      "changed_first": 11,
+      "exchange_first_correct": 26,
+      "labeled_deliveries": 57,
+      "losses": 0,
+      "original_first_correct": 23,
+      "positive_acr": 3,
+      "positive_ambient": 0,
+      "positive_concept": 0,
+      "positive_constellation": 3,
+      "positive_exchange": 57,
+      "positive_spec": 3,
+      "trace_sha256": "2aac9a414ea0533c476c44abded58e8998affe17246103d7ab1b5981ba7e89c1",
+      "wins": 3
+    },
+    "linked_minus_other": {
+      "harmony_details_minilm_user_distinct": {
+        "delta": 0.04393939393939394,
+        "family_95": [
+          -0.012996941896024475,
+          0.10087572977481235
+        ],
+        "losses": 2,
+        "paired_95": [
+          -0.009259259259259259,
+          0.09696969696969697
+        ],
+        "ties": 100,
+        "wins": 8
+      },
+      "joined_bm25_blend_user_distinct": {
+        "delta": 0.03939393939393939,
+        "family_95": [
+          -0.017542396441479022,
+          0.0963302752293578
+        ],
+        "losses": 3,
+        "paired_95": [
+          -0.01070336391437309,
+          0.08974637681159416
+        ],
+        "ties": 98,
+        "wins": 9
+      }
+    },
+    "manifest_sha256": "cb15827201898b7a721fb9668fbeb956c977f1116e9364df711f3a4b1f0cc77c",
+    "predictions_sha256": "c80849677d26de656ada1891cffa5e50983638ec4325e602790d74eae2d8a9f3"
+  },
+  "operations": {
+    "control": "hint_bm25_blend_user_distinct",
+    "fields": {
+      "copyable": 75,
+      "explicit": 94,
+      "harmony_details_minilm_user_distinct": 49,
+      "harmony_ex100_aligned_bm25f_clar_fu_u1_minilm_user_distinct": 56,
+      "hint_bm25_blend_user_distinct": 49,
+      "no_literal_in_labeled_user_turn": 10,
+      "unsupported_or_missing": 9
+    },
+    "fusion": {
+      "changed_first": 12,
+      "exchange_first_correct": 29,
+      "labeled_deliveries": 64,
+      "losses": 2,
+      "original_first_correct": 30,
+      "positive_acr": 4,
+      "positive_ambient": 0,
+      "positive_concept": 0,
+      "positive_constellation": 3,
+      "positive_exchange": 64,
+      "positive_spec": 4,
+      "trace_sha256": "236c6e77e86654f1b58d541db0d6c94e618c75ab5edf82c191668b9d8f85a7d4",
+      "wins": 1
+    },
+    "linked_minus_other": {
+      "harmony_details_minilm_user_distinct": {
+        "delta": 0.07727272727272727,
+        "family_95": [
+          0.017307032590051445,
+          0.1372384219554031
+        ],
+        "losses": 0,
+        "paired_95": [
+          0.031818181818181815,
+          0.12962962962962962
+        ],
+        "ties": 101,
+        "wins": 9
+      },
+      "hint_bm25_blend_user_distinct": {
+        "delta": 0.039090909090909086,
+        "family_95": [
+          -0.02087478559176674,
+          0.09905660377358491
+        ],
+        "losses": 4,
+        "paired_95": [
+          -0.017246124644099962,
+          0.0963302752293578
+        ],
+        "ties": 98,
+        "wins": 8
+      }
+    },
+    "manifest_sha256": "04aa95f73e44330f94b9cf20520ed9dcb4f0847b70d44325f515637c46f312ba",
+    "predictions_sha256": "d943dadcf493b73acbda25bbf85861ac90aa5d07cfaf865411687d9c35897c26"
+  }
+}

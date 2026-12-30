@@ -22,6 +22,9 @@ const DEEP_TRACE_DEPTH: usize = 2000;
 struct QueryTrace {
     key: String,
     deep: BTreeMap<String, Vec<String>>,
+    // The two deep exchange control pools differ only in their echo setting.
+    // Names of aligned methods need not spell out that setting.
+    detail_probes: BTreeMap<String, bool>,
     methods: BTreeMap<String, HarmonyStageTrace>,
 }
 
@@ -956,14 +959,7 @@ fn engine(
             ),
             (
                 "harmony_ex100_aligned_bm25f_clar_fu_u1",
-                HarmonyConfig {
-                    exchange_share: 1.0,
-                    prefer_tool_followups: true,
-                    prefer_exchange_bm25: true,
-                    align_exchange_fusion: true,
-                    vector_debias_components: 1,
-                    ..HarmonyConfig::user_clarifications()
-                },
+                HarmonyConfig::user_tool_arguments(),
             ),
             (
                 "harmony_ex100_aligned_bm25f_clar_fu_u3",
@@ -1014,6 +1010,9 @@ fn engine(
                             BYTES,
                         )?;
                         if let Some(qt) = traces.as_mut() {
+                            qt[qi]
+                                .detail_probes
+                                .insert(key.clone(), config.prefer_details);
                             qt[qi].methods.insert(key.clone(), stage);
                         }
                         resp

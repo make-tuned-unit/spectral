@@ -1,0 +1,2602 @@
+{
+  "audit": {
+    "answerable_targets": {
+      "assistant": 54,
+      "user": 832
+    },
+    "turns": 246750
+  },
+  "cases": 500,
+  "cases_sha256": "0cdb08cf9b959557c38b60b9bbc2eb977d645e7e978f3aef46f9121c93e90082",
+  "dataset": "transfer",
+  "manifest_sha256": "95aa526aa056d25e28b7292646de90ea10e8f1992d55c5b4f205cbd27a15fd1a",
+  "methods": {
+    "bm25f_minilm_user_distinct": {
+      "abstention_activity": {
+        "attempted": 1.0,
+        "bytes": 1701.7666666666667,
+        "messages": 6.0,
+        "n": 30
+      },
+      "answerable": {
+        "all_complete": 0.6361702127659574,
+        "all_hit1": 0.5085106382978724,
+        "all_hit6": 0.8319148936170213,
+        "all_primary": 0.7359929078014185,
+        "all_reciprocal_rank": 0.6378368794326241,
+        "attempted": 1.0,
+        "bytes": 1658.331914893617,
+        "messages": 5.993617021276596,
+        "n": 470
+      },
+      "assistant_only": {
+        "all_complete": 0.0,
+        "all_hit1": 0.0,
+        "all_hit6": 0.0,
+        "all_primary": 0.0,
+        "all_reciprocal_rank": 0.0,
+        "attempted": 1.0,
+        "bytes": 1230.2745098039215,
+        "messages": 6.0,
+        "n": 51
+      },
+      "user_sources": {
+        "attempted": 1.0,
+        "bytes": 1710.434367541766,
+        "messages": 5.992840095465394,
+        "n": 419,
+        "user_complete": 0.720763723150358,
+        "user_hit1": 0.5704057279236276,
+        "user_hit6": 0.9331742243436754,
+        "user_primary": 0.8287589498806682,
+        "user_reciprocal_rank": 0.7154733492442323
+      }
+    },
+    "bm25f_user_distinct": {
+      "abstention_activity": {
+        "attempted": 1.0,
+        "bytes": 1702.5,
+        "messages": 6.0,
+        "n": 30
+      },
+      "answerable": {
+        "all_complete": 0.6361702127659574,
+        "all_hit1": 0.5553191489361702,
+        "all_hit6": 0.823404255319149,
+        "all_primary": 0.7309219858156029,
+        "all_reciprocal_rank": 0.6602482269503546,
+        "attempted": 1.0,
+        "bytes": 1743.0446808510637,
+        "messages": 5.993617021276596,
+        "n": 470
+      },
+      "assistant_only": {
+        "all_complete": 0.0,
+        "all_hit1": 0.0,
+        "all_hit6": 0.0,
+        "all_primary": 0.0,
+        "all_reciprocal_rank": 0.0,
+        "attempted": 1.0,
+        "bytes": 1454.7843137254902,
+        "messages": 6.0,
+        "n": 51
+      },
+      "user_sources": {
+        "attempted": 1.0,
+        "bytes": 1778.1312649164677,
+        "messages": 5.992840095465394,
+        "n": 419,
+        "user_complete": 0.720763723150358,
+        "user_hit1": 0.6229116945107399,
+        "user_hit6": 0.9236276849642004,
+        "user_primary": 0.8230708035003977,
+        "user_reciprocal_rank": 0.740612569610183
+      }
+    },
+    "clarification_minilm_user_distinct": {
+      "abstention_activity": {
+        "attempted": 1.0,
+        "bytes": 1665.9666666666667,
+        "messages": 6.0,
+        "n": 30
+      },
+      "answerable": {
+        "all_complete": 0.6276595744680851,
+        "all_hit1": 0.5,
+        "all_hit6": 0.8297872340425532,
+        "all_primary": 0.731418439716312,
+        "all_reciprocal_rank": 0.6319503546099291,
+        "attempted": 1.0,
+        "bytes": 1662.7021276595744,
+        "messages": 5.993617021276596,
+        "n": 470
+      },
+      "assistant_only": {
+        "all_complete": 0.0,
+        "all_hit1": 0.0,
+        "all_hit6": 0.0,
+        "all_primary": 0.0,
+        "all_reciprocal_rank": 0.0,
+        "attempted": 1.0,
+        "bytes": 1224.8235294117646,
+        "messages": 6.0,
+        "n": 51
+      },
+      "user_sources": {
+        "attempted": 1.0,
+        "bytes": 1716.0,
+        "messages": 5.992840095465394,
+        "n": 419,
+        "user_complete": 0.711217183770883,
+        "user_hit1": 0.5608591885441527,
+        "user_hit6": 0.9307875894988067,
+        "user_primary": 0.8236276849642006,
+        "user_reciprocal_rank": 0.7088703261734287
+      }
+    },
+    "clarification_user_distinct": {
+      "abstention_activity": {
+        "attempted": 1.0,
+        "bytes": 1659.8666666666666,
+        "messages": 6.0,
+        "n": 30
+      },
+      "answerable": {
+        "all_complete": 0.6340425531914894,
+        "all_hit1": 0.5297872340425532,
+        "all_hit6": 0.825531914893617,
+        "all_primary": 0.7300354609929078,
+        "all_reciprocal_rank": 0.6424468085106383,
+        "attempted": 1.0,
+        "bytes": 1738.672340425532,
+        "messages": 5.993617021276596,
+        "n": 470
+      },
+      "assistant_only": {
+        "all_complete": 0.0,
+        "all_hit1": 0.0,
+        "all_hit6": 0.0,
+        "all_primary": 0.0,
+        "all_reciprocal_rank": 0.0,
+        "attempted": 1.0,
+        "bytes": 1396.6666666666667,
+        "messages": 6.0,
+        "n": 51
+      },
+      "user_sources": {
+        "attempted": 1.0,
+        "bytes": 1780.3007159904535,
+        "messages": 5.992840095465394,
+        "n": 419,
+        "user_complete": 0.7183770883054893,
+        "user_hit1": 0.594272076372315,
+        "user_hit6": 0.9260143198090692,
+        "user_primary": 0.8220763723150357,
+        "user_reciprocal_rank": 0.7206443914081145
+      }
+    },
+    "conversation_all": {
+      "abstention_activity": {
+        "attempted": 1.0,
+        "bytes": 1637.5333333333333,
+        "messages": 6.0,
+        "n": 30
+      },
+      "answerable": {
+        "all_complete": 0.7127659574468085,
+        "all_hit1": 0.5893617021276596,
+        "all_hit6": 0.8957446808510638,
+        "all_primary": 0.802872340425532,
+        "all_reciprocal_rank": 0.7079787234042553,
+        "attempted": 1.0,
+        "bytes": 2126.4,
+        "messages": 5.997872340425532,
+        "n": 470
+      },
+      "assistant_only": {
+        "all_complete": 0.8823529411764706,
+        "all_hit1": 0.39215686274509803,
+        "all_hit6": 0.8823529411764706,
+        "all_primary": 0.8823529411764706,
+        "all_reciprocal_rank": 0.5575163398692811,
+        "attempted": 1.0,
+        "bytes": 3500.1372549019607,
+        "messages": 5.980392156862745,
+        "n": 51
+      },
+      "user_sources": {
+        "attempted": 1.0,
+        "bytes": 1959.1909307875894,
+        "messages": 6.0,
+        "n": 419,
+        "user_complete": 0.6945107398568019,
+        "user_hit1": 0.6133651551312649,
+        "user_hit6": 0.8973747016706444,
+        "user_primary": 0.7939936356404137,
+        "user_reciprocal_rank": 0.7262927605409706
+      }
+    },
+    "conversation_distinct": {
+      "abstention_activity": {
+        "attempted": 1.0,
+        "bytes": 1637.5333333333333,
+        "messages": 6.0,
+        "n": 30
+      },
+      "answerable": {
+        "all_complete": 0.7148936170212766,
+        "all_hit1": 0.5893617021276596,
+        "all_hit6": 0.8957446808510638,
+        "all_primary": 0.803936170212766,
+        "all_reciprocal_rank": 0.708049645390071,
+        "attempted": 1.0,
+        "bytes": 2127.4021276595745,
+        "messages": 5.997872340425532,
+        "n": 470
+      },
+      "assistant_only": {
+        "all_complete": 0.8823529411764706,
+        "all_hit1": 0.39215686274509803,
+        "all_hit6": 0.8823529411764706,
+        "all_primary": 0.8823529411764706,
+        "all_reciprocal_rank": 0.5575163398692811,
+        "attempted": 1.0,
+        "bytes": 3504.4313725490197,
+        "messages": 5.980392156862745,
+        "n": 51
+      },
+      "user_sources": {
+        "attempted": 1.0,
+        "bytes": 1959.7923627684963,
+        "messages": 6.0,
+        "n": 419,
+        "user_complete": 0.6968973747016707,
+        "user_hit1": 0.6133651551312649,
+        "user_hit6": 0.8973747016706444,
+        "user_primary": 0.795186953062848,
+        "user_reciprocal_rank": 0.7263723150357996
+      }
+    },
+    "conversation_exchange_minilm_user_distinct": {
+      "abstention_activity": {
+        "attempted": 1.0,
+        "bytes": 1685.3,
+        "messages": 6.0,
+        "n": 30
+      },
+      "answerable": {
+        "all_complete": 0.6297872340425532,
+        "all_hit1": 0.5148936170212766,
+        "all_hit6": 0.8319148936170213,
+        "all_primary": 0.7327304964539006,
+        "all_reciprocal_rank": 0.6410992907801418,
+        "attempted": 1.0,
+        "bytes": 1676.840425531915,
+        "messages": 5.993617021276596,
+        "n": 470
+      },
+      "assistant_only": {
+        "all_complete": 0.0,
+        "all_hit1": 0.0,
+        "all_hit6": 0.0,
+        "all_primary": 0.0,
+        "all_reciprocal_rank": 0.0,
+        "attempted": 1.0,
+        "bytes": 1235.1568627450981,
+        "messages": 6.0,
+        "n": 51
+      },
+      "user_sources": {
+        "attempted": 1.0,
+        "bytes": 1730.601431980907,
+        "messages": 5.992840095465394,
+        "n": 419,
+        "user_complete": 0.7136038186157518,
+        "user_hit1": 0.5775656324582339,
+        "user_hit6": 0.9331742243436754,
+        "user_primary": 0.8250994431185361,
+        "user_reciprocal_rank": 0.7191328560063643
+      }
+    },
+    "conversation_exchange_user_distinct": {
+      "abstention_activity": {
+        "attempted": 1.0,
+        "bytes": 1693.7,
+        "messages": 6.0,
+        "n": 30
+      },
+      "answerable": {
+        "all_complete": 0.6468085106382979,
+        "all_hit1": 0.5382978723404256,
+        "all_hit6": 0.825531914893617,
+        "all_primary": 0.7393262411347518,
+        "all_reciprocal_rank": 0.6493971631205673,
+        "attempted": 1.0,
+        "bytes": 1758.4468085106382,
+        "messages": 5.993617021276596,
+        "n": 470
+      },
+      "assistant_only": {
+        "all_complete": 0.0,
+        "all_hit1": 0.0,
+        "all_hit6": 0.0,
+        "all_primary": 0.0,
+        "all_reciprocal_rank": 0.0,
+        "attempted": 1.0,
+        "bytes": 1429.137254901961,
+        "messages": 6.0,
+        "n": 51
+      },
+      "user_sources": {
+        "attempted": 1.0,
+        "bytes": 1798.5298329355608,
+        "messages": 5.992840095465394,
+        "n": 419,
+        "user_complete": 0.7326968973747017,
+        "user_hit1": 0.60381861575179,
+        "user_hit6": 0.9260143198090692,
+        "user_primary": 0.8324980111376292,
+        "user_reciprocal_rank": 0.7284407319013524
+      }
+    },
+    "conversation_minilm_all": {
+      "abstention_activity": {
+        "attempted": 1.0,
+        "bytes": 1613.2666666666667,
+        "messages": 6.0,
+        "n": 30
+      },
+      "answerable": {
+        "all_complete": 0.7212765957446808,
+        "all_hit1": 0.5340425531914894,
+        "all_hit6": 0.8978723404255319,
+        "all_primary": 0.8080141843971631,
+        "all_reciprocal_rank": 0.6764184397163121,
+        "attempted": 1.0,
+        "bytes": 1916.1978723404254,
+        "messages": 5.997872340425532,
+        "n": 470
+      },
+      "assistant_only": {
+        "all_complete": 0.8431372549019608,
+        "all_hit1": 0.21568627450980393,
+        "all_hit6": 0.8431372549019608,
+        "all_primary": 0.8431372549019608,
+        "all_reciprocal_rank": 0.4392156862745098,
+        "attempted": 1.0,
+        "bytes": 3136.725490196078,
+        "messages": 5.980392156862745,
+        "n": 51
+      },
+      "user_sources": {
+        "attempted": 1.0,
+        "bytes": 1767.6372315035799,
+        "messages": 6.0,
+        "n": 419,
+        "user_complete": 0.7088305489260143,
+        "user_hit1": 0.5727923627684964,
+        "user_hit6": 0.9045346062052506,
+        "user_primary": 0.8045346062052506,
+        "user_reciprocal_rank": 0.7052903739061257
+      }
+    },
+    "conversation_minilm_distinct": {
+      "abstention_activity": {
+        "attempted": 1.0,
+        "bytes": 1613.2666666666667,
+        "messages": 6.0,
+        "n": 30
+      },
+      "answerable": {
+        "all_complete": 0.7212765957446808,
+        "all_hit1": 0.5340425531914894,
+        "all_hit6": 0.8978723404255319,
+        "all_primary": 0.8080141843971631,
+        "all_reciprocal_rank": 0.6764893617021276,
+        "attempted": 1.0,
+        "bytes": 1918.0872340425533,
+        "messages": 5.997872340425532,
+        "n": 470
+      },
+      "assistant_only": {
+        "all_complete": 0.8431372549019608,
+        "all_hit1": 0.21568627450980393,
+        "all_hit6": 0.8431372549019608,
+        "all_primary": 0.8431372549019608,
+        "all_reciprocal_rank": 0.4392156862745098,
+        "attempted": 1.0,
+        "bytes": 3148.607843137255,
+        "messages": 5.980392156862745,
+        "n": 51
+      },
+      "user_sources": {
+        "attempted": 1.0,
+        "bytes": 1768.310262529833,
+        "messages": 6.0,
+        "n": 419,
+        "user_complete": 0.7088305489260143,
+        "user_hit1": 0.5727923627684964,
+        "user_hit6": 0.9045346062052506,
+        "user_primary": 0.8045346062052506,
+        "user_reciprocal_rank": 0.7053699284009547
+      }
+    },
+    "conversation_minilm_user_distinct": {
+      "abstention_activity": {
+        "attempted": 1.0,
+        "bytes": 1597.7666666666667,
+        "messages": 6.0,
+        "n": 30
+      },
+      "answerable": {
+        "all_complete": 0.6276595744680851,
+        "all_hit1": 0.5106382978723404,
+        "all_hit6": 0.8085106382978723,
+        "all_primary": 0.7165248226950355,
+        "all_reciprocal_rank": 0.630177304964539,
+        "attempted": 1.0,
+        "bytes": 1580.3468085106383,
+        "messages": 6.0,
+        "n": 470
+      },
+      "assistant_only": {
+        "all_complete": 0.0,
+        "all_hit1": 0.0,
+        "all_hit6": 0.0,
+        "all_primary": 0.0,
+        "all_reciprocal_rank": 0.0,
+        "attempted": 1.0,
+        "bytes": 1012.1960784313726,
+        "messages": 6.0,
+        "n": 51
+      },
+      "user_sources": {
+        "attempted": 1.0,
+        "bytes": 1649.5011933174223,
+        "messages": 6.0,
+        "n": 419,
+        "user_complete": 0.711217183770883,
+        "user_hit1": 0.5727923627684964,
+        "user_hit6": 0.9069212410501193,
+        "user_primary": 0.8069212410501194,
+        "user_reciprocal_rank": 0.7068814638027049
+      }
+    },
+    "conversation_user_distinct": {
+      "abstention_activity": {
+        "attempted": 1.0,
+        "bytes": 1614.5,
+        "messages": 6.0,
+        "n": 30
+      },
+      "answerable": {
+        "all_complete": 0.6234042553191489,
+        "all_hit1": 0.5468085106382978,
+        "all_hit6": 0.8042553191489362,
+        "all_primary": 0.7124468085106384,
+        "all_reciprocal_rank": 0.6491489361702129,
+        "attempted": 1.0,
+        "bytes": 1652.7425531914894,
+        "messages": 5.997872340425532,
+        "n": 470
+      },
+      "assistant_only": {
+        "all_complete": 0.0,
+        "all_hit1": 0.0,
+        "all_hit6": 0.0,
+        "all_primary": 0.0,
+        "all_reciprocal_rank": 0.0,
+        "attempted": 1.0,
+        "bytes": 1175.0,
+        "messages": 6.0,
+        "n": 51
+      },
+      "user_sources": {
+        "attempted": 1.0,
+        "bytes": 1710.892601431981,
+        "messages": 5.997613365155131,
+        "n": 419,
+        "user_complete": 0.7064439140811456,
+        "user_hit1": 0.6133651551312649,
+        "user_hit6": 0.9021479713603818,
+        "user_primary": 0.8023468575974543,
+        "user_reciprocal_rank": 0.7281622911694511
+      }
+    },
+    "detail_bm25f_clar_fu_minilm_user_distinct": {
+      "abstention_activity": {
+        "attempted": 1.0,
+        "bytes": 1717.6666666666667,
+        "messages": 6.0,
+        "n": 30
+      },
+      "answerable": {
+        "all_complete": 0.6553191489361702,
+        "all_hit1": 0.5340425531914894,
+        "all_hit6": 0.8340425531914893,
+        "all_primary": 0.7475886524822695,
+        "all_reciprocal_rank": 0.6570567375886525,
+        "attempted": 1.0,
+        "bytes": 1680.0446808510637,
+        "messages": 5.993617021276596,
+        "n": 470
+      },
+      "assistant_only": {
+        "all_complete": 0.0,
+        "all_hit1": 0.0,
+        "all_hit6": 0.0,
+        "all_primary": 0.0,
+        "all_reciprocal_rank": 0.0,
+        "attempted": 1.0,
+        "bytes": 1268.0392156862745,
+        "messages": 6.0,
+        "n": 51
+      },
+      "user_sources": {
+        "attempted": 1.0,
+        "bytes": 1730.1933174224343,
+        "messages": 5.992840095465394,
+        "n": 419,
+        "user_complete": 0.7422434367541766,
+        "user_hit1": 0.5990453460620525,
+        "user_hit6": 0.9355608591885441,
+        "user_primary": 0.8417661097852028,
+        "user_reciprocal_rank": 0.7370326173428798
+      }
+    },
+    "detail_bm25f_clar_fu_u1_minilm_user_distinct": {
+      "abstention_activity": {
+        "attempted": 1.0,
+        "bytes": 1705.5,
+        "messages": 6.0,
+        "n": 30
+      },
+      "answerable": {
+        "all_complete": 0.6446808510638298,
+        "all_hit1": 0.5382978723404256,
+        "all_hit6": 0.8319148936170213,
+        "all_primary": 0.7415602836879434,
+        "all_reciprocal_rank": 0.659645390070922,
+        "attempted": 1.0,
+        "bytes": 1687.936170212766,
+        "messages": 5.993617021276596,
+        "n": 470
+      },
+      "assistant_only": {
+        "all_complete": 0.0,
+        "all_hit1": 0.0,
+        "all_hit6": 0.0,
+        "all_primary": 0.0,
+        "all_reciprocal_rank": 0.0,
+        "attempted": 1.0,
+        "bytes": 1295.8235294117646,
+        "messages": 6.0,
+        "n": 51
+      },
+      "user_sources": {
+        "attempted": 1.0,
+        "bytes": 1735.6634844868736,
+        "messages": 5.992840095465394,
+        "n": 419,
+        "user_complete": 0.7303102625298329,
+        "user_hit1": 0.60381861575179,
+        "user_hit6": 0.9331742243436754,
+        "user_primary": 0.8350039777247414,
+        "user_reciprocal_rank": 0.7399363564041369
+      }
+    },
+    "detail_bm25f_clar_fu_user_distinct": {
+      "abstention_activity": {
+        "attempted": 1.0,
+        "bytes": 1697.1666666666667,
+        "messages": 6.0,
+        "n": 30
+      },
+      "answerable": {
+        "all_complete": 0.6361702127659574,
+        "all_hit1": 0.5893617021276596,
+        "all_hit6": 0.8212765957446808,
+        "all_primary": 0.7295744680851063,
+        "all_reciprocal_rank": 0.6798936170212766,
+        "attempted": 1.0,
+        "bytes": 1776.712765957447,
+        "messages": 5.993617021276596,
+        "n": 470
+      },
+      "assistant_only": {
+        "all_complete": 0.0,
+        "all_hit1": 0.0,
+        "all_hit6": 0.0,
+        "all_primary": 0.0,
+        "all_reciprocal_rank": 0.0,
+        "attempted": 1.0,
+        "bytes": 1500.6470588235295,
+        "messages": 6.0,
+        "n": 51
+      },
+      "user_sources": {
+        "attempted": 1.0,
+        "bytes": 1810.3150357995228,
+        "messages": 5.992840095465394,
+        "n": 419,
+        "user_complete": 0.720763723150358,
+        "user_hit1": 0.6610978520286396,
+        "user_hit6": 0.9212410501193318,
+        "user_primary": 0.8215592680986477,
+        "user_reciprocal_rank": 0.7626491646778043
+      }
+    },
+    "detail_bm25f_clarification_minilm_user_distinct": {
+      "abstention_activity": {
+        "attempted": 1.0,
+        "bytes": 1717.6666666666667,
+        "messages": 6.0,
+        "n": 30
+      },
+      "answerable": {
+        "all_complete": 0.6553191489361702,
+        "all_hit1": 0.5340425531914894,
+        "all_hit6": 0.8340425531914893,
+        "all_primary": 0.7475886524822695,
+        "all_reciprocal_rank": 0.6570567375886525,
+        "attempted": 1.0,
+        "bytes": 1680.0446808510637,
+        "messages": 5.993617021276596,
+        "n": 470
+      },
+      "assistant_only": {
+        "all_complete": 0.0,
+        "all_hit1": 0.0,
+        "all_hit6": 0.0,
+        "all_primary": 0.0,
+        "all_reciprocal_rank": 0.0,
+        "attempted": 1.0,
+        "bytes": 1268.0392156862745,
+        "messages": 6.0,
+        "n": 51
+      },
+      "user_sources": {
+        "attempted": 1.0,
+        "bytes": 1730.1933174224343,
+        "messages": 5.992840095465394,
+        "n": 419,
+        "user_complete": 0.7422434367541766,
+        "user_hit1": 0.5990453460620525,
+        "user_hit6": 0.9355608591885441,
+        "user_primary": 0.8417661097852028,
+        "user_reciprocal_rank": 0.7370326173428798
+      }
+    },
+    "detail_bm25f_clarification_u1_minilm_user_distinct": {
+      "abstention_activity": {
+        "attempted": 1.0,
+        "bytes": 1705.5,
+        "messages": 6.0,
+        "n": 30
+      },
+      "answerable": {
+        "all_complete": 0.6446808510638298,
+        "all_hit1": 0.5382978723404256,
+        "all_hit6": 0.8319148936170213,
+        "all_primary": 0.7415602836879434,
+        "all_reciprocal_rank": 0.659645390070922,
+        "attempted": 1.0,
+        "bytes": 1687.936170212766,
+        "messages": 5.993617021276596,
+        "n": 470
+      },
+      "assistant_only": {
+        "all_complete": 0.0,
+        "all_hit1": 0.0,
+        "all_hit6": 0.0,
+        "all_primary": 0.0,
+        "all_reciprocal_rank": 0.0,
+        "attempted": 1.0,
+        "bytes": 1295.8235294117646,
+        "messages": 6.0,
+        "n": 51
+      },
+      "user_sources": {
+        "attempted": 1.0,
+        "bytes": 1735.6634844868736,
+        "messages": 5.992840095465394,
+        "n": 419,
+        "user_complete": 0.7303102625298329,
+        "user_hit1": 0.60381861575179,
+        "user_hit6": 0.9331742243436754,
+        "user_primary": 0.8350039777247414,
+        "user_reciprocal_rank": 0.7399363564041369
+      }
+    },
+    "detail_bm25f_clarification_u3_minilm_user_distinct": {
+      "abstention_activity": {
+        "attempted": 1.0,
+        "bytes": 1668.6666666666667,
+        "messages": 6.0,
+        "n": 30
+      },
+      "answerable": {
+        "all_complete": 0.6382978723404256,
+        "all_hit1": 0.5361702127659574,
+        "all_hit6": 0.8319148936170213,
+        "all_primary": 0.7377304964539008,
+        "all_reciprocal_rank": 0.6566666666666666,
+        "attempted": 1.0,
+        "bytes": 1694.436170212766,
+        "messages": 5.993617021276596,
+        "n": 470
+      },
+      "assistant_only": {
+        "all_complete": 0.0,
+        "all_hit1": 0.0,
+        "all_hit6": 0.0,
+        "all_primary": 0.0,
+        "all_reciprocal_rank": 0.0,
+        "attempted": 1.0,
+        "bytes": 1334.0392156862745,
+        "messages": 6.0,
+        "n": 51
+      },
+      "user_sources": {
+        "attempted": 1.0,
+        "bytes": 1738.3031026252984,
+        "messages": 5.992840095465394,
+        "n": 419,
+        "user_complete": 0.7231503579952268,
+        "user_hit1": 0.6014319809069213,
+        "user_hit6": 0.9331742243436754,
+        "user_primary": 0.8307080350039777,
+        "user_reciprocal_rank": 0.7365950676213205
+      }
+    },
+    "detail_bm25f_clarification_user_distinct": {
+      "abstention_activity": {
+        "attempted": 1.0,
+        "bytes": 1697.1666666666667,
+        "messages": 6.0,
+        "n": 30
+      },
+      "answerable": {
+        "all_complete": 0.6361702127659574,
+        "all_hit1": 0.5893617021276596,
+        "all_hit6": 0.8212765957446808,
+        "all_primary": 0.7295744680851063,
+        "all_reciprocal_rank": 0.6798936170212766,
+        "attempted": 1.0,
+        "bytes": 1776.712765957447,
+        "messages": 5.993617021276596,
+        "n": 470
+      },
+      "assistant_only": {
+        "all_complete": 0.0,
+        "all_hit1": 0.0,
+        "all_hit6": 0.0,
+        "all_primary": 0.0,
+        "all_reciprocal_rank": 0.0,
+        "attempted": 1.0,
+        "bytes": 1500.6470588235295,
+        "messages": 6.0,
+        "n": 51
+      },
+      "user_sources": {
+        "attempted": 1.0,
+        "bytes": 1810.3150357995228,
+        "messages": 5.992840095465394,
+        "n": 419,
+        "user_complete": 0.720763723150358,
+        "user_hit1": 0.6610978520286396,
+        "user_hit6": 0.9212410501193318,
+        "user_primary": 0.8215592680986477,
+        "user_reciprocal_rank": 0.7626491646778043
+      }
+    },
+    "detail_bm25f_minilm_user_distinct": {
+      "abstention_activity": {
+        "attempted": 1.0,
+        "bytes": 1717.6666666666667,
+        "messages": 6.0,
+        "n": 30
+      },
+      "answerable": {
+        "all_complete": 0.6553191489361702,
+        "all_hit1": 0.5340425531914894,
+        "all_hit6": 0.8340425531914893,
+        "all_primary": 0.7475886524822695,
+        "all_reciprocal_rank": 0.6570567375886525,
+        "attempted": 1.0,
+        "bytes": 1680.0446808510637,
+        "messages": 5.993617021276596,
+        "n": 470
+      },
+      "assistant_only": {
+        "all_complete": 0.0,
+        "all_hit1": 0.0,
+        "all_hit6": 0.0,
+        "all_primary": 0.0,
+        "all_reciprocal_rank": 0.0,
+        "attempted": 1.0,
+        "bytes": 1268.0392156862745,
+        "messages": 6.0,
+        "n": 51
+      },
+      "user_sources": {
+        "attempted": 1.0,
+        "bytes": 1730.1933174224343,
+        "messages": 5.992840095465394,
+        "n": 419,
+        "user_complete": 0.7422434367541766,
+        "user_hit1": 0.5990453460620525,
+        "user_hit6": 0.9355608591885441,
+        "user_primary": 0.8417661097852028,
+        "user_reciprocal_rank": 0.7370326173428798
+      }
+    },
+    "detail_bm25f_user_distinct": {
+      "abstention_activity": {
+        "attempted": 1.0,
+        "bytes": 1697.1666666666667,
+        "messages": 6.0,
+        "n": 30
+      },
+      "answerable": {
+        "all_complete": 0.6361702127659574,
+        "all_hit1": 0.5893617021276596,
+        "all_hit6": 0.8212765957446808,
+        "all_primary": 0.7295744680851063,
+        "all_reciprocal_rank": 0.6798936170212766,
+        "attempted": 1.0,
+        "bytes": 1776.712765957447,
+        "messages": 5.993617021276596,
+        "n": 470
+      },
+      "assistant_only": {
+        "all_complete": 0.0,
+        "all_hit1": 0.0,
+        "all_hit6": 0.0,
+        "all_primary": 0.0,
+        "all_reciprocal_rank": 0.0,
+        "attempted": 1.0,
+        "bytes": 1500.6470588235295,
+        "messages": 6.0,
+        "n": 51
+      },
+      "user_sources": {
+        "attempted": 1.0,
+        "bytes": 1810.3150357995228,
+        "messages": 5.992840095465394,
+        "n": 419,
+        "user_complete": 0.720763723150358,
+        "user_hit1": 0.6610978520286396,
+        "user_hit6": 0.9212410501193318,
+        "user_primary": 0.8215592680986477,
+        "user_reciprocal_rank": 0.7626491646778043
+      }
+    },
+    "detail_clarification_minilm_user_distinct": {
+      "abstention_activity": {
+        "attempted": 1.0,
+        "bytes": 1689.8333333333333,
+        "messages": 6.0,
+        "n": 30
+      },
+      "answerable": {
+        "all_complete": 0.6468085106382979,
+        "all_hit1": 0.5361702127659574,
+        "all_hit6": 0.8340425531914893,
+        "all_primary": 0.7433687943262411,
+        "all_reciprocal_rank": 0.6529432624113475,
+        "attempted": 1.0,
+        "bytes": 1688.1382978723404,
+        "messages": 5.993617021276596,
+        "n": 470
+      },
+      "assistant_only": {
+        "all_complete": 0.0,
+        "all_hit1": 0.0,
+        "all_hit6": 0.0,
+        "all_primary": 0.0,
+        "all_reciprocal_rank": 0.0,
+        "attempted": 1.0,
+        "bytes": 1227.8039215686274,
+        "messages": 6.0,
+        "n": 51
+      },
+      "user_sources": {
+        "attempted": 1.0,
+        "bytes": 1744.1694510739858,
+        "messages": 5.992840095465394,
+        "n": 419,
+        "user_complete": 0.7326968973747017,
+        "user_hit1": 0.6014319809069213,
+        "user_hit6": 0.9355608591885441,
+        "user_primary": 0.8370326173428798,
+        "user_reciprocal_rank": 0.7324184566428003
+      }
+    },
+    "detail_clarification_user_distinct": {
+      "abstention_activity": {
+        "attempted": 1.0,
+        "bytes": 1708.8333333333333,
+        "messages": 6.0,
+        "n": 30
+      },
+      "answerable": {
+        "all_complete": 0.6404255319148936,
+        "all_hit1": 0.551063829787234,
+        "all_hit6": 0.823404255319149,
+        "all_primary": 0.7357801418439717,
+        "all_reciprocal_rank": 0.6560992907801418,
+        "attempted": 1.0,
+        "bytes": 1759.7957446808512,
+        "messages": 5.993617021276596,
+        "n": 470
+      },
+      "assistant_only": {
+        "all_complete": 0.0,
+        "all_hit1": 0.0,
+        "all_hit6": 0.0,
+        "all_primary": 0.0,
+        "all_reciprocal_rank": 0.0,
+        "attempted": 1.0,
+        "bytes": 1436.313725490196,
+        "messages": 6.0,
+        "n": 51
+      },
+      "user_sources": {
+        "attempted": 1.0,
+        "bytes": 1799.1694510739858,
+        "messages": 5.992840095465394,
+        "n": 419,
+        "user_complete": 0.7255369928400954,
+        "user_hit1": 0.6181384248210023,
+        "user_hit6": 0.9236276849642004,
+        "user_primary": 0.8285202863961814,
+        "user_reciprocal_rank": 0.7359586316626889
+      }
+    },
+    "detail_minilm_user_distinct": {
+      "abstention_activity": {
+        "attempted": 1.0,
+        "bytes": 1689.8333333333333,
+        "messages": 6.0,
+        "n": 30
+      },
+      "answerable": {
+        "all_complete": 0.6468085106382979,
+        "all_hit1": 0.5361702127659574,
+        "all_hit6": 0.8340425531914893,
+        "all_primary": 0.7433687943262411,
+        "all_reciprocal_rank": 0.6529432624113475,
+        "attempted": 1.0,
+        "bytes": 1688.1382978723404,
+        "messages": 5.993617021276596,
+        "n": 470
+      },
+      "assistant_only": {
+        "all_complete": 0.0,
+        "all_hit1": 0.0,
+        "all_hit6": 0.0,
+        "all_primary": 0.0,
+        "all_reciprocal_rank": 0.0,
+        "attempted": 1.0,
+        "bytes": 1227.8039215686274,
+        "messages": 6.0,
+        "n": 51
+      },
+      "user_sources": {
+        "attempted": 1.0,
+        "bytes": 1744.1694510739858,
+        "messages": 5.992840095465394,
+        "n": 419,
+        "user_complete": 0.7326968973747017,
+        "user_hit1": 0.6014319809069213,
+        "user_hit6": 0.9355608591885441,
+        "user_primary": 0.8370326173428798,
+        "user_reciprocal_rank": 0.7324184566428003
+      }
+    },
+    "detail_user_distinct": {
+      "abstention_activity": {
+        "attempted": 1.0,
+        "bytes": 1708.8333333333333,
+        "messages": 6.0,
+        "n": 30
+      },
+      "answerable": {
+        "all_complete": 0.6404255319148936,
+        "all_hit1": 0.551063829787234,
+        "all_hit6": 0.823404255319149,
+        "all_primary": 0.7357801418439717,
+        "all_reciprocal_rank": 0.6560992907801418,
+        "attempted": 1.0,
+        "bytes": 1759.7957446808512,
+        "messages": 5.993617021276596,
+        "n": 470
+      },
+      "assistant_only": {
+        "all_complete": 0.0,
+        "all_hit1": 0.0,
+        "all_hit6": 0.0,
+        "all_primary": 0.0,
+        "all_reciprocal_rank": 0.0,
+        "attempted": 1.0,
+        "bytes": 1436.313725490196,
+        "messages": 6.0,
+        "n": 51
+      },
+      "user_sources": {
+        "attempted": 1.0,
+        "bytes": 1799.1694510739858,
+        "messages": 5.992840095465394,
+        "n": 419,
+        "user_complete": 0.7255369928400954,
+        "user_hit1": 0.6181384248210023,
+        "user_hit6": 0.9236276849642004,
+        "user_primary": 0.8285202863961814,
+        "user_reciprocal_rank": 0.7359586316626889
+      }
+    },
+    "direct_minilm_user_distinct": {
+      "abstention_activity": {
+        "attempted": 1.0,
+        "bytes": 1776.1,
+        "messages": 6.0,
+        "n": 30
+      },
+      "answerable": {
+        "all_complete": 0.6851063829787234,
+        "all_hit1": 0.5808510638297872,
+        "all_hit6": 0.823404255319149,
+        "all_primary": 0.7579432624113476,
+        "all_reciprocal_rank": 0.683936170212766,
+        "attempted": 1.0,
+        "bytes": 1809.6234042553192,
+        "messages": 5.993617021276596,
+        "n": 470
+      },
+      "assistant_only": {
+        "all_complete": 0.0,
+        "all_hit1": 0.0,
+        "all_hit6": 0.0,
+        "all_primary": 0.0,
+        "all_reciprocal_rank": 0.0,
+        "attempted": 1.0,
+        "bytes": 1723.5882352941176,
+        "messages": 6.0,
+        "n": 51
+      },
+      "user_sources": {
+        "attempted": 1.0,
+        "bytes": 1820.0954653937947,
+        "messages": 5.992840095465394,
+        "n": 419,
+        "user_complete": 0.7756563245823389,
+        "user_hit1": 0.6515513126491647,
+        "user_hit6": 0.9236276849642004,
+        "user_primary": 0.8533810660302307,
+        "user_reciprocal_rank": 0.7671837708830549
+      }
+    },
+    "direct_user_distinct": {
+      "abstention_activity": {
+        "attempted": 1.0,
+        "bytes": 1890.6333333333334,
+        "messages": 6.0,
+        "n": 30
+      },
+      "answerable": {
+        "all_complete": 0.648936170212766,
+        "all_hit1": 0.5638297872340425,
+        "all_hit6": 0.8148936170212766,
+        "all_primary": 0.7341843971631206,
+        "all_reciprocal_rank": 0.6684397163120568,
+        "attempted": 1.0,
+        "bytes": 1966.776595744681,
+        "messages": 5.995744680851064,
+        "n": 470
+      },
+      "assistant_only": {
+        "all_complete": 0.0,
+        "all_hit1": 0.0,
+        "all_hit6": 0.0,
+        "all_primary": 0.0,
+        "all_reciprocal_rank": 0.0,
+        "attempted": 1.0,
+        "bytes": 2317.8627450980393,
+        "messages": 6.0,
+        "n": 51
+      },
+      "user_sources": {
+        "attempted": 1.0,
+        "bytes": 1924.0429594272077,
+        "messages": 5.995226730310263,
+        "n": 419,
+        "user_complete": 0.7350835322195705,
+        "user_hit1": 0.6324582338902148,
+        "user_hit6": 0.9140811455847255,
+        "user_primary": 0.8267303102625297,
+        "user_reciprocal_rank": 0.7498011137629277
+      }
+    },
+    "exchange_minilm_user_distinct": {
+      "abstention_activity": {
+        "attempted": 1.0,
+        "bytes": 1665.9666666666667,
+        "messages": 6.0,
+        "n": 30
+      },
+      "answerable": {
+        "all_complete": 0.6276595744680851,
+        "all_hit1": 0.5,
+        "all_hit6": 0.8297872340425532,
+        "all_primary": 0.731418439716312,
+        "all_reciprocal_rank": 0.6319503546099291,
+        "attempted": 1.0,
+        "bytes": 1662.7021276595744,
+        "messages": 5.993617021276596,
+        "n": 470
+      },
+      "assistant_only": {
+        "all_complete": 0.0,
+        "all_hit1": 0.0,
+        "all_hit6": 0.0,
+        "all_primary": 0.0,
+        "all_reciprocal_rank": 0.0,
+        "attempted": 1.0,
+        "bytes": 1224.8235294117646,
+        "messages": 6.0,
+        "n": 51
+      },
+      "user_sources": {
+        "attempted": 1.0,
+        "bytes": 1716.0,
+        "messages": 5.992840095465394,
+        "n": 419,
+        "user_complete": 0.711217183770883,
+        "user_hit1": 0.5608591885441527,
+        "user_hit6": 0.9307875894988067,
+        "user_primary": 0.8236276849642006,
+        "user_reciprocal_rank": 0.7088703261734287
+      }
+    },
+    "exchange_user_distinct": {
+      "abstention_activity": {
+        "attempted": 1.0,
+        "bytes": 1659.8666666666666,
+        "messages": 6.0,
+        "n": 30
+      },
+      "answerable": {
+        "all_complete": 0.6340425531914894,
+        "all_hit1": 0.5297872340425532,
+        "all_hit6": 0.825531914893617,
+        "all_primary": 0.7300354609929078,
+        "all_reciprocal_rank": 0.6424468085106383,
+        "attempted": 1.0,
+        "bytes": 1738.672340425532,
+        "messages": 5.993617021276596,
+        "n": 470
+      },
+      "assistant_only": {
+        "all_complete": 0.0,
+        "all_hit1": 0.0,
+        "all_hit6": 0.0,
+        "all_primary": 0.0,
+        "all_reciprocal_rank": 0.0,
+        "attempted": 1.0,
+        "bytes": 1396.6666666666667,
+        "messages": 6.0,
+        "n": 51
+      },
+      "user_sources": {
+        "attempted": 1.0,
+        "bytes": 1780.3007159904535,
+        "messages": 5.992840095465394,
+        "n": 419,
+        "user_complete": 0.7183770883054893,
+        "user_hit1": 0.594272076372315,
+        "user_hit6": 0.9260143198090692,
+        "user_primary": 0.8220763723150357,
+        "user_reciprocal_rank": 0.7206443914081145
+      }
+    },
+    "harmony_aligned_bm25f_clar_fu_minilm_user_distinct": {
+      "abstention_activity": {
+        "attempted": 1.0,
+        "bytes": 1727.4,
+        "messages": 6.0,
+        "n": 30
+      },
+      "answerable": {
+        "all_complete": 0.6914893617021277,
+        "all_hit1": 0.5829787234042553,
+        "all_hit6": 0.8446808510638298,
+        "all_primary": 0.7684042553191489,
+        "all_reciprocal_rank": 0.6871985815602837,
+        "attempted": 1.0,
+        "bytes": 1738.4276595744682,
+        "messages": 5.993617021276596,
+        "n": 470
+      },
+      "assistant_only": {
+        "all_complete": 0.0,
+        "all_hit1": 0.0,
+        "all_hit6": 0.0,
+        "all_primary": 0.0,
+        "all_reciprocal_rank": 0.0,
+        "attempted": 1.0,
+        "bytes": 1370.6078431372548,
+        "messages": 6.0,
+        "n": 51
+      },
+      "user_sources": {
+        "attempted": 1.0,
+        "bytes": 1783.1980906921242,
+        "messages": 5.992840095465394,
+        "n": 419,
+        "user_complete": 0.7828162291169452,
+        "user_hit1": 0.6539379474940334,
+        "user_hit6": 0.9474940334128878,
+        "user_primary": 0.8651153540175021,
+        "user_reciprocal_rank": 0.770843277645187
+      }
+    },
+    "harmony_aligned_bm25f_clar_fu_u1_minilm_user_distinct": {
+      "abstention_activity": {
+        "attempted": 1.0,
+        "bytes": 1726.7,
+        "messages": 6.0,
+        "n": 30
+      },
+      "answerable": {
+        "all_complete": 0.6914893617021277,
+        "all_hit1": 0.5808510638297872,
+        "all_hit6": 0.8446808510638298,
+        "all_primary": 0.7687588652482269,
+        "all_reciprocal_rank": 0.6863829787234043,
+        "attempted": 1.0,
+        "bytes": 1744.7255319148935,
+        "messages": 5.993617021276596,
+        "n": 470
+      },
+      "assistant_only": {
+        "all_complete": 0.0,
+        "all_hit1": 0.0,
+        "all_hit6": 0.0,
+        "all_primary": 0.0,
+        "all_reciprocal_rank": 0.0,
+        "attempted": 1.0,
+        "bytes": 1376.2156862745098,
+        "messages": 6.0,
+        "n": 51
+      },
+      "user_sources": {
+        "attempted": 1.0,
+        "bytes": 1789.579952267303,
+        "messages": 5.992840095465394,
+        "n": 419,
+        "user_complete": 0.7828162291169452,
+        "user_hit1": 0.6515513126491647,
+        "user_hit6": 0.9474940334128878,
+        "user_primary": 0.8655131264916467,
+        "user_reciprocal_rank": 0.769928400954654
+      }
+    },
+    "harmony_aligned_bm25f_clar_fu_u3_minilm_user_distinct": {
+      "abstention_activity": {
+        "attempted": 1.0,
+        "bytes": 1729.1666666666667,
+        "messages": 6.0,
+        "n": 30
+      },
+      "answerable": {
+        "all_complete": 0.6787234042553192,
+        "all_hit1": 0.5787234042553191,
+        "all_hit6": 0.8446808510638298,
+        "all_primary": 0.7625177304964539,
+        "all_reciprocal_rank": 0.6856737588652482,
+        "attempted": 1.0,
+        "bytes": 1760.2914893617021,
+        "messages": 5.993617021276596,
+        "n": 470
+      },
+      "assistant_only": {
+        "all_complete": 0.0,
+        "all_hit1": 0.0,
+        "all_hit6": 0.0,
+        "all_primary": 0.0,
+        "all_reciprocal_rank": 0.0,
+        "attempted": 1.0,
+        "bytes": 1438.6274509803923,
+        "messages": 6.0,
+        "n": 51
+      },
+      "user_sources": {
+        "attempted": 1.0,
+        "bytes": 1799.4439140811455,
+        "messages": 5.992840095465394,
+        "n": 419,
+        "user_complete": 0.7684964200477327,
+        "user_hit1": 0.649164677804296,
+        "user_hit6": 0.9474940334128878,
+        "user_primary": 0.8585123309466984,
+        "user_reciprocal_rank": 0.7691328560063643
+      }
+    },
+    "harmony_aligned_bm25f_clar_fu_user_distinct": {
+      "abstention_activity": {
+        "attempted": 1.0,
+        "bytes": 1761.1666666666667,
+        "messages": 6.0,
+        "n": 30
+      },
+      "answerable": {
+        "all_complete": 0.6680851063829787,
+        "all_hit1": 0.6212765957446809,
+        "all_hit6": 0.8361702127659575,
+        "all_primary": 0.7552482269503545,
+        "all_reciprocal_rank": 0.7035460992907802,
+        "attempted": 1.0,
+        "bytes": 1843.7170212765957,
+        "messages": 5.993617021276596,
+        "n": 470
+      },
+      "assistant_only": {
+        "all_complete": 0.0,
+        "all_hit1": 0.0,
+        "all_hit6": 0.0,
+        "all_primary": 0.0,
+        "all_reciprocal_rank": 0.0,
+        "attempted": 1.0,
+        "bytes": 1668.8431372549019,
+        "messages": 6.0,
+        "n": 51
+      },
+      "user_sources": {
+        "attempted": 1.0,
+        "bytes": 1865.002386634845,
+        "messages": 5.992840095465394,
+        "n": 419,
+        "user_complete": 0.7565632458233891,
+        "user_hit1": 0.6968973747016707,
+        "user_hit6": 0.9379474940334129,
+        "user_primary": 0.8503579952267304,
+        "user_reciprocal_rank": 0.7891805887032618
+      }
+    },
+    "harmony_aligned_bm25f_clarification_minilm_user_distinct": {
+      "abstention_activity": {
+        "attempted": 1.0,
+        "bytes": 1727.4,
+        "messages": 6.0,
+        "n": 30
+      },
+      "answerable": {
+        "all_complete": 0.6914893617021277,
+        "all_hit1": 0.5829787234042553,
+        "all_hit6": 0.8446808510638298,
+        "all_primary": 0.7684042553191489,
+        "all_reciprocal_rank": 0.6871985815602837,
+        "attempted": 1.0,
+        "bytes": 1738.4276595744682,
+        "messages": 5.993617021276596,
+        "n": 470
+      },
+      "assistant_only": {
+        "all_complete": 0.0,
+        "all_hit1": 0.0,
+        "all_hit6": 0.0,
+        "all_primary": 0.0,
+        "all_reciprocal_rank": 0.0,
+        "attempted": 1.0,
+        "bytes": 1370.6078431372548,
+        "messages": 6.0,
+        "n": 51
+      },
+      "user_sources": {
+        "attempted": 1.0,
+        "bytes": 1783.1980906921242,
+        "messages": 5.992840095465394,
+        "n": 419,
+        "user_complete": 0.7828162291169452,
+        "user_hit1": 0.6539379474940334,
+        "user_hit6": 0.9474940334128878,
+        "user_primary": 0.8651153540175021,
+        "user_reciprocal_rank": 0.770843277645187
+      }
+    },
+    "harmony_aligned_bm25f_clarification_u1_minilm_user_distinct": {
+      "abstention_activity": {
+        "attempted": 1.0,
+        "bytes": 1726.7,
+        "messages": 6.0,
+        "n": 30
+      },
+      "answerable": {
+        "all_complete": 0.6914893617021277,
+        "all_hit1": 0.5808510638297872,
+        "all_hit6": 0.8446808510638298,
+        "all_primary": 0.7687588652482269,
+        "all_reciprocal_rank": 0.6863829787234043,
+        "attempted": 1.0,
+        "bytes": 1744.7255319148935,
+        "messages": 5.993617021276596,
+        "n": 470
+      },
+      "assistant_only": {
+        "all_complete": 0.0,
+        "all_hit1": 0.0,
+        "all_hit6": 0.0,
+        "all_primary": 0.0,
+        "all_reciprocal_rank": 0.0,
+        "attempted": 1.0,
+        "bytes": 1376.2156862745098,
+        "messages": 6.0,
+        "n": 51
+      },
+      "user_sources": {
+        "attempted": 1.0,
+        "bytes": 1789.579952267303,
+        "messages": 5.992840095465394,
+        "n": 419,
+        "user_complete": 0.7828162291169452,
+        "user_hit1": 0.6515513126491647,
+        "user_hit6": 0.9474940334128878,
+        "user_primary": 0.8655131264916467,
+        "user_reciprocal_rank": 0.769928400954654
+      }
+    },
+    "harmony_aligned_bm25f_clarification_u3_minilm_user_distinct": {
+      "abstention_activity": {
+        "attempted": 1.0,
+        "bytes": 1729.1666666666667,
+        "messages": 6.0,
+        "n": 30
+      },
+      "answerable": {
+        "all_complete": 0.6787234042553192,
+        "all_hit1": 0.5787234042553191,
+        "all_hit6": 0.8446808510638298,
+        "all_primary": 0.7625177304964539,
+        "all_reciprocal_rank": 0.6856737588652482,
+        "attempted": 1.0,
+        "bytes": 1760.2914893617021,
+        "messages": 5.993617021276596,
+        "n": 470
+      },
+      "assistant_only": {
+        "all_complete": 0.0,
+        "all_hit1": 0.0,
+        "all_hit6": 0.0,
+        "all_primary": 0.0,
+        "all_reciprocal_rank": 0.0,
+        "attempted": 1.0,
+        "bytes": 1438.6274509803923,
+        "messages": 6.0,
+        "n": 51
+      },
+      "user_sources": {
+        "attempted": 1.0,
+        "bytes": 1799.4439140811455,
+        "messages": 5.992840095465394,
+        "n": 419,
+        "user_complete": 0.7684964200477327,
+        "user_hit1": 0.649164677804296,
+        "user_hit6": 0.9474940334128878,
+        "user_primary": 0.8585123309466984,
+        "user_reciprocal_rank": 0.7691328560063643
+      }
+    },
+    "harmony_aligned_bm25f_clarification_user_distinct": {
+      "abstention_activity": {
+        "attempted": 1.0,
+        "bytes": 1761.1666666666667,
+        "messages": 6.0,
+        "n": 30
+      },
+      "answerable": {
+        "all_complete": 0.6680851063829787,
+        "all_hit1": 0.6212765957446809,
+        "all_hit6": 0.8361702127659575,
+        "all_primary": 0.7552482269503545,
+        "all_reciprocal_rank": 0.7035460992907802,
+        "attempted": 1.0,
+        "bytes": 1843.7170212765957,
+        "messages": 5.993617021276596,
+        "n": 470
+      },
+      "assistant_only": {
+        "all_complete": 0.0,
+        "all_hit1": 0.0,
+        "all_hit6": 0.0,
+        "all_primary": 0.0,
+        "all_reciprocal_rank": 0.0,
+        "attempted": 1.0,
+        "bytes": 1668.8431372549019,
+        "messages": 6.0,
+        "n": 51
+      },
+      "user_sources": {
+        "attempted": 1.0,
+        "bytes": 1865.002386634845,
+        "messages": 5.992840095465394,
+        "n": 419,
+        "user_complete": 0.7565632458233891,
+        "user_hit1": 0.6968973747016707,
+        "user_hit6": 0.9379474940334129,
+        "user_primary": 0.8503579952267304,
+        "user_reciprocal_rank": 0.7891805887032618
+      }
+    },
+    "harmony_aligned_details_clarification_minilm_user_distinct": {
+      "abstention_activity": {
+        "attempted": 1.0,
+        "bytes": 1720.8333333333333,
+        "messages": 6.0,
+        "n": 30
+      },
+      "answerable": {
+        "all_complete": 0.6808510638297872,
+        "all_hit1": 0.5765957446808511,
+        "all_hit6": 0.8404255319148937,
+        "all_primary": 0.7618439716312057,
+        "all_reciprocal_rank": 0.6814893617021277,
+        "attempted": 1.0,
+        "bytes": 1734.395744680851,
+        "messages": 5.993617021276596,
+        "n": 470
+      },
+      "assistant_only": {
+        "all_complete": 0.0,
+        "all_hit1": 0.0,
+        "all_hit6": 0.0,
+        "all_primary": 0.0,
+        "all_reciprocal_rank": 0.0,
+        "attempted": 1.0,
+        "bytes": 1349.4705882352941,
+        "messages": 6.0,
+        "n": 51
+      },
+      "user_sources": {
+        "attempted": 1.0,
+        "bytes": 1781.2482100238662,
+        "messages": 5.992840095465394,
+        "n": 419,
+        "user_complete": 0.7708830548926014,
+        "user_hit1": 0.6467780429594272,
+        "user_hit6": 0.9427207637231504,
+        "user_primary": 0.8577565632458234,
+        "user_reciprocal_rank": 0.7644391408114559
+      }
+    },
+    "harmony_aligned_details_clarification_user_distinct": {
+      "abstention_activity": {
+        "attempted": 1.0,
+        "bytes": 1760.4666666666667,
+        "messages": 6.0,
+        "n": 30
+      },
+      "answerable": {
+        "all_complete": 0.674468085106383,
+        "all_hit1": 0.6,
+        "all_hit6": 0.8340425531914893,
+        "all_primary": 0.7607092198581561,
+        "all_reciprocal_rank": 0.6884397163120567,
+        "attempted": 1.0,
+        "bytes": 1815.4127659574467,
+        "messages": 5.993617021276596,
+        "n": 470
+      },
+      "assistant_only": {
+        "all_complete": 0.0,
+        "all_hit1": 0.0,
+        "all_hit6": 0.0,
+        "all_primary": 0.0,
+        "all_reciprocal_rank": 0.0,
+        "attempted": 1.0,
+        "bytes": 1545.0,
+        "messages": 6.0,
+        "n": 51
+      },
+      "user_sources": {
+        "attempted": 1.0,
+        "bytes": 1848.326968973747,
+        "messages": 5.992840095465394,
+        "n": 419,
+        "user_complete": 0.7637231503579952,
+        "user_hit1": 0.6730310262529833,
+        "user_hit6": 0.9355608591885441,
+        "user_primary": 0.8564836913285601,
+        "user_reciprocal_rank": 0.7722354813046937
+      }
+    },
+    "harmony_all": {
+      "abstention_activity": {
+        "attempted": 1.0,
+        "bytes": 1691.6333333333334,
+        "messages": 6.0,
+        "n": 30
+      },
+      "answerable": {
+        "all_complete": 0.7531914893617021,
+        "all_hit1": 0.6319148936170212,
+        "all_hit6": 0.9148936170212766,
+        "all_primary": 0.8351063829787234,
+        "all_reciprocal_rank": 0.74177304964539,
+        "attempted": 1.0,
+        "bytes": 2205.0702127659574,
+        "messages": 5.993617021276596,
+        "n": 470
+      },
+      "assistant_only": {
+        "all_complete": 0.9215686274509803,
+        "all_hit1": 0.47058823529411764,
+        "all_hit6": 0.9215686274509803,
+        "all_primary": 0.9215686274509803,
+        "all_reciprocal_rank": 0.6065359477124183,
+        "attempted": 1.0,
+        "bytes": 4187.549019607844,
+        "messages": 5.980392156862745,
+        "n": 51
+      },
+      "user_sources": {
+        "attempted": 1.0,
+        "bytes": 1963.7661097852028,
+        "messages": 5.995226730310263,
+        "n": 419,
+        "user_complete": 0.7350835322195705,
+        "user_hit1": 0.6515513126491647,
+        "user_hit6": 0.9140811455847255,
+        "user_primary": 0.8253778838504375,
+        "user_reciprocal_rank": 0.7582338902147971
+      }
+    },
+    "harmony_clarification_minilm_user_distinct": {
+      "abstention_activity": {
+        "attempted": 1.0,
+        "bytes": 1731.1666666666667,
+        "messages": 6.0,
+        "n": 30
+      },
+      "answerable": {
+        "all_complete": 0.676595744680851,
+        "all_hit1": 0.5595744680851064,
+        "all_hit6": 0.8404255319148937,
+        "all_primary": 0.7593617021276595,
+        "all_reciprocal_rank": 0.6720212765957447,
+        "attempted": 1.0,
+        "bytes": 1716.6510638297873,
+        "messages": 5.993617021276596,
+        "n": 470
+      },
+      "assistant_only": {
+        "all_complete": 0.0,
+        "all_hit1": 0.0,
+        "all_hit6": 0.0,
+        "all_primary": 0.0,
+        "all_reciprocal_rank": 0.0,
+        "attempted": 1.0,
+        "bytes": 1318.7254901960785,
+        "messages": 6.0,
+        "n": 51
+      },
+      "user_sources": {
+        "attempted": 1.0,
+        "bytes": 1765.0859188544152,
+        "messages": 5.992840095465394,
+        "n": 419,
+        "user_complete": 0.766109785202864,
+        "user_hit1": 0.6276849642004774,
+        "user_hit6": 0.9427207637231504,
+        "user_primary": 0.8549721559268099,
+        "user_reciprocal_rank": 0.75381861575179
+      }
+    },
+    "harmony_clarification_user_distinct": {
+      "abstention_activity": {
+        "attempted": 1.0,
+        "bytes": 1757.6333333333334,
+        "messages": 6.0,
+        "n": 30
+      },
+      "answerable": {
+        "all_complete": 0.6659574468085107,
+        "all_hit1": 0.5808510638297872,
+        "all_hit6": 0.8340425531914893,
+        "all_primary": 0.7542553191489362,
+        "all_reciprocal_rank": 0.6772695035460993,
+        "attempted": 1.0,
+        "bytes": 1789.3978723404255,
+        "messages": 5.993617021276596,
+        "n": 470
+      },
+      "assistant_only": {
+        "all_complete": 0.0,
+        "all_hit1": 0.0,
+        "all_hit6": 0.0,
+        "all_primary": 0.0,
+        "all_reciprocal_rank": 0.0,
+        "attempted": 1.0,
+        "bytes": 1541.862745098039,
+        "messages": 6.0,
+        "n": 51
+      },
+      "user_sources": {
+        "attempted": 1.0,
+        "bytes": 1819.527446300716,
+        "messages": 5.992840095465394,
+        "n": 419,
+        "user_complete": 0.7541766109785203,
+        "user_hit1": 0.6515513126491647,
+        "user_hit6": 0.9355608591885441,
+        "user_primary": 0.8492442322991248,
+        "user_reciprocal_rank": 0.7597056483691329
+      }
+    },
+    "harmony_details_bm25f_clarification_minilm_user_distinct": {
+      "abstention_activity": {
+        "attempted": 1.0,
+        "bytes": 1727.4,
+        "messages": 6.0,
+        "n": 30
+      },
+      "answerable": {
+        "all_complete": 0.6914893617021277,
+        "all_hit1": 0.5829787234042553,
+        "all_hit6": 0.8446808510638298,
+        "all_primary": 0.7684042553191489,
+        "all_reciprocal_rank": 0.6871985815602837,
+        "attempted": 1.0,
+        "bytes": 1738.4276595744682,
+        "messages": 5.993617021276596,
+        "n": 470
+      },
+      "assistant_only": {
+        "all_complete": 0.0,
+        "all_hit1": 0.0,
+        "all_hit6": 0.0,
+        "all_primary": 0.0,
+        "all_reciprocal_rank": 0.0,
+        "attempted": 1.0,
+        "bytes": 1370.6078431372548,
+        "messages": 6.0,
+        "n": 51
+      },
+      "user_sources": {
+        "attempted": 1.0,
+        "bytes": 1783.1980906921242,
+        "messages": 5.992840095465394,
+        "n": 419,
+        "user_complete": 0.7828162291169452,
+        "user_hit1": 0.6539379474940334,
+        "user_hit6": 0.9474940334128878,
+        "user_primary": 0.8651153540175021,
+        "user_reciprocal_rank": 0.770843277645187
+      }
+    },
+    "harmony_details_bm25f_clarification_user_distinct": {
+      "abstention_activity": {
+        "attempted": 1.0,
+        "bytes": 1761.1666666666667,
+        "messages": 6.0,
+        "n": 30
+      },
+      "answerable": {
+        "all_complete": 0.6680851063829787,
+        "all_hit1": 0.6212765957446809,
+        "all_hit6": 0.8361702127659575,
+        "all_primary": 0.7552482269503545,
+        "all_reciprocal_rank": 0.7035460992907802,
+        "attempted": 1.0,
+        "bytes": 1843.1021276595745,
+        "messages": 5.993617021276596,
+        "n": 470
+      },
+      "assistant_only": {
+        "all_complete": 0.0,
+        "all_hit1": 0.0,
+        "all_hit6": 0.0,
+        "all_primary": 0.0,
+        "all_reciprocal_rank": 0.0,
+        "attempted": 1.0,
+        "bytes": 1668.8431372549019,
+        "messages": 6.0,
+        "n": 51
+      },
+      "user_sources": {
+        "attempted": 1.0,
+        "bytes": 1864.3126491646779,
+        "messages": 5.992840095465394,
+        "n": 419,
+        "user_complete": 0.7565632458233891,
+        "user_hit1": 0.6968973747016707,
+        "user_hit6": 0.9379474940334129,
+        "user_primary": 0.8503579952267304,
+        "user_reciprocal_rank": 0.7891805887032618
+      }
+    },
+    "harmony_details_clarification_minilm_user_distinct": {
+      "abstention_activity": {
+        "attempted": 1.0,
+        "bytes": 1720.5666666666666,
+        "messages": 6.0,
+        "n": 30
+      },
+      "answerable": {
+        "all_complete": 0.6808510638297872,
+        "all_hit1": 0.5765957446808511,
+        "all_hit6": 0.8404255319148937,
+        "all_primary": 0.7618439716312057,
+        "all_reciprocal_rank": 0.6814893617021277,
+        "attempted": 1.0,
+        "bytes": 1734.395744680851,
+        "messages": 5.993617021276596,
+        "n": 470
+      },
+      "assistant_only": {
+        "all_complete": 0.0,
+        "all_hit1": 0.0,
+        "all_hit6": 0.0,
+        "all_primary": 0.0,
+        "all_reciprocal_rank": 0.0,
+        "attempted": 1.0,
+        "bytes": 1349.4705882352941,
+        "messages": 6.0,
+        "n": 51
+      },
+      "user_sources": {
+        "attempted": 1.0,
+        "bytes": 1781.2482100238662,
+        "messages": 5.992840095465394,
+        "n": 419,
+        "user_complete": 0.7708830548926014,
+        "user_hit1": 0.6467780429594272,
+        "user_hit6": 0.9427207637231504,
+        "user_primary": 0.8577565632458234,
+        "user_reciprocal_rank": 0.7644391408114559
+      }
+    },
+    "harmony_details_clarification_user_distinct": {
+      "abstention_activity": {
+        "attempted": 1.0,
+        "bytes": 1760.8666666666666,
+        "messages": 6.0,
+        "n": 30
+      },
+      "answerable": {
+        "all_complete": 0.674468085106383,
+        "all_hit1": 0.6,
+        "all_hit6": 0.8340425531914893,
+        "all_primary": 0.7607092198581561,
+        "all_reciprocal_rank": 0.6884397163120567,
+        "attempted": 1.0,
+        "bytes": 1821.604255319149,
+        "messages": 5.993617021276596,
+        "n": 470
+      },
+      "assistant_only": {
+        "all_complete": 0.0,
+        "all_hit1": 0.0,
+        "all_hit6": 0.0,
+        "all_primary": 0.0,
+        "all_reciprocal_rank": 0.0,
+        "attempted": 1.0,
+        "bytes": 1591.549019607843,
+        "messages": 6.0,
+        "n": 51
+      },
+      "user_sources": {
+        "attempted": 1.0,
+        "bytes": 1849.6062052505968,
+        "messages": 5.992840095465394,
+        "n": 419,
+        "user_complete": 0.7637231503579952,
+        "user_hit1": 0.6730310262529833,
+        "user_hit6": 0.9355608591885441,
+        "user_primary": 0.8564836913285601,
+        "user_reciprocal_rank": 0.7722354813046937
+      }
+    },
+    "harmony_details_minilm_user_distinct": {
+      "abstention_activity": {
+        "attempted": 1.0,
+        "bytes": 1720.5666666666666,
+        "messages": 6.0,
+        "n": 30
+      },
+      "answerable": {
+        "all_complete": 0.6808510638297872,
+        "all_hit1": 0.5765957446808511,
+        "all_hit6": 0.8404255319148937,
+        "all_primary": 0.7618439716312057,
+        "all_reciprocal_rank": 0.6814893617021277,
+        "attempted": 1.0,
+        "bytes": 1734.3787234042554,
+        "messages": 5.993617021276596,
+        "n": 470
+      },
+      "assistant_only": {
+        "all_complete": 0.0,
+        "all_hit1": 0.0,
+        "all_hit6": 0.0,
+        "all_primary": 0.0,
+        "all_reciprocal_rank": 0.0,
+        "attempted": 1.0,
+        "bytes": 1349.313725490196,
+        "messages": 6.0,
+        "n": 51
+      },
+      "user_sources": {
+        "attempted": 1.0,
+        "bytes": 1781.2482100238662,
+        "messages": 5.992840095465394,
+        "n": 419,
+        "user_complete": 0.7708830548926014,
+        "user_hit1": 0.6467780429594272,
+        "user_hit6": 0.9427207637231504,
+        "user_primary": 0.8577565632458234,
+        "user_reciprocal_rank": 0.7644391408114559
+      }
+    },
+    "harmony_details_user_distinct": {
+      "abstention_activity": {
+        "attempted": 1.0,
+        "bytes": 1760.8666666666666,
+        "messages": 6.0,
+        "n": 30
+      },
+      "answerable": {
+        "all_complete": 0.674468085106383,
+        "all_hit1": 0.6,
+        "all_hit6": 0.8340425531914893,
+        "all_primary": 0.7607092198581561,
+        "all_reciprocal_rank": 0.6884397163120567,
+        "attempted": 1.0,
+        "bytes": 1821.5872340425533,
+        "messages": 5.993617021276596,
+        "n": 470
+      },
+      "assistant_only": {
+        "all_complete": 0.0,
+        "all_hit1": 0.0,
+        "all_hit6": 0.0,
+        "all_primary": 0.0,
+        "all_reciprocal_rank": 0.0,
+        "attempted": 1.0,
+        "bytes": 1591.3921568627452,
+        "messages": 6.0,
+        "n": 51
+      },
+      "user_sources": {
+        "attempted": 1.0,
+        "bytes": 1849.6062052505968,
+        "messages": 5.992840095465394,
+        "n": 419,
+        "user_complete": 0.7637231503579952,
+        "user_hit1": 0.6730310262529833,
+        "user_hit6": 0.9355608591885441,
+        "user_primary": 0.8564836913285601,
+        "user_reciprocal_rank": 0.7722354813046937
+      }
+    },
+    "harmony_distinct": {
+      "abstention_activity": {
+        "attempted": 1.0,
+        "bytes": 1691.6333333333334,
+        "messages": 6.0,
+        "n": 30
+      },
+      "answerable": {
+        "all_complete": 0.7553191489361702,
+        "all_hit1": 0.6319148936170212,
+        "all_hit6": 0.9148936170212766,
+        "all_primary": 0.8361702127659575,
+        "all_reciprocal_rank": 0.74177304964539,
+        "attempted": 1.0,
+        "bytes": 2205.748936170213,
+        "messages": 5.993617021276596,
+        "n": 470
+      },
+      "assistant_only": {
+        "all_complete": 0.9215686274509803,
+        "all_hit1": 0.47058823529411764,
+        "all_hit6": 0.9215686274509803,
+        "all_primary": 0.9215686274509803,
+        "all_reciprocal_rank": 0.6065359477124183,
+        "attempted": 1.0,
+        "bytes": 4187.549019607844,
+        "messages": 5.980392156862745,
+        "n": 51
+      },
+      "user_sources": {
+        "attempted": 1.0,
+        "bytes": 1964.527446300716,
+        "messages": 5.995226730310263,
+        "n": 419,
+        "user_complete": 0.7374701670644391,
+        "user_hit1": 0.6515513126491647,
+        "user_hit6": 0.9140811455847255,
+        "user_primary": 0.8265712012728719,
+        "user_reciprocal_rank": 0.7582338902147971
+      }
+    },
+    "harmony_ex100_aligned_bm25f_clar_fu_u1_minilm_user_distinct": {
+      "abstention_activity": {
+        "attempted": 1.0,
+        "bytes": 1715.5,
+        "messages": 6.0,
+        "n": 30
+      },
+      "answerable": {
+        "all_complete": 0.6829787234042554,
+        "all_hit1": 0.5702127659574469,
+        "all_hit6": 0.8425531914893617,
+        "all_primary": 0.7636170212765957,
+        "all_reciprocal_rank": 0.6795035460992908,
+        "attempted": 1.0,
+        "bytes": 1730.263829787234,
+        "messages": 5.993617021276596,
+        "n": 470
+      },
+      "assistant_only": {
+        "all_complete": 0.0,
+        "all_hit1": 0.0,
+        "all_hit6": 0.0,
+        "all_primary": 0.0,
+        "all_reciprocal_rank": 0.0,
+        "attempted": 1.0,
+        "bytes": 1347.313725490196,
+        "messages": 6.0,
+        "n": 51
+      },
+      "user_sources": {
+        "attempted": 1.0,
+        "bytes": 1776.8758949880669,
+        "messages": 5.992840095465394,
+        "n": 419,
+        "user_complete": 0.7732696897374701,
+        "user_hit1": 0.639618138424821,
+        "user_hit6": 0.9451073985680191,
+        "user_primary": 0.8597454256165473,
+        "user_reciprocal_rank": 0.762211614956245
+      }
+    },
+    "harmony_ex100_aligned_bm25f_clar_fu_u3_minilm_user_distinct": {
+      "abstention_activity": {
+        "attempted": 1.0,
+        "bytes": 1727.4666666666667,
+        "messages": 6.0,
+        "n": 30
+      },
+      "answerable": {
+        "all_complete": 0.676595744680851,
+        "all_hit1": 0.5723404255319149,
+        "all_hit6": 0.8404255319148937,
+        "all_primary": 0.7591843971631206,
+        "all_reciprocal_rank": 0.681418439716312,
+        "attempted": 1.0,
+        "bytes": 1740.1872340425532,
+        "messages": 5.993617021276596,
+        "n": 470
+      },
+      "assistant_only": {
+        "all_complete": 0.0,
+        "all_hit1": 0.0,
+        "all_hit6": 0.0,
+        "all_primary": 0.0,
+        "all_reciprocal_rank": 0.0,
+        "attempted": 1.0,
+        "bytes": 1392.9411764705883,
+        "messages": 6.0,
+        "n": 51
+      },
+      "user_sources": {
+        "attempted": 1.0,
+        "bytes": 1782.453460620525,
+        "messages": 5.992840095465394,
+        "n": 419,
+        "user_complete": 0.766109785202864,
+        "user_hit1": 0.6420047732696897,
+        "user_hit6": 0.9427207637231504,
+        "user_primary": 0.8547732696897374,
+        "user_reciprocal_rank": 0.7643595863166268
+      }
+    },
+    "harmony_ex100_aligned_bm25f_clarification_minilm_user_distinct": {
+      "abstention_activity": {
+        "attempted": 1.0,
+        "bytes": 1727.6333333333334,
+        "messages": 6.0,
+        "n": 30
+      },
+      "answerable": {
+        "all_complete": 0.6808510638297872,
+        "all_hit1": 0.5702127659574469,
+        "all_hit6": 0.8446808510638298,
+        "all_primary": 0.7637943262411347,
+        "all_reciprocal_rank": 0.6793617021276596,
+        "attempted": 1.0,
+        "bytes": 1722.736170212766,
+        "messages": 5.993617021276596,
+        "n": 470
+      },
+      "assistant_only": {
+        "all_complete": 0.0,
+        "all_hit1": 0.0,
+        "all_hit6": 0.0,
+        "all_primary": 0.0,
+        "all_reciprocal_rank": 0.0,
+        "attempted": 1.0,
+        "bytes": 1343.9019607843138,
+        "messages": 6.0,
+        "n": 51
+      },
+      "user_sources": {
+        "attempted": 1.0,
+        "bytes": 1768.8472553699285,
+        "messages": 5.992840095465394,
+        "n": 419,
+        "user_complete": 0.7708830548926014,
+        "user_hit1": 0.639618138424821,
+        "user_hit6": 0.9474940334128878,
+        "user_primary": 0.8599443118536197,
+        "user_reciprocal_rank": 0.7620525059665871
+      }
+    },
+    "harmony_ex100_aligned_bm25f_clarification_u1_minilm_user_distinct": {
+      "abstention_activity": {
+        "attempted": 1.0,
+        "bytes": 1715.5,
+        "messages": 6.0,
+        "n": 30
+      },
+      "answerable": {
+        "all_complete": 0.6829787234042554,
+        "all_hit1": 0.5702127659574469,
+        "all_hit6": 0.8425531914893617,
+        "all_primary": 0.7636170212765957,
+        "all_reciprocal_rank": 0.6795035460992908,
+        "attempted": 1.0,
+        "bytes": 1730.263829787234,
+        "messages": 5.993617021276596,
+        "n": 470
+      },
+      "assistant_only": {
+        "all_complete": 0.0,
+        "all_hit1": 0.0,
+        "all_hit6": 0.0,
+        "all_primary": 0.0,
+        "all_reciprocal_rank": 0.0,
+        "attempted": 1.0,
+        "bytes": 1347.313725490196,
+        "messages": 6.0,
+        "n": 51
+      },
+      "user_sources": {
+        "attempted": 1.0,
+        "bytes": 1776.8758949880669,
+        "messages": 5.992840095465394,
+        "n": 419,
+        "user_complete": 0.7732696897374701,
+        "user_hit1": 0.639618138424821,
+        "user_hit6": 0.9451073985680191,
+        "user_primary": 0.8597454256165473,
+        "user_reciprocal_rank": 0.762211614956245
+      }
+    },
+    "harmony_ex100_aligned_bm25f_clarification_u3_minilm_user_distinct": {
+      "abstention_activity": {
+        "attempted": 1.0,
+        "bytes": 1727.4666666666667,
+        "messages": 6.0,
+        "n": 30
+      },
+      "answerable": {
+        "all_complete": 0.676595744680851,
+        "all_hit1": 0.5723404255319149,
+        "all_hit6": 0.8404255319148937,
+        "all_primary": 0.7591843971631206,
+        "all_reciprocal_rank": 0.681418439716312,
+        "attempted": 1.0,
+        "bytes": 1740.1872340425532,
+        "messages": 5.993617021276596,
+        "n": 470
+      },
+      "assistant_only": {
+        "all_complete": 0.0,
+        "all_hit1": 0.0,
+        "all_hit6": 0.0,
+        "all_primary": 0.0,
+        "all_reciprocal_rank": 0.0,
+        "attempted": 1.0,
+        "bytes": 1392.9411764705883,
+        "messages": 6.0,
+        "n": 51
+      },
+      "user_sources": {
+        "attempted": 1.0,
+        "bytes": 1782.453460620525,
+        "messages": 5.992840095465394,
+        "n": 419,
+        "user_complete": 0.766109785202864,
+        "user_hit1": 0.6420047732696897,
+        "user_hit6": 0.9427207637231504,
+        "user_primary": 0.8547732696897374,
+        "user_reciprocal_rank": 0.7643595863166268
+      }
+    },
+    "harmony_ex100_aligned_bm25f_clarification_user_distinct": {
+      "abstention_activity": {
+        "attempted": 1.0,
+        "bytes": 1776.6666666666667,
+        "messages": 6.0,
+        "n": 30
+      },
+      "answerable": {
+        "all_complete": 0.6574468085106383,
+        "all_hit1": 0.6212765957446809,
+        "all_hit6": 0.8297872340425532,
+        "all_primary": 0.7462765957446809,
+        "all_reciprocal_rank": 0.7029078014184398,
+        "attempted": 1.0,
+        "bytes": 1814.6617021276595,
+        "messages": 5.993617021276596,
+        "n": 470
+      },
+      "assistant_only": {
+        "all_complete": 0.0,
+        "all_hit1": 0.0,
+        "all_hit6": 0.0,
+        "all_primary": 0.0,
+        "all_reciprocal_rank": 0.0,
+        "attempted": 1.0,
+        "bytes": 1579.9803921568628,
+        "messages": 6.0,
+        "n": 51
+      },
+      "user_sources": {
+        "attempted": 1.0,
+        "bytes": 1843.2267303102626,
+        "messages": 5.992840095465394,
+        "n": 419,
+        "user_complete": 0.7446300715990454,
+        "user_hit1": 0.6968973747016707,
+        "user_hit6": 0.9307875894988067,
+        "user_primary": 0.8402943516308671,
+        "user_reciprocal_rank": 0.7884645982498011
+      }
+    },
+    "harmony_ex100_aligned_details_clarification_minilm_user_distinct": {
+      "abstention_activity": {
+        "attempted": 1.0,
+        "bytes": 1722.8666666666666,
+        "messages": 6.0,
+        "n": 30
+      },
+      "answerable": {
+        "all_complete": 0.6723404255319149,
+        "all_hit1": 0.5659574468085107,
+        "all_hit6": 0.8404255319148937,
+        "all_primary": 0.7579432624113476,
+        "all_reciprocal_rank": 0.6738297872340425,
+        "attempted": 1.0,
+        "bytes": 1724.023404255319,
+        "messages": 5.993617021276596,
+        "n": 470
+      },
+      "assistant_only": {
+        "all_complete": 0.0,
+        "all_hit1": 0.0,
+        "all_hit6": 0.0,
+        "all_primary": 0.0,
+        "all_reciprocal_rank": 0.0,
+        "attempted": 1.0,
+        "bytes": 1314.7058823529412,
+        "messages": 6.0,
+        "n": 51
+      },
+      "user_sources": {
+        "attempted": 1.0,
+        "bytes": 1773.8448687350835,
+        "messages": 5.992840095465394,
+        "n": 419,
+        "user_complete": 0.7613365155131265,
+        "user_hit1": 0.6348448687350835,
+        "user_hit6": 0.9427207637231504,
+        "user_primary": 0.8533810660302307,
+        "user_reciprocal_rank": 0.7558472553699284
+      }
+    },
+    "harmony_ex100_aligned_details_clarification_user_distinct": {
+      "abstention_activity": {
+        "attempted": 1.0,
+        "bytes": 1753.2666666666667,
+        "messages": 6.0,
+        "n": 30
+      },
+      "answerable": {
+        "all_complete": 0.6617021276595745,
+        "all_hit1": 0.5957446808510638,
+        "all_hit6": 0.8340425531914893,
+        "all_primary": 0.7550354609929079,
+        "all_reciprocal_rank": 0.6844680851063829,
+        "attempted": 1.0,
+        "bytes": 1798.3106382978724,
+        "messages": 5.993617021276596,
+        "n": 470
+      },
+      "assistant_only": {
+        "all_complete": 0.0,
+        "all_hit1": 0.0,
+        "all_hit6": 0.0,
+        "all_primary": 0.0,
+        "all_reciprocal_rank": 0.0,
+        "attempted": 1.0,
+        "bytes": 1501.7058823529412,
+        "messages": 6.0,
+        "n": 51
+      },
+      "user_sources": {
+        "attempted": 1.0,
+        "bytes": 1834.4128878281622,
+        "messages": 5.992840095465394,
+        "n": 419,
+        "user_complete": 0.7494033412887828,
+        "user_hit1": 0.6682577565632458,
+        "user_hit6": 0.9355608591885441,
+        "user_primary": 0.8501193317422434,
+        "user_reciprocal_rank": 0.7677804295942721
+      }
+    },
+    "harmony_exchange_minilm_user_distinct": {
+      "abstention_activity": {
+        "attempted": 1.0,
+        "bytes": 1731.1666666666667,
+        "messages": 6.0,
+        "n": 30
+      },
+      "answerable": {
+        "all_complete": 0.676595744680851,
+        "all_hit1": 0.5595744680851064,
+        "all_hit6": 0.8404255319148937,
+        "all_primary": 0.7593617021276595,
+        "all_reciprocal_rank": 0.6720212765957447,
+        "attempted": 1.0,
+        "bytes": 1716.6340425531914,
+        "messages": 5.993617021276596,
+        "n": 470
+      },
+      "assistant_only": {
+        "all_complete": 0.0,
+        "all_hit1": 0.0,
+        "all_hit6": 0.0,
+        "all_primary": 0.0,
+        "all_reciprocal_rank": 0.0,
+        "attempted": 1.0,
+        "bytes": 1318.5686274509803,
+        "messages": 6.0,
+        "n": 51
+      },
+      "user_sources": {
+        "attempted": 1.0,
+        "bytes": 1765.0859188544152,
+        "messages": 5.992840095465394,
+        "n": 419,
+        "user_complete": 0.766109785202864,
+        "user_hit1": 0.6276849642004774,
+        "user_hit6": 0.9427207637231504,
+        "user_primary": 0.8549721559268099,
+        "user_reciprocal_rank": 0.75381861575179
+      }
+    },
+    "harmony_exchange_user_distinct": {
+      "abstention_activity": {
+        "attempted": 1.0,
+        "bytes": 1757.6333333333334,
+        "messages": 6.0,
+        "n": 30
+      },
+      "answerable": {
+        "all_complete": 0.6659574468085107,
+        "all_hit1": 0.5808510638297872,
+        "all_hit6": 0.8340425531914893,
+        "all_primary": 0.7542553191489362,
+        "all_reciprocal_rank": 0.6772695035460993,
+        "attempted": 1.0,
+        "bytes": 1789.3808510638298,
+        "messages": 5.993617021276596,
+        "n": 470
+      },
+      "assistant_only": {
+        "all_complete": 0.0,
+        "all_hit1": 0.0,
+        "all_hit6": 0.0,
+        "all_primary": 0.0,
+        "all_reciprocal_rank": 0.0,
+        "attempted": 1.0,
+        "bytes": 1541.7058823529412,
+        "messages": 6.0,
+        "n": 51
+      },
+      "user_sources": {
+        "attempted": 1.0,
+        "bytes": 1819.527446300716,
+        "messages": 5.992840095465394,
+        "n": 419,
+        "user_complete": 0.7541766109785203,
+        "user_hit1": 0.6515513126491647,
+        "user_hit6": 0.9355608591885441,
+        "user_primary": 0.8492442322991248,
+        "user_reciprocal_rank": 0.7597056483691329
+      }
+    },
+    "harmony_minilm_all": {
+      "abstention_activity": {
+        "attempted": 1.0,
+        "bytes": 1677.0,
+        "messages": 6.0,
+        "n": 30
+      },
+      "answerable": {
+        "all_complete": 0.7489361702127659,
+        "all_hit1": 0.6170212765957447,
+        "all_hit6": 0.9191489361702128,
+        "all_primary": 0.8342198581560283,
+        "all_reciprocal_rank": 0.7354255319148936,
+        "attempted": 1.0,
+        "bytes": 2030.240425531915,
+        "messages": 5.995744680851064,
+        "n": 470
+      },
+      "assistant_only": {
+        "all_complete": 0.9019607843137255,
+        "all_hit1": 0.3333333333333333,
+        "all_hit6": 0.9019607843137255,
+        "all_primary": 0.9019607843137255,
+        "all_reciprocal_rank": 0.5254901960784314,
+        "attempted": 1.0,
+        "bytes": 3778.2156862745096,
+        "messages": 5.980392156862745,
+        "n": 51
+      },
+      "user_sources": {
+        "attempted": 1.0,
+        "bytes": 1817.4797136038187,
+        "messages": 5.997613365155131,
+        "n": 419,
+        "user_complete": 0.7350835322195705,
+        "user_hit1": 0.6515513126491647,
+        "user_hit6": 0.9212410501193318,
+        "user_primary": 0.8279634049323787,
+        "user_reciprocal_rank": 0.7609785202863962
+      }
+    },
+    "harmony_minilm_distinct": {
+      "abstention_activity": {
+        "attempted": 1.0,
+        "bytes": 1677.0,
+        "messages": 6.0,
+        "n": 30
+      },
+      "answerable": {
+        "all_complete": 0.7489361702127659,
+        "all_hit1": 0.6170212765957447,
+        "all_hit6": 0.9191489361702128,
+        "all_primary": 0.8342198581560283,
+        "all_reciprocal_rank": 0.7354255319148936,
+        "attempted": 1.0,
+        "bytes": 2033.5063829787234,
+        "messages": 5.995744680851064,
+        "n": 470
+      },
+      "assistant_only": {
+        "all_complete": 0.9019607843137255,
+        "all_hit1": 0.3333333333333333,
+        "all_hit6": 0.9019607843137255,
+        "all_primary": 0.9019607843137255,
+        "all_reciprocal_rank": 0.5254901960784314,
+        "attempted": 1.0,
+        "bytes": 3797.3529411764707,
+        "messages": 5.980392156862745,
+        "n": 51
+      },
+      "user_sources": {
+        "attempted": 1.0,
+        "bytes": 1818.8138424821002,
+        "messages": 5.997613365155131,
+        "n": 419,
+        "user_complete": 0.7350835322195705,
+        "user_hit1": 0.6515513126491647,
+        "user_hit6": 0.9212410501193318,
+        "user_primary": 0.8279634049323787,
+        "user_reciprocal_rank": 0.7609785202863962
+      }
+    },
+    "harmony_minilm_user_distinct": {
+      "abstention_activity": {
+        "attempted": 1.0,
+        "bytes": 1670.7666666666667,
+        "messages": 6.0,
+        "n": 30
+      },
+      "answerable": {
+        "all_complete": 0.6531914893617021,
+        "all_hit1": 0.5808510638297872,
+        "all_hit6": 0.825531914893617,
+        "all_primary": 0.7395390070921986,
+        "all_reciprocal_rank": 0.6802836879432624,
+        "attempted": 1.0,
+        "bytes": 1632.1212765957446,
+        "messages": 5.997872340425532,
+        "n": 470
+      },
+      "assistant_only": {
+        "all_complete": 0.0,
+        "all_hit1": 0.0,
+        "all_hit6": 0.0,
+        "all_primary": 0.0,
+        "all_reciprocal_rank": 0.0,
+        "attempted": 1.0,
+        "bytes": 1062.078431372549,
+        "messages": 6.0,
+        "n": 51
+      },
+      "user_sources": {
+        "attempted": 1.0,
+        "bytes": 1701.5059665871122,
+        "messages": 5.997613365155131,
+        "n": 419,
+        "user_complete": 0.7398568019093079,
+        "user_hit1": 0.6515513126491647,
+        "user_hit6": 0.9260143198090692,
+        "user_primary": 0.8327366746221162,
+        "user_reciprocal_rank": 0.7630867143993636
+      }
+    },
+    "harmony_user_distinct": {
+      "abstention_activity": {
+        "attempted": 1.0,
+        "bytes": 1676.1333333333334,
+        "messages": 6.0,
+        "n": 30
+      },
+      "answerable": {
+        "all_complete": 0.6531914893617021,
+        "all_hit1": 0.5808510638297872,
+        "all_hit6": 0.8191489361702128,
+        "all_primary": 0.7372340425531915,
+        "all_reciprocal_rank": 0.6776595744680851,
+        "attempted": 1.0,
+        "bytes": 1704.3659574468086,
+        "messages": 6.0,
+        "n": 470
+      },
+      "assistant_only": {
+        "all_complete": 0.0,
+        "all_hit1": 0.0,
+        "all_hit6": 0.0,
+        "all_primary": 0.0,
+        "all_reciprocal_rank": 0.0,
+        "attempted": 1.0,
+        "bytes": 1218.2745098039215,
+        "messages": 6.0,
+        "n": 51
+      },
+      "user_sources": {
+        "attempted": 1.0,
+        "bytes": 1763.5322195704057,
+        "messages": 6.0,
+        "n": 419,
+        "user_complete": 0.7398568019093079,
+        "user_hit1": 0.6515513126491647,
+        "user_hit6": 0.918854415274463,
+        "user_primary": 0.830151153540175,
+        "user_reciprocal_rank": 0.7601431980906921
+      }
+    }
+  },
+  "run_sha256": [
+    "9b0ce34557e980a04bca270d4ca9a7441c01054f1759a2cdca036e75e9aff9af"
+  ],
+  "split": "dev"
+}

@@ -9,6 +9,9 @@ and which records it later reported using. Keep those three claims separate.
 
 The [30 December Harmony replay](ENGINE_BALANCE.md) compares what the individual
 layers contributed when only six messages could be delivered.
+The [tool argument and workflow replay](AGENT_MEMORY_REPLAY.md) measures when
+`HarmonyConfig::user_tool_arguments()` finds more sources, where the first
+result gets worse and which workflow decisions are hardest.
 
 ## What is ready to use
 

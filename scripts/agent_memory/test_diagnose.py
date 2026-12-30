@@ -68,6 +68,63 @@ class DiagnoseTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 diagnose.diagnose(root, trace)
 
+    def test_two_methods_share_one_trace_read_and_keep_distinct_scores(self):
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            make_dataset(root, split="dev")
+            stage = {"packed": [], "direct": [], "exchange": [], "fusion": []}
+            row = {"key": "q1", "methods": {
+                "a": dict(stage, packed=["u1"]), "b": stage, "unused": {}}}
+            trace = root / "trace.jsonl"
+            trace.write_text(json.dumps(row) + "\n")
+            with patch.object(diagnose, "read_lines", wraps=diagnose.read_lines) as read:
+                report = diagnose.diagnose(root, trace, method="a", compare="b")
+            self.assertEqual(sum(c.args[0] == trace for c in read.call_args_list), 1)
+            self.assertEqual(list(report["methods"]), ["a", "b"])
+            self.assertEqual(report["paired_diff"]["wins"], 1)
+            self.assertEqual(report["paired_diff"]["losses"], 0)
+            with self.assertRaisesRegex(ValueError, "unknown method"):
+                diagnose.diagnose(root, trace, method="a", compare="absent")
+            trace.write_text((json.dumps(row) + "\n") * 2)
+            with self.assertRaisesRegex(ValueError, "duplicate query"):
+                diagnose.diagnose(root, trace, method="a", compare="b")
+
+    def test_deep_probe_uses_echo_setting_even_when_the_name_omits_it(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            make_dataset(root)
+            trace = root / "trace.jsonl"
+            name = "harmony_ex100_aligned_bm25f_clar_fu_u1_minilm_user_distinct"
+            stage = {"packed": [], "direct": [], "exchange": [], "fusion": []}
+            row = {"key": "q1", "methods": {name: stage},
+                   "deep": {"exchange_detail_minilm": ["u_cut"], "exchange_plain_minilm": []}}
+
+            def cutoffs():
+                trace.write_text(json.dumps(row) + "\n")
+                losses = diagnose.diagnose(root, trace, method=name)["methods"][name]["first_loss"]
+                return losses.get("pool_cutoff_beyond_128", 0)
+
+            self.assertEqual(cutoffs(), 1)
+            row["detail_probes"] = {name: False}
+            self.assertEqual(cutoffs(), 0)
+            row["detail_probes"] = {}
+            with self.assertRaisesRegex(ValueError, "invalid detail probe"):
+                cutoffs()
+
+    def test_a_stale_trace_cannot_explain_a_different_delivery_order(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            make_dataset(root, split="dev")
+            stage = {"packed": ["u0", "u1"], "direct": [], "exchange": [], "fusion": []}
+            trace = root / "trace.jsonl"
+            trace.write_text(json.dumps({"key": "q1", "methods": {"m": stage}}) + "\n")
+            predictions = root / "predictions.jsonl"
+            predictions.write_text(json.dumps({"key": "q1", "methods": {"m": ["u1", "u0"]}}) + "\n")
+            with self.assertRaisesRegex(ValueError, "trace differs"):
+                diagnose.diagnose(root, trace, predictions=predictions)
+
     def test_classifies_every_first_loss_stage_and_clarification_parent(self):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)

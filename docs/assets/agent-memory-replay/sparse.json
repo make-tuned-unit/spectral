@@ -1,0 +1,137 @@
+{
+  "comparisons": {
+    "control_median_ns": {
+      "faster_pairs": 1,
+      "median_reduction_percent": -5.57,
+      "over_10_percent_slower": 2
+    },
+    "control_p95_ns": {
+      "faster_pairs": 3,
+      "median_reduction_percent": 22.65,
+      "over_10_percent_slower": 2
+    },
+    "linked_median_ns": {
+      "faster_pairs": 3,
+      "median_reduction_percent": 0.89,
+      "over_10_percent_slower": 0
+    },
+    "linked_p95_ns": {
+      "faster_pairs": 5,
+      "median_reduction_percent": 41.0,
+      "over_10_percent_slower": 0
+    }
+  },
+  "pairs": [
+    {
+      "base": {
+        "control": {
+          "median_ns": 4451499.5,
+          "p95_ns": 23052958
+        },
+        "linked": {
+          "median_ns": 6338521.0,
+          "p95_ns": 38025375
+        }
+      },
+      "candidate": {
+        "control": {
+          "median_ns": 5515604.5,
+          "p95_ns": 35899375
+        },
+        "linked": {
+          "median_ns": 6447541.5,
+          "p95_ns": 19297834
+        }
+      }
+    },
+    {
+      "base": {
+        "control": {
+          "median_ns": 3839041.5,
+          "p95_ns": 23927458
+        },
+        "linked": {
+          "median_ns": 5693416.5,
+          "p95_ns": 30080958
+        }
+      },
+      "candidate": {
+        "control": {
+          "median_ns": 4869167.0,
+          "p95_ns": 17991458
+        },
+        "linked": {
+          "median_ns": 5294708.5,
+          "p95_ns": 17541042
+        }
+      }
+    },
+    {
+      "base": {
+        "control": {
+          "median_ns": 4742416.0,
+          "p95_ns": 36214833
+        },
+        "linked": {
+          "median_ns": 6803666.0,
+          "p95_ns": 68125750
+        }
+      },
+      "candidate": {
+        "control": {
+          "median_ns": 5006708.5,
+          "p95_ns": 45433125
+        },
+        "linked": {
+          "median_ns": 6743209.0,
+          "p95_ns": 61021291
+        }
+      }
+    },
+    {
+      "base": {
+        "control": {
+          "median_ns": 4431416.0,
+          "p95_ns": 29117959
+        },
+        "linked": {
+          "median_ns": 6146145.5,
+          "p95_ns": 41222541
+        }
+      },
+      "candidate": {
+        "control": {
+          "median_ns": 4338833.0,
+          "p95_ns": 22523042
+        },
+        "linked": {
+          "median_ns": 5231000.0,
+          "p95_ns": 24320542
+        }
+      }
+    },
+    {
+      "base": {
+        "control": {
+          "median_ns": 4446875.0,
+          "p95_ns": 33372917
+        },
+        "linked": {
+          "median_ns": 6052499.5,
+          "p95_ns": 42107458
+        }
+      },
+      "candidate": {
+        "control": {
+          "median_ns": 4604583.0,
+          "p95_ns": 22100375
+        },
+        "linked": {
+          "median_ns": 6419521.0,
+          "p95_ns": 34557250
+        }
+      }
+    }
+  ],
+  "pools_sha256": "79a178ecf2454e1bcd685a11752c86a58cb9e1bbdbfa70a7cd903f4a32dd196f"
+}

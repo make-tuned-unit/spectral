@@ -328,6 +328,25 @@ impl HarmonyConfig {
         }
     }
 
+    /// Look for a user's earlier statement of a tool argument. An operation
+    /// cue may supply a known tool and required field names. Clarifications
+    /// and post-tool follow-ups can identify the original source. A match
+    /// never verifies a value or authorizes an action.
+    ///
+    /// Uses the full exchange score for text and vector evidence, with
+    /// fielded BM25, reply echoes, direct-match backfill and one component
+    /// removed when vectors are available. No embedder is required.
+    pub fn user_tool_arguments() -> Self {
+        Self {
+            exchange_share: 1.0,
+            prefer_tool_followups: true,
+            prefer_exchange_bm25: true,
+            align_exchange_fusion: true,
+            vector_debias_components: 1,
+            ..Self::user_clarifications()
+        }
+    }
+
     /// Control configuration: lexical/dialogue baseline only (all first-gen layers off).
     pub fn lexical_only() -> Self {
         Self {

@@ -521,6 +521,10 @@ fn stage_trace_is_opaque_and_matches_untraced_predictions() -> Result<()> {
     assert!(!raw.contains("42.36") && !raw.contains("forecast"));
     let row: Value = serde_json::from_str(raw.trim())?;
     assert_eq!(row["key"], "q");
+    let probes = row["detail_probes"].as_object().unwrap();
+    assert_eq!(probes.len(), row["methods"].as_object().unwrap().len());
+    assert_eq!(probes["harmony_aligned_bm25f_clar_fu_user_distinct"], true);
+    assert_eq!(probes["harmony_exchange_user_distinct"], false);
     let m = &row["methods"]["harmony_details_user_distinct"];
     assert_eq!(m["packed"][0], "0-0");
     assert!(!m["exchange"].as_array().unwrap().is_empty());

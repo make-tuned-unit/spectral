@@ -1,0 +1,340 @@
+{
+  "mem2act": {
+    "cases": 110,
+    "dataset": "mem2act",
+    "methods": {
+      "harmony_details_minilm_user_distinct": {
+        "first_loss": {
+          "duplicate_in_packing": 1,
+          "lost_in_fusion": 4,
+          "lost_in_packing": 1,
+          "missing_text": 1,
+          "no_nomination": 7,
+          "pool_cutoff_beyond_128": 26,
+          "ranking_error": 36
+        },
+        "funnel": {
+          "direct@128": 68,
+          "direct@2000": 107,
+          "direct@6": 35,
+          "exchange@128": 91,
+          "exchange@2000": 118,
+          "exchange@6": 53,
+          "fusion@12": 59,
+          "fusion@32": 71,
+          "fusion@6": 52,
+          "nominated": 93,
+          "packed@6": 51
+        },
+        "macro_recall_at_6": 0.41818181818181815,
+        "missed_links": 76,
+        "missed_prior_user_spans": {
+          "user->assistant->tool->assistant->tool->assistant->user": 1,
+          "user->assistant->tool->assistant->user": 7,
+          "user->assistant->tool->tool->assistant->user": 3,
+          "user->assistant->tool->tool->tool->tool->assistant->user": 1,
+          "user->assistant->tool->tool->tool->tool->tool->user": 1,
+          "user->assistant->tool->tool->user": 3,
+          "user->assistant->tool->user": 6,
+          "user->assistant->user": 42
+        },
+        "missed_uau_prev_user_rank": {
+          "prev_in_deep_exchange@2000": 8,
+          "prev_in_exchange@6": 1,
+          "prev_in_nominated": 1,
+          "prev_in_packed@6": 1,
+          "prev_unseen": 31
+        },
+        "no_link_questions": 3,
+        "questions": 110,
+        "recovered_links": 51,
+        "same_episode_by_first_loss": {
+          "duplicate_in_packing": {
+            "episode_unseen": 1
+          },
+          "lost_in_fusion": {
+            "episode_unseen": 2,
+            "same_episode_nominated": 2
+          },
+          "lost_in_packing": {
+            "episode_unseen": 1
+          },
+          "missing_text": {
+            "none": 1
+          },
+          "no_nomination": {
+            "episode_unseen": 7
+          },
+          "pool_cutoff_beyond_128": {
+            "episode_unseen": 18,
+            "same_episode_delivered": 3,
+            "same_episode_nominated": 5
+          },
+          "ranking_error": {
+            "episode_unseen": 20,
+            "same_episode_delivered": 1,
+            "same_episode_nominated": 15
+          }
+        },
+        "same_episode_status": {
+          "episode_unseen": 49,
+          "none": 1,
+          "same_episode_delivered": 4,
+          "same_episode_nominated": 22
+        },
+        "total_links": 127,
+        "verifiable_links": 126
+      },
+      "harmony_ex100_aligned_bm25f_clar_fu_u1_minilm_user_distinct": {
+        "first_loss": {
+          "duplicate_in_packing": 1,
+          "lost_in_fusion": 2,
+          "lost_in_packing": 1,
+          "missing_text": 1,
+          "no_nomination": 7,
+          "pool_cutoff_beyond_128": 24,
+          "ranking_error": 34
+        },
+        "funnel": {
+          "direct@128": 68,
+          "direct@2000": 107,
+          "direct@6": 35,
+          "exchange@128": 93,
+          "exchange@2000": 118,
+          "exchange@6": 57,
+          "fusion@12": 63,
+          "fusion@32": 76,
+          "fusion@6": 58,
+          "nominated": 95,
+          "packed@6": 57
+        },
+        "macro_recall_at_6": 0.46212121212121215,
+        "missed_links": 70,
+        "missed_prior_user_spans": {
+          "user->assistant->tool->assistant->tool->assistant->user": 1,
+          "user->assistant->tool->assistant->user": 7,
+          "user->assistant->tool->tool->assistant->user": 3,
+          "user->assistant->tool->tool->tool->tool->assistant->user": 1,
+          "user->assistant->tool->tool->tool->tool->tool->user": 1,
+          "user->assistant->tool->tool->user": 3,
+          "user->assistant->tool->user": 5,
+          "user->assistant->user": 37
+        },
+        "missed_uau_prev_user_rank": {
+          "prev_in_deep_exchange@2000": 6,
+          "prev_in_nominated": 2,
+          "prev_unseen": 29
+        },
+        "no_link_questions": 3,
+        "questions": 110,
+        "recovered_links": 57,
+        "same_episode_by_first_loss": {
+          "duplicate_in_packing": {
+            "episode_unseen": 1
+          },
+          "lost_in_fusion": {
+            "episode_unseen": 1,
+            "same_episode_nominated": 1
+          },
+          "lost_in_packing": {
+            "same_episode_nominated": 1
+          },
+          "missing_text": {
+            "none": 1
+          },
+          "no_nomination": {
+            "episode_unseen": 7
+          },
+          "pool_cutoff_beyond_128": {
+            "episode_unseen": 16,
+            "same_episode_delivered": 1,
+            "same_episode_nominated": 7
+          },
+          "ranking_error": {
+            "episode_unseen": 19,
+            "same_episode_nominated": 15
+          }
+        },
+        "same_episode_status": {
+          "episode_unseen": 44,
+          "none": 1,
+          "same_episode_delivered": 1,
+          "same_episode_nominated": 24
+        },
+        "total_links": 127,
+        "verifiable_links": 126
+      }
+    },
+    "paired_diff": {
+      "compare": "harmony_details_minilm_user_distinct",
+      "losses": 2,
+      "primary": "harmony_ex100_aligned_bm25f_clar_fu_u1_minilm_user_distinct",
+      "wins": 8
+    },
+    "split": "dev"
+  },
+  "operations": {
+    "cases": 110,
+    "dataset": "operations",
+    "methods": {
+      "harmony_details_minilm_user_distinct": {
+        "first_loss": {
+          "duplicate_in_packing": 1,
+          "lost_in_fusion": 4,
+          "missing_text": 1,
+          "no_nomination": 7,
+          "pool_cutoff_beyond_128": 19,
+          "ranking_error": 40
+        },
+        "funnel": {
+          "direct@128": 68,
+          "direct@2000": 107,
+          "direct@6": 35,
+          "exchange@128": 98,
+          "exchange@2000": 118,
+          "exchange@6": 58,
+          "fusion@12": 60,
+          "fusion@32": 73,
+          "fusion@6": 55,
+          "nominated": 100,
+          "packed@6": 55
+        },
+        "macro_recall_at_6": 0.4484848484848485,
+        "missed_links": 72,
+        "missed_prior_user_spans": {
+          "user->assistant->tool->assistant->tool->assistant->user": 1,
+          "user->assistant->tool->assistant->user": 7,
+          "user->assistant->tool->tool->assistant->user": 3,
+          "user->assistant->tool->tool->tool->tool->assistant->user": 1,
+          "user->assistant->tool->tool->tool->tool->tool->user": 1,
+          "user->assistant->tool->tool->user": 2,
+          "user->assistant->tool->user": 6,
+          "user->assistant->user": 41
+        },
+        "missed_uau_prev_user_rank": {
+          "prev_in_deep_exchange@2000": 8,
+          "prev_in_nominated": 2,
+          "prev_in_packed@6": 1,
+          "prev_unseen": 30
+        },
+        "no_link_questions": 3,
+        "questions": 110,
+        "recovered_links": 55,
+        "same_episode_by_first_loss": {
+          "duplicate_in_packing": {
+            "episode_unseen": 1
+          },
+          "lost_in_fusion": {
+            "episode_unseen": 3,
+            "same_episode_nominated": 1
+          },
+          "missing_text": {
+            "none": 1
+          },
+          "no_nomination": {
+            "episode_unseen": 7
+          },
+          "pool_cutoff_beyond_128": {
+            "episode_unseen": 14,
+            "same_episode_delivered": 1,
+            "same_episode_nominated": 4
+          },
+          "ranking_error": {
+            "episode_unseen": 22,
+            "same_episode_delivered": 4,
+            "same_episode_nominated": 14
+          }
+        },
+        "same_episode_status": {
+          "episode_unseen": 47,
+          "none": 1,
+          "same_episode_delivered": 5,
+          "same_episode_nominated": 19
+        },
+        "total_links": 127,
+        "verifiable_links": 126
+      },
+      "harmony_ex100_aligned_bm25f_clar_fu_u1_minilm_user_distinct": {
+        "first_loss": {
+          "duplicate_in_packing": 1,
+          "lost_in_fusion": 1,
+          "missing_text": 1,
+          "no_nomination": 7,
+          "pool_cutoff_beyond_128": 23,
+          "ranking_error": 30
+        },
+        "funnel": {
+          "direct@128": 68,
+          "direct@2000": 107,
+          "direct@6": 35,
+          "exchange@128": 94,
+          "exchange@2000": 118,
+          "exchange@6": 64,
+          "fusion@12": 67,
+          "fusion@32": 77,
+          "fusion@6": 64,
+          "nominated": 96,
+          "packed@6": 64
+        },
+        "macro_recall_at_6": 0.5257575757575758,
+        "missed_links": 63,
+        "missed_prior_user_spans": {
+          "user->assistant->tool->assistant->tool->assistant->user": 1,
+          "user->assistant->tool->assistant->user": 7,
+          "user->assistant->tool->tool->assistant->user": 3,
+          "user->assistant->tool->tool->tool->tool->assistant->user": 1,
+          "user->assistant->tool->tool->tool->tool->tool->user": 1,
+          "user->assistant->tool->tool->user": 2,
+          "user->assistant->tool->user": 5,
+          "user->assistant->user": 33
+        },
+        "missed_uau_prev_user_rank": {
+          "prev_in_deep_exchange@2000": 7,
+          "prev_in_nominated": 2,
+          "prev_unseen": 24
+        },
+        "no_link_questions": 3,
+        "questions": 110,
+        "recovered_links": 64,
+        "same_episode_by_first_loss": {
+          "duplicate_in_packing": {
+            "episode_unseen": 1
+          },
+          "lost_in_fusion": {
+            "same_episode_nominated": 1
+          },
+          "missing_text": {
+            "none": 1
+          },
+          "no_nomination": {
+            "episode_unseen": 7
+          },
+          "pool_cutoff_beyond_128": {
+            "episode_unseen": 15,
+            "same_episode_delivered": 1,
+            "same_episode_nominated": 7
+          },
+          "ranking_error": {
+            "episode_unseen": 18,
+            "same_episode_nominated": 12
+          }
+        },
+        "same_episode_status": {
+          "episode_unseen": 41,
+          "none": 1,
+          "same_episode_delivered": 1,
+          "same_episode_nominated": 20
+        },
+        "total_links": 127,
+        "verifiable_links": 126
+      }
+    },
+    "paired_diff": {
+      "compare": "harmony_details_minilm_user_distinct",
+      "losses": 0,
+      "primary": "harmony_ex100_aligned_bm25f_clar_fu_u1_minilm_user_distinct",
+      "wins": 9
+    },
+    "split": "dev"
+  }
+}
