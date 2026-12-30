@@ -29,9 +29,9 @@ pub use continuations::{
     Continuation, ContinuationWitness, Continuations, EpisodeComparison, EpisodeIndex,
     EpisodeReplay, FollowUp, FollowUpBasis, FragmentEnding, FragmentLocation, FragmentPath,
     FragmentReplay, ParameterRule, PatternContinuation, PatternContinuations, PatternEnding,
-    PatternEpisodeComparison, PatternFollowUp, PatternPath, PatternReplay, PatternWitness,
-    ReplayCheck, ReplayChoice, ReplayEnding, ReplayEpisode, ReplayLocation, ReplayOutcome,
-    ReplayPath, RoutineEpisodeStep, RoutineHistory,
+    PatternEpisodeComparison, PatternFollowUp, PatternFragmentReplay, PatternPath, PatternReplay,
+    PatternWitness, ReplayCheck, ReplayChoice, ReplayEnding, ReplayEpisode, ReplayLocation,
+    ReplayOutcome, ReplayPath, RoutineEpisodeStep, RoutineHistory,
 };
 pub(crate) use pattern_postings::PatternPostings;
 

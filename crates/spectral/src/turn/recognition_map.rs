@@ -114,6 +114,30 @@ impl EvidenceTurn {
         Some(observations)
     }
 
+    /// Inspect clipped templates under a single consistent relabeling.
+    /// Requires history and a verified routine catalogue. Use only if the
+    /// observed records preserve all parameter slots. Check the original
+    /// source and differences, especially for quantities or negations.
+    /// This inspection cannot change the verdicts, receipt or workflow.
+    pub fn pattern_fragment_location(
+        &self,
+        max_skipped: usize,
+    ) -> Option<crate::FragmentLocation<'_, crate::PatternFragmentReplay<'_>>> {
+        let history = self.history.as_ref()?;
+        let closed = history.closed.as_ref()?;
+        history.with_cues(|_, steps| closed.pattern_fragment_location(steps, max_skipped))
+    }
+
+    /// All compatible placements under [Self::pattern_fragment_location].
+    pub fn replay_pattern_fragments(
+        &self,
+        max_skipped: usize,
+    ) -> Option<crate::PatternFragmentReplay<'_>> {
+        let history = self.history.as_ref()?;
+        let closed = history.closed.as_ref()?;
+        history.with_cues(|_, steps| closed.replay_pattern_fragments(steps, max_skipped))
+    }
+
     /// Locate shortened turn observations on the verified routine catalogue.
     /// Requires both history and a routine. Uses the original observations
     /// even when the independent stream has moved. Only closed runs count.

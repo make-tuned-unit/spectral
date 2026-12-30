@@ -6,7 +6,9 @@ mod fragments;
 pub use fragments::{FragmentEnding, FragmentLocation, FragmentPath, FragmentReplay};
 
 mod pattern;
-pub use pattern::{ParameterRule, PatternEnding, PatternPath, PatternReplay};
+pub use pattern::{
+    ParameterRule, PatternEnding, PatternFragmentReplay, PatternPath, PatternReplay,
+};
 
 use super::{EncounterMemory, EpisodeIndex};
 use std::collections::{BTreeMap, BTreeSet};

@@ -8,7 +8,7 @@ use super::{
 /// One compatible placement of partial observations. Inspect the full
 /// historical text before interpreting a shortened message.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct FragmentPath<'a>(ReplayPath<'a>);
+pub struct FragmentPath<'a>(pub(super) ReplayPath<'a>);
 
 impl<'a> FragmentPath<'a> {
     /// Original records, one per probe, in observation order.

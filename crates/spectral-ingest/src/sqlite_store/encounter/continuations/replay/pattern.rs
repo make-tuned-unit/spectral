@@ -8,6 +8,9 @@ use super::{
 };
 use std::{collections::HashMap, fmt, sync::Arc};
 
+mod fragments;
+pub use fragments::PatternFragmentReplay;
+
 /// Which differences may be ignored when aligning a sequence of templates.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ParameterRule {
@@ -160,6 +163,9 @@ pub struct PatternEnding<'a> {
     row: &'a [usize],
     parameters: &'a [Box<[usize]>],
     single: Option<u32>,
+    // A shortened cue can fit more than one template within these bounds.
+    // Only ambiguous fragment alignments need their own position masks.
+    fragment_choices: Option<Box<[u32; MAX_STEPS]>>,
 }
 
 impl fmt::Debug for PatternEnding<'_> {
@@ -196,7 +202,15 @@ impl<'a> PatternEnding<'a> {
             if *raw != mem.content {
                 variations.push(StepVariation {
                     step,
-                    parameter_diffs: norm.diffs_from(&mem.content),
+                    // Matched templates may omit words. All parameter
+                    // slots still correspond, in order and with the same type.
+                    parameter_diffs: norm
+                        .parameters
+                        .iter()
+                        .zip(normalize_template(&mem.content).parameters)
+                        .filter(|(a, b)| *a != b)
+                        .map(|(a, b)| (a.clone(), b))
+                        .collect(),
                 });
             }
         }
@@ -215,16 +229,17 @@ impl<'a> PatternEnding<'a> {
     /// Lazily enumerate every placement, grouped by compatible substitutions.
     /// Do not infer recency or strength from the order.
     pub fn paths(&self) -> impl Iterator<Item = PatternPath<'a>> + '_ {
-        self.single
-            .into_iter()
-            .chain(
-                self.single
-                    .is_none()
-                    .then(|| self.masks())
-                    .into_iter()
-                    .flatten(),
-            )
-            .map(|mask| self.path(mask))
+        self.placements().map(|mask| self.path(mask))
+    }
+
+    fn placements(&self) -> impl Iterator<Item = u32> + '_ {
+        self.single.into_iter().chain(
+            self.single
+                .is_none()
+                .then(|| self.masks())
+                .into_iter()
+                .flatten(),
+        )
     }
 
     // A single placement needs one walk over the values. Local query
@@ -294,10 +309,35 @@ impl<'a> PatternEnding<'a> {
         false
     }
 
+    // Stop after the second valid placement. Two paths can still lead
+    // to the same ending, so this determines path uniqueness only.
+    fn verified(mut self) -> Option<Self> {
+        let bounds = self.bounds;
+        self.single = if self.inputs.pending == 0 {
+            (bounds.earliest == bounds.latest).then_some(bounds.earliest)
+        } else if bounds.earliest == bounds.latest && self.inputs.distinct <= MAX_STEPS {
+            if !self.accepts_fixed(bounds.earliest) {
+                return None;
+            }
+            Some(bounds.earliest)
+        } else {
+            let mut masks = self.masks();
+            let first = masks.next()?;
+            masks.next().is_none().then_some(first)
+        };
+        Some(self)
+    }
+
     fn masks(&self) -> impl Iterator<Item = u32> + '_ {
-        let choices = self.bounds.choices(|_, a, j| {
-            self.patterns.pattern(self.row[a]) == self.patterns.pattern(self.row[j])
-        });
+        let choices = self
+            .fragment_choices
+            .as_deref()
+            .copied()
+            .unwrap_or_else(|| {
+                self.bounds.choices(|_, a, j| {
+                    self.patterns.pattern(self.row[a]) == self.patterns.pattern(self.row[j])
+                })
+            });
         let n = self.inputs.steps.len();
         // Most steps, even in large histories, have a unique position. A
         // search branch represents a distinct substitution, not a path.
@@ -521,7 +561,7 @@ impl EpisodeIndex {
             |episode, bounds| {
                 let literals = self.literals.row(episode);
                 let end = literals.len() - bounds.following.len();
-                let mut found = PatternEnding {
+                let found = PatternEnding {
                     row: &literals[end - bounds.span.len()..end],
                     parameters: if inputs.pending == 0 {
                         &[]
@@ -532,22 +572,10 @@ impl EpisodeIndex {
                     patterns,
                     inputs: Arc::clone(&inputs),
                     single: None,
+                    fragment_choices: None,
                 };
-                // A second witness suffices for ambiguity, even if millions
-                // more placements exist. Never silently take the first one.
-                found.single = if inputs.pending == 0 {
-                    (bounds.earliest == bounds.latest).then_some(bounds.earliest)
-                } else if bounds.earliest == bounds.latest && inputs.distinct <= MAX_STEPS {
-                    if !found.accepts_fixed(bounds.earliest) {
-                        return true;
-                    }
-                    Some(bounds.earliest)
-                } else {
-                    let mut masks = found.masks();
-                    let Some(first) = masks.next() else {
-                        return true;
-                    };
-                    masks.next().is_none().then_some(first)
+                let Some(found) = found.verified() else {
+                    return true;
                 };
                 if active != Some(episode) {
                     if !group.is_empty() {

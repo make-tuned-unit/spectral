@@ -9,6 +9,11 @@ Spectral can locate **possible sources** of partial observations.
 Inspect the full records and conflict flags before acting. A source can
 be unique even when its meaning contradicts the fragment.
 
+If your recorder also renumbers identifiers and preserves every parameter,
+use [clipping with consistent renaming](BOUND_FRAGMENTS.md). That lookup
+checks the same correspondence across all steps. It returns original
+records and changed values for manual review, without conflict flags.
+
 ## On a live turn
 
 Use the tracker already listening to the [live run](LIVE_RUNS.md). Give

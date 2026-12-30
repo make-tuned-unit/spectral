@@ -7,6 +7,9 @@ use std::collections::HashMap;
 use std::hash::BuildHasher;
 use std::sync::{Arc, OnceLock};
 
+mod slot_words;
+use slot_words::SlotWords;
+
 #[derive(Default)]
 enum Positions {
     #[default]
@@ -179,6 +182,7 @@ pub(super) struct Patterns {
     by_literal: Vec<usize>,
     occurrences: Vec<Positions>,
     parameters: OnceLock<Vec<Box<[usize]>>>,
+    slot_words: OnceLock<SlotWords>,
 }
 
 impl Patterns {
@@ -235,6 +239,15 @@ impl Patterns {
                 })
                 .collect()
         })
+    }
+
+    pub(super) fn slot_words(
+        &self,
+        literals: &Literals,
+        parameters: &[Box<[usize]>],
+    ) -> &SlotWords {
+        self.slot_words
+            .get_or_init(|| SlotWords::build(self, literals, parameters))
     }
 
     pub(super) fn id(&self, name: &str) -> Option<usize> {

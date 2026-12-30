@@ -1,0 +1,46 @@
+{
+  "repository": "google-research-datasets/dstc8-schema-guided-dialogue",
+  "commit": "e852981ae34990f4358979625854259302feaa78",
+  "files": {
+    "train/dialogues_100.json": {
+      "blob": "5018919a4aa925a63edb3790b152c148c1effadc",
+      "dialogues": 128
+    },
+    "train/dialogues_101.json": {
+      "blob": "42e98db029bc6ba5bb7b717fdefb971a76ffee59",
+      "dialogues": 128
+    },
+    "train/dialogues_102.json": {
+      "blob": "ab7d7732898a665f3783c738cc92237a2606a720",
+      "dialogues": 128
+    },
+    "train/dialogues_103.json": {
+      "blob": "1b3559f96448df903cafcd784aabd5e257d6294e",
+      "dialogues": 128
+    },
+    "train/dialogues_104.json": {
+      "blob": "1604baee84be9f15dc4ed68c659b88a1bc20f1c1",
+      "dialogues": 128
+    },
+    "train/dialogues_105.json": {
+      "blob": "fb0d763723c9fbbc22f910e26b8452d63037db66",
+      "dialogues": 128
+    },
+    "train/dialogues_106.json": {
+      "blob": "74310ef0192ed916c5e042dde0ba983ae467346a",
+      "dialogues": 128
+    },
+    "train/dialogues_107.json": {
+      "blob": "1669f28ffb59792575806d37e55051d281fd4601",
+      "dialogues": 128
+    },
+    "train/dialogues_108.json": {
+      "blob": "9e36f8783f0a7857e3b34f9998a1ffb5c384a13b",
+      "dialogues": 128
+    },
+    "train/dialogues_109.json": {
+      "blob": "02ba6f6422e3f2f5265e64b48e34ecbb60a7e8a2",
+      "dialogues": 128
+    }
+  }
+}

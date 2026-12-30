@@ -1,0 +1,102 @@
+[
+  {
+    "sqlite_and_first_lookup_ms": 64.038666,
+    "control_from_strings_ms": 19.841208,
+    "Spectral full": {
+      "median_ns": 4708,
+      "p95_ns": 15375
+    },
+    "indexed": {
+      "median_ns": 4291,
+      "p95_ns": 14834
+    },
+    "Spectral stream": {
+      "median_ns": 2041,
+      "p95_ns": 12291
+    },
+    "scan": {
+      "median_ns": 337917,
+      "p95_ns": 932875
+    }
+  },
+  {
+    "sqlite_and_first_lookup_ms": 63.020041,
+    "control_from_strings_ms": 26.488458,
+    "Spectral full": {
+      "median_ns": 4750,
+      "p95_ns": 15458
+    },
+    "indexed": {
+      "median_ns": 4542,
+      "p95_ns": 16416
+    },
+    "Spectral stream": {
+      "median_ns": 2125,
+      "p95_ns": 12625
+    },
+    "scan": {
+      "median_ns": 339959,
+      "p95_ns": 1065125
+    }
+  },
+  {
+    "sqlite_and_first_lookup_ms": 47.237709,
+    "control_from_strings_ms": 19.8195,
+    "Spectral full": {
+      "median_ns": 3959,
+      "p95_ns": 14250
+    },
+    "indexed": {
+      "median_ns": 3292,
+      "p95_ns": 14375
+    },
+    "Spectral stream": {
+      "median_ns": 1666,
+      "p95_ns": 11667
+    },
+    "scan": {
+      "median_ns": 277750,
+      "p95_ns": 735083
+    }
+  },
+  {
+    "sqlite_and_first_lookup_ms": 63.294458,
+    "control_from_strings_ms": 19.917875,
+    "Spectral full": {
+      "median_ns": 4375,
+      "p95_ns": 15000
+    },
+    "indexed": {
+      "median_ns": 3750,
+      "p95_ns": 15333
+    },
+    "Spectral stream": {
+      "median_ns": 1917,
+      "p95_ns": 11625
+    },
+    "scan": {
+      "median_ns": 313125,
+      "p95_ns": 865292
+    }
+  },
+  {
+    "sqlite_and_first_lookup_ms": 83.954583,
+    "control_from_strings_ms": 30.513583,
+    "Spectral full": {
+      "median_ns": 4208,
+      "p95_ns": 13709
+    },
+    "indexed": {
+      "median_ns": 3667,
+      "p95_ns": 15125
+    },
+    "Spectral stream": {
+      "median_ns": 1833,
+      "p95_ns": 11875
+    },
+    "scan": {
+      "median_ns": 287333,
+      "p95_ns": 804542
+    }
+  }
+]

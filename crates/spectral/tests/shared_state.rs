@@ -132,6 +132,71 @@ fn a_report_raises_a_shared_score_only_if_every_reader_may_know_of_it() -> anyho
 }
 
 #[test]
+fn private_records_cannot_move_a_visible_fragment_or_create_ambiguity() -> anyhow::Result<()> {
+    let (brain, _dir) = open()?;
+    let now = chrono::Utc::now();
+    let ctx = RecognitionContext::empty()
+        .with_session("reader")
+        .with_now(now + chrono::Duration::days(1));
+    let put = |name: &str, episode: &str, minute: i64, text: &str, visibility| {
+        brain.remember_with(
+            name,
+            text,
+            RememberOpts {
+                visibility,
+                episode_id: Some(episode.into()),
+                created_at: Some(now - chrono::Duration::minutes(10 - minute)),
+                ..Default::default()
+            },
+        )
+    };
+    put("begin", "open", 0, "start spindle batch 7", Public)?;
+    put("end", "open", 2, "batch 7 stalled", Public)?;
+    put("guide", "manual", 3, NOTE, Public)?;
+    let inspect = |scope| -> anyhow::Result<_> {
+        let request = TurnRequest::query(QUERY, scope)
+            .with_context(ctx.clone())
+            .with_observations(&["start 42", "42 stalled"]);
+        let tracker = brain.routine_tracker(scope, &ctx)?;
+        let turn = brain
+            .prepare_turn(&request)
+            .with_history()
+            .with_routine(&tracker, 2, 1)
+            .deliver()?;
+        let Some(spectral::FragmentLocation::Unique(found)) = turn.pattern_fragment_location(0)
+        else {
+            panic!("the visible pair must stay adjacent and unique")
+        };
+        let path = found.unique_path().unwrap();
+        assert_eq!(
+            path.matched().map(|m| m.key.as_str()).collect::<Vec<_>>(),
+            ["begin", "end"]
+        );
+        let all = turn.replay_pattern_fragments(1).unwrap();
+        assert_eq!(all.episodes.len(), 1);
+        Ok(format!("{path:?} {all:?}"))
+    };
+    let before = [inspect(Public)?, inspect(Team)?];
+    // One invisible row would break adjacency. Another pair could turn
+    // a single location into two, even with independent episode names.
+    put("inside", "open", 1, "inspection", Private)?;
+    put("copy-a", "closed", 4, "start batch 8", Private)?;
+    put("copy-b", "closed", 5, "batch 8 stalled", Private)?;
+    let turn = brain.turn(
+        &TurnRequest::query(QUERY, Private)
+            .with_context(RecognitionContext::empty().with_session("review")),
+    )?;
+    brain.record_turn_outcome(&turn.receipt, &[("guide", Used)])?;
+    assert_eq!(before, [inspect(Public)?, inspect(Team)?]);
+    let index = brain.episode_index(Private, &ctx)?;
+    let all = index
+        .replay_pattern_fragments(&["start 42", "42 stalled"], 1)
+        .unwrap();
+    assert_eq!(all.episodes.len(), 2);
+    Ok(())
+}
+
+#[test]
 fn a_private_recall_leaves_the_score_of_shared_notes_alone() -> anyhow::Result<()> {
     let (b, _dir) = open()?;
     save(&b, "open", NOTE, Public, None)?;
