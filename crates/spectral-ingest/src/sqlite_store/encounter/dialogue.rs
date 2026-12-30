@@ -1,6 +1,6 @@
 //! Bounded, read-only context for review and dialogue retrieval.
 use super::{
-    connection_cutoff, fields, parse_store_time, read_memory, utc_sql, visibility_rank, Changed,
+    connection_cutoff, parse_store_time, read_memory, utc_sql, visibility_rank, Changed,
     EncounterMemory, SituationOutcome, SituationVerdict, SourceRank, SqliteStore, VIS_RANK_SQL,
 };
 use crate::{
@@ -68,7 +68,7 @@ fn neighbors<'a>(ordered: &'a Timeline, at: DateTime<Utc>, id: &str) -> Vec<&'a 
 }
 
 type Stored = (EncounterMemory, Option<String>);
-type Lookup<'a> = dyn FnMut(&str) -> rusqlite::Result<Option<Stored>> + 'a;
+type Lookup<'a> = dyn FnMut(&str, Option<&MemoryHit>) -> rusqlite::Result<Option<Stored>> + 'a;
 type OrderingFor<'a> = dyn FnMut(&str) -> anyhow::Result<Timeline> + 'a;
 
 // Whole-second SQLite and RFC 3339 clocks need no fraction extraction.
@@ -285,6 +285,8 @@ impl SqliteStore {
         &self,
         visibility: Visibility,
         cutoff: DateTime<Utc>,
+        session: Option<&str>,
+        prior_only: bool,
         visit: impl FnOnce(&mut Lookup<'_>, &mut OrderingFor<'_>) -> anyhow::Result<T>,
     ) -> anyhow::Result<T> {
         let read = self.read_conn();
@@ -292,18 +294,52 @@ impl SqliteStore {
         let tx = conn.transaction()?;
         let rank = visibility_rank(visibility);
         let at = self.observation_time();
-        let fields = fields(at);
+        let outside = super::prior_source("?4");
+        let observed = dialogue_start(at);
+        let op = if prior_only { "<" } else { "<=" };
         let start = dialogue_start("COALESCE(m.valid_from, m.created_at)");
         let end = dialogue_end("m.valid_to");
         let clock = connection_cutoff(cutoff);
+        // The hit already owns its text. Check exact bytes in SQLite and
+        // project the body only for neighbors. Re-read live observation time,
+        // scope and episode in the same transaction in either case.
         let mut get = tx.prepare_cached(&format!(
-            "SELECT {fields}, m.episode_id FROM memories m
-             WHERE m.id=?1 AND {VIS_RANK_SQL}>=?2 AND {start}<=?3 AND ?3<{end}"
+            "SELECT m.id, m.key, CASE WHEN ?5 IS NULL THEN m.content END,
+                    {at}, m.source, m.visibility, m.episode_id FROM memories m
+             WHERE m.id=?1 AND {VIS_RANK_SQL}>=?2 AND {start}<=?3 AND ?3<{end}
+               AND {observed}{op}?3 AND {outside}
+               AND (?5 IS NULL OR (m.key=?5 AND m.content=?6))"
         ))?;
-        let mut load = |id: &str| {
-            get.query_row(params![id, rank, clock], |r| {
-                Ok((read_memory(r)?, r.get::<_, Option<String>>("episode_id")?))
-            })
+        let mut load = |id: &str, hit: Option<&MemoryHit>| {
+            get.query_row(
+                params![
+                    id,
+                    rank,
+                    clock,
+                    session,
+                    hit.map(|h| h.key.as_str()),
+                    hit.map(|h| h.content.as_str())
+                ],
+                |r| {
+                    #[cfg(test)]
+                    assert_eq!(
+                        r.get_ref(2)?.data_type() == rusqlite::types::Type::Null,
+                        hit.is_some()
+                    );
+                    let memory = match hit {
+                        Some(h) => EncounterMemory {
+                            id: h.id.clone(),
+                            key: h.key.clone(),
+                            content: h.content.clone(),
+                            created_at: r.get(3)?,
+                            source: r.get(4)?,
+                            visibility: r.get(5)?,
+                        },
+                        None => read_memory(r)?,
+                    };
+                    Ok((memory, r.get::<_, Option<String>>(6)?))
+                },
+            )
             .optional()
         };
         let mut scan = tx.prepare_cached(&format!(
@@ -325,10 +361,27 @@ impl SqliteStore {
         max_turns: usize,
         max_bytes: usize,
     ) -> anyhow::Result<Vec<DialogueTurn>> {
+        self.dialogue_context_in_session(
+            hits, visibility, cutoff, None, false, max_turns, max_bytes,
+        )
+    }
+
+    /// Keep session members as gaps in the timeline, never as evidence.
+    #[allow(clippy::too_many_arguments)]
+    pub fn dialogue_context_in_session(
+        &self,
+        hits: &[MemoryHit],
+        visibility: Visibility,
+        cutoff: DateTime<Utc>,
+        session: Option<&str>,
+        prior_only: bool,
+        max_turns: usize,
+        max_bytes: usize,
+    ) -> anyhow::Result<Vec<DialogueTurn>> {
         if hits.is_empty() || max_turns == 0 || max_bytes == 0 {
             return Ok(vec![]);
         }
-        self.with_dialogue_snapshot(visibility, cutoff, |load, ordering| {
+        self.with_dialogue_snapshot(visibility, cutoff, session, prior_only, |load, ordering| {
             let mut timelines = HashMap::new();
             let mut remaining = max_bytes;
             let mut seen = HashSet::new();
@@ -353,7 +406,7 @@ impl SqliteStore {
             'selection: loop {
                 let mut valid = 0;
                 for hit in candidates.by_ref() {
-                    let Some((memory, episode)) = load(&hit.id)? else {
+                    let Some((memory, episode)) = load(&hit.id, Some(hit))? else {
                         continue;
                     };
                     let Some(time) = memory.created_at.as_deref().and_then(parse_store_time) else {
@@ -389,7 +442,7 @@ impl SqliteStore {
                     }
                 };
                 for neighbor in neighbors(ordered, time, id) {
-                    if let Some((memory, _)) = load(neighbor)? {
+                    if let Some((memory, _)) = load(neighbor, None)? {
                         if add(memory, Some(id)) {
                             break 'selection;
                         }
@@ -410,24 +463,39 @@ impl SqliteStore {
         visibility: Visibility,
         cutoff: DateTime<Utc>,
     ) -> anyhow::Result<Vec<Vec<DialogueTurn>>> {
+        self.dialogue_windows_in_session(hits, visibility, cutoff, None)
+    }
+
+    /// Keep session members as gaps in the timeline, never as evidence.
+    pub fn dialogue_windows_in_session(
+        &self,
+        hits: &[MemoryHit],
+        visibility: Visibility,
+        cutoff: DateTime<Utc>,
+        session: Option<&str>,
+    ) -> anyhow::Result<Vec<Vec<DialogueTurn>>> {
         if hits.is_empty() {
             return Ok(Vec::new());
         }
-        self.with_dialogue_snapshot(visibility, cutoff, |load, ordering| {
+        self.with_dialogue_snapshot(visibility, cutoff, session, true, |load, ordering| {
             let mut cache: HashMap<String, Option<Stored>> = HashMap::new();
-            let mut lookup = |id: &str| -> anyhow::Result<Option<Stored>> {
-                if let Some(item) = cache.get(id) {
-                    return Ok(item.clone());
-                }
-                let item = load(id)?;
-                cache.insert(id.to_owned(), item.clone());
-                Ok(item)
-            };
+            let mut lookup =
+                |id: &str, anchor: Option<&MemoryHit>| -> anyhow::Result<Option<Stored>> {
+                    if let Some(item) = cache.get(id) {
+                        return Ok(item.clone());
+                    }
+                    let item = load(id, anchor)?;
+                    // A stale anchor can still be a valid neighbor in this snapshot.
+                    if item.is_some() || anchor.is_none() {
+                        cache.insert(id.to_owned(), item.clone());
+                    }
+                    Ok(item)
+                };
             let mut groups = Vec::new();
             let mut timelines = HashMap::new();
             let mut seen = HashSet::new();
             for hit in hits.iter().take(40) {
-                let Some((memory, episode)) = lookup(&hit.id)? else {
+                let Some((memory, episode)) = lookup(&hit.id, Some(hit))? else {
                     continue;
                 };
                 let Some(at) = memory.created_at.as_deref().and_then(parse_store_time) else {
@@ -463,7 +531,7 @@ impl SqliteStore {
                                 if i >= records.len() || !unique(i) {
                                     break;
                                 }
-                                let Some((memory, _)) = lookup(&records[i].1)? else {
+                                let Some((memory, _)) = lookup(&records[i].1, None)? else {
                                     break;
                                 };
                                 let turn = DialogueTurn {
@@ -523,6 +591,13 @@ mod tests {
             ["right", "left"]
         );
         assert_eq!(hits[1].source.as_deref(), Some("test"));
+        // The earlier anchor reuses the projected body. The other starts
+        // at the cutoff, so it is not yet eligible as prior dialogue.
+        let direct =
+            || store.dialogue_context_in_session(&hits, Visibility::Public, at, None, true, 2, 100);
+        let windows = || store.dialogue_windows(&hits, Visibility::Public, at);
+        assert_eq!(direct()?[0].memory.content, "right");
+        assert_eq!(windows()?, [direct()?]);
         let texts = |keys: &[&str]| store.candidate_texts(keys, Visibility::Public, at, rev);
         let wings = |keys: &[&str]| store.candidate_wings(keys, Visibility::Public, at, rev);
         assert_eq!(
@@ -556,6 +631,8 @@ mod tests {
             "UPDATE memories SET content='revision' WHERE key='right'",
             [],
         )?;
+        assert!(direct()?.is_empty());
+        assert!(windows()?.is_empty());
         assert!(read(&["left", "right"]).is_err());
         assert!(texts(&["left", "right"]).is_err());
         assert!(wings(&["left", "right"]).is_err());

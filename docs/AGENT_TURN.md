@@ -159,13 +159,19 @@ report it using the same receipt on every retry.
 brain.record_turn_outcome(&evidence.turn.receipt, &[("staging", spectral::MemoryOutcome::Used)])?;
 ```
 
-Only `Used` earns reinforcement. Report `Wrong` for a rejection, `Ignored`
-for known non-use and omit a key when its outcome is unknown. The
-[situation ledger](SITUATION_OUTCOMES.md) counts sessions and preserves
+Only `Used` earns reinforcement, and only in a scope as wide as the source's
+own visibility, because all its readers share the score. Report `Wrong` for a
+rejection, `Ignored` for known non-use and omit a key when its outcome is
+unknown. The [situation ledger](SITUATION_OUTCOMES.md) counts sessions and preserves
 disagreement. A feedback commit records one event even when the set of
 used sources is empty. Temporal agent turns wait for that commit. Standalone
 `recall_topk_fts` records its own retrieval event. The internal verification
 search during `forget` leaves no retrieval event.
+
+[Evidence boundaries](EVIDENCE_BOUNDARIES.md) explains which sources can
+contribute to a turn and when feedback affects the selection. A retained
+conversation index is shared by searches at one clearance. Searches at
+different clearances can score concurrently.
 
 ## Ownership and cost
 

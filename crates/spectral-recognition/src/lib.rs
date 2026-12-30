@@ -109,7 +109,8 @@ pub enum Verdict {
     /// The stimulus is familiar in aggregate but no single trace dominates
     /// (the dual-process "familiarity without recollection" signal).
     Familiar,
-    /// Nothing like this has been seen before.
+    /// No sufficient fingerprint match. Check
+    /// [RecognitionResult::insufficient_features] before inferring novelty.
     Novel,
 }
 
@@ -159,6 +160,10 @@ pub struct RecognitionResult {
     /// Stimulus stats for observability.
     pub stimulus_peaks: usize,
     pub stimulus_pairs: usize,
+    /// No pairs, winnowed grams or active shingle input. In this case the
+    /// score cannot establish novelty. Exact history remains independent.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub insufficient_features: bool,
 }
 
 /// The recognition engine: extraction + index + scoring over a store.

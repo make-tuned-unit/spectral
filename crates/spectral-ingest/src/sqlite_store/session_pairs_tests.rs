@@ -1,6 +1,7 @@
 //! Session pairs are worked out when read, never stored, and must count
 //! exactly as the stored rows of earlier versions did.
 use super::*;
+use spectral_core::visibility::Visibility;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// A small deterministic generator, so a failure reproduces.
@@ -236,6 +237,7 @@ async fn joining_an_episode_replaces_its_preview_as_before() {
         at: "2026-01-01 00:00:00".into(),
         preview: preview.into(),
         signal_score,
+        visibility: Visibility::Private,
     };
     let cases = [
         // (stored preview, new signal, expected preview)
@@ -263,7 +265,7 @@ async fn joining_an_episode_replaces_its_preview_as_before() {
         store.join_episode(&join(&id, "new", signal)).await.unwrap();
         let stored = store.list_episodes(None, 100).await.unwrap();
         let got = stored.into_iter().find(|e| e.id == id).unwrap();
-        let want = join(&id, "new", signal).applied_to(Some(episode));
+        let want = join(&id, "new", signal).applied_to(Some(episode), Visibility::Private);
         assert_eq!(got.summary_preview.as_deref(), expected, "case {i}");
         assert_eq!(
             format!("{got:?}"),
@@ -271,4 +273,48 @@ async fn joining_an_episode_replaces_its_preview_as_before() {
             "case {i}: the statement and the default agree"
         );
     }
+}
+
+/// Readers of a public note see which episode it joined. So the choice, the
+/// end of the episode and its wing follow only what they may see as well.
+#[tokio::test]
+async fn hidden_saves_neither_choose_nor_prolong_an_episode_for_others() {
+    use Visibility::{Private, Public, Team};
+    let at = |minute: u32| format!("2026-01-01 10:{minute:02}:00");
+    let store = SqliteStore::open_in_memory().unwrap();
+    let save = async |id: &str, wing: &str, minute: u32, visibility| {
+        let join = EpisodeJoin {
+            id: id.into(),
+            wing: wing.into(),
+            at: at(minute),
+            preview: "a preview that is long enough".into(),
+            signal_score: 0.5,
+            visibility,
+        };
+        store.join_episode(&join).await.unwrap();
+    };
+    let recent = async |since: u32, visibility| {
+        let found = store.find_recent_episode("w", &at(since), visibility);
+        found.await.unwrap().map(|e| (e.id, e.ended_at))
+    };
+    let is = |id: &str, minute: u32| Some((id.to_owned(), at(minute)));
+
+    save("open", "w", 1, Public).await;
+    save("vault", "w", 5, Private).await;
+    save("crew", "w", 7, Team).await;
+    assert_eq!(recent(0, Public).await, is("open", 1));
+    assert_eq!(recent(0, Team).await, is("crew", 7));
+    assert_eq!(recent(6, Public).await, None);
+
+    // A private note in the public episode leaves its end where it was.
+    save("open", "w", 9, Private).await;
+    assert_eq!(recent(0, Public).await, is("open", 1));
+    save("open", "w", 11, Public).await;
+    assert_eq!(recent(0, Private).await, is("open", 11));
+
+    // The first public note in a hidden episode gives it its wing.
+    save("late", "hidden", 12, Private).await;
+    save("late", "w", 13, Public).await;
+    save("late", "hidden", 14, Team).await;
+    assert_eq!(recent(0, Public).await, is("late", 13));
 }

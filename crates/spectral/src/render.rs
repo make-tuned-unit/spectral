@@ -399,9 +399,11 @@ pub fn session_grouped(hits: &[MemoryHit], opts: &RenderOptions<'_>) -> Vec<Stri
 /// Used by the top-k FTS route, where hits are ranked rather than grouped, so
 /// each line has to carry its own date and provenance.
 pub fn flat_hit(hit: &MemoryHit, opts: &RenderOptions<'_>) -> String {
-    let date = hit
-        .created_at
-        .as_deref()
+    flat_hit_at(hit, opts, hit.created_at.as_deref())
+}
+
+pub(crate) fn flat_hit_at(hit: &MemoryHit, opts: &RenderOptions<'_>, at: Option<&str>) -> String {
+    let date = at
         .map(|s| s.split('T').next().unwrap_or(s))
         .unwrap_or("unknown-date");
     let wing = hit.wing.as_deref().unwrap_or("?");

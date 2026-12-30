@@ -13,6 +13,7 @@
 
 use std::time::Instant;
 
+use spectral_core::visibility::Visibility;
 use spectral_ingest::ingest::{ingest_with, IngestConfig, IngestOpts};
 use spectral_ingest::sqlite_store::SqliteStore;
 use spectral_ingest::{classifier, signal, MemoryStore};
@@ -113,14 +114,18 @@ fn main() {
         let t = Instant::now();
         for _ in 0..N {
             let _ = rt
-                .block_on(store.find_recent_episode("general", &since))
+                .block_on(store.find_recent_episode("general", &since, Visibility::Private))
                 .unwrap();
         }
         let s_ep_read = ms(t.elapsed(), N);
 
         // ── stage: episode write (one store write per ingest) ──
         let ep = rt
-            .block_on(store.find_recent_episode("general", "1970-01-01 00:00:00"))
+            .block_on(store.find_recent_episode(
+                "general",
+                "1970-01-01 00:00:00",
+                Visibility::Private,
+            ))
             .unwrap();
         let s_ep_write = match ep {
             Some(mut e) => {

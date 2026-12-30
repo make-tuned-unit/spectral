@@ -780,6 +780,64 @@ impl SqliteStore {
         max_messages: usize,
         max_bytes: usize,
     ) -> Result<ConversationHits> {
+        self.conversation_hits_in_session(
+            index,
+            query,
+            visibility,
+            before,
+            None,
+            false,
+            max_messages,
+            max_bytes,
+        )
+    }
+
+    /// A turn uses only prior evidence. Never stamp the filtered copy as a
+    /// complete index or carry its omissions over to a different session.
+    pub fn prior_conversations(
+        &self,
+        index: &ConversationIndex,
+        before: DateTime<Utc>,
+        session: Option<&str>,
+    ) -> Result<Option<ConversationIndex>> {
+        let mut excluded = self.excluded_turn_keys(session)?;
+        // A general-purpose index includes a row at its observation time.
+        // Inspect only keys crossing this instant, preserving inclusive
+        // valid_from for an observation made earlier.
+        if let Some(keys) = index
+            .stamp
+            .as_ref()
+            .and_then(|s| s.boundaries.get(&connection_cutoff(before)))
+        {
+            excluded.extend(
+                keys.iter()
+                    .filter(|k| index.slot_observed_at(k) == Some(before))
+                    .cloned(),
+            );
+        }
+        let held = index.held(&excluded);
+        if held.is_empty() {
+            return Ok(None);
+        }
+        let mut filtered = index.clone();
+        filtered.stamp = None;
+        filtered.apply_changes(&held, Vec::new())?;
+        Ok(Some(filtered))
+    }
+
+    /// Rank against the live session's eligible conversations only.
+    #[allow(clippy::too_many_arguments)]
+    pub fn conversation_hits_in_session(
+        &self,
+        index: Option<&ConversationIndex>,
+        query: &str,
+        visibility: Visibility,
+        before: DateTime<Utc>,
+        session: Option<&str>,
+        prior_only: bool,
+        max_messages: usize,
+        max_bytes: usize,
+    ) -> Result<ConversationHits> {
         let revision = self.recognition_revision()?;
         let cutoff = connection_cutoff(before);
         let reused = match index {
@@ -811,6 +869,12 @@ impl SqliteStore {
                 &updated
             }
         };
+        let scoped = if prior_only {
+            self.prior_conversations(index, before, session)?
+        } else {
+            None
+        };
+        let index = scoped.as_ref().unwrap_or(index);
         let matches = index.search(query, max_messages, max_bytes)?;
         let keys: Vec<_> = matches.iter().map(|m| m.key.as_str()).collect();
         Ok(ConversationHits {

@@ -1073,7 +1073,7 @@ pub struct Brain {
     recognition_scope: Mutex<Option<encounter::CachedScope>>,
     /// Conversation indexes for plain turns, at most one per audience.
     /// Dropped by `forget` and `vacuum`, so forgotten words stay nowhere.
-    kept_conversations: Mutex<Vec<spectral_ingest::document::ConversationIndex>>,
+    kept_conversations: [Mutex<Option<spectral_ingest::document::ConversationIndex>>; 4],
     recognition: Mutex<
         spectral_recognition::RecognitionEngine<spectral_recognition::SqliteRecognitionStore>,
     >,
@@ -1381,7 +1381,7 @@ impl Brain {
                 .unwrap_or_else(|| Box::new(crate::activity::DefaultRedactionPolicy::default())),
             recognition,
             recognition_scope: Mutex::new(None),
-            kept_conversations: Mutex::new(Vec::new()),
+            kept_conversations: std::array::from_fn(|_| Mutex::new(None)),
             again: again::Again::default(),
             read_only: config.read_only,
             recognition_degraded,
@@ -2743,7 +2743,7 @@ impl Brain {
                 question_type: None,
                 session_id: None,
             };
-            let _ = self.log_retrieval_event(&event);
+            let _ = self.log_retrieval_event(&event, visibility);
         }
 
         // Anticipatory augmentation (opt-in, [`BrainConfig::anticipatory_recall`]).
@@ -4516,34 +4516,35 @@ impl Brain {
         keys: Vec<String>,
         event: spectral_ingest::RetrievalEvent,
         strength: f64,
+        reader: Visibility,
     ) {
         if self.async_writeback {
-            let store = Arc::clone(&self.memory_store);
+            let store = Arc::clone(&self.sqlite);
             self.rt.spawn(async move {
-                if let Err(error) = store.reinforce_batch(&keys, strength).await {
+                if let Err(error) = store.reinforce_batch(&keys, strength, reader).await {
                     tracing::warn!(%error, "recall write-back: reinforce failed");
                 }
-                if let Err(error) = store.log_retrieval_event(&event).await {
+                if let Err(error) = store.log_scoped_retrieval(&event, reader).await {
                     tracing::warn!(%error, "recall write-back: event log failed");
                 }
             });
         } else {
             // One block_on for both writes (was two separate runtime round-trips).
-            let store = &self.memory_store;
+            let store = &self.sqlite;
             self.rt.block_on(async move {
-                if let Err(error) = store.reinforce_batch(&keys, strength).await {
+                if let Err(error) = store.reinforce_batch(&keys, strength, reader).await {
                     tracing::warn!(%error, "recall write-back: reinforce failed");
                 }
-                if let Err(error) = store.log_retrieval_event(&event).await {
+                if let Err(error) = store.log_scoped_retrieval(&event, reader).await {
                     tracing::warn!(%error, "recall write-back: event log failed");
                 }
             });
         }
     }
 
-    /// Commit the outcome of a completed turn: reinforce exactly the memories
-    /// the caller reports having used, and log a retrieval event whose member
-    /// set is that same used set.
+    /// Commit an unlabelled outcome as private. Only private notes can
+    /// receive a shared score increase. Use [Self::commit_outcome_scoped]
+    /// for an explicitly wider report.
     ///
     /// This is the deferred counterpart to [`Self::write_back`]. `write_back`
     /// fires at retrieval time and credits every returned hit — exposure, not
@@ -4561,17 +4562,29 @@ impl Brain {
         event: spectral_ingest::RetrievalEvent,
         strength: f64,
     ) -> Result<(), Error> {
+        self.commit_outcome_scoped(used_keys, event, strength, Visibility::Private)
+    }
+
+    /// Credit use only where all readers of the note may see this report.
+    /// For durable, version-checked feedback prefer [Self::commit_turn_outcomes].
+    pub fn commit_outcome_scoped(
+        &self,
+        used_keys: Vec<String>,
+        event: spectral_ingest::RetrievalEvent,
+        strength: f64,
+        reader: Visibility,
+    ) -> Result<(), Error> {
         self.ensure_writable("commit_outcome")?;
-        let store = &self.memory_store;
+        let store = &self.sqlite;
         self.rt.block_on(async move {
             if !used_keys.is_empty() {
                 store
-                    .reinforce_batch(&used_keys, strength)
+                    .reinforce_batch(&used_keys, strength, reader)
                     .await
                     .map_err(|e| Error::Schema(e.to_string()))?;
             }
             store
-                .log_retrieval_event(&event)
+                .log_scoped_retrieval(&event, reader)
                 .await
                 .map_err(|e| Error::Schema(e.to_string()))
         })
@@ -4608,6 +4621,7 @@ impl Brain {
     ) -> Result<spectral_ingest::sqlite_store::encounter::EvidenceRevision, Error> {
         self.sqlite
             .evidence_revision()
+            .map(|revision| revision.with_feedback())
             .map_err(|e| Error::Schema(e.to_string()))
     }
 
@@ -4749,9 +4763,10 @@ impl Brain {
     pub(crate) fn log_retrieval_event(
         &self,
         event: &spectral_ingest::RetrievalEvent,
+        visibility: Visibility,
     ) -> Result<(), Error> {
         self.rt
-            .block_on(self.memory_store.log_retrieval_event(event))
+            .block_on(self.sqlite.log_scoped_retrieval(event, visibility))
             .map_err(|e| Error::Schema(e.to_string()))
     }
 

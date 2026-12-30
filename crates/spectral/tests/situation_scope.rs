@@ -155,10 +155,13 @@ fn by_default_a_rejection_anywhere_cancels_support_everywhere() -> anyhow::Resul
     let brain = Brain::open(dir.path())?;
     for config in [HarmonyConfig::full(), HarmonyConfig::lexical_only()] {
         let ledger = read(&brain, LEDGER, config.clone())?;
+        let veto = config.enable_ledger_veto;
         let archive = read(&brain, ARCHIVE, config)?;
         // What the agent observed changes nothing about the delivery.
         assert_eq!(order(&ledger), order(&archive));
-        assert_eq!(order(&ledger)[0], "storage");
+        // With vetoes, three disputed messages cannot boost the middle
+        // message by proximity. With vetoes off, keep the lexical control.
+        assert_eq!(order(&ledger)[0], if veto { "staging" } else { "storage" });
         for turn in [&ledger, &archive] {
             assert!(turn.harmony.iter().all(|trace| trace.situation.is_none()));
         }
@@ -554,7 +557,8 @@ fn enough_rejections_elsewhere_outweigh_the_uses_here() -> anyhow::Result<()> {
             assert_eq!(order(&turn)[0], "staging");
         }
         if count == 5 {
-            assert_eq!(order(&turn), ["storage", "legacy", "staging"]);
+            // Storage no longer borrows a match from the disputed guide.
+            assert_eq!(order(&turn), ["legacy", "storage", "staging"]);
         }
     }
     Ok(())
@@ -653,7 +657,7 @@ fn reranking_by_ledger_outcomes_still_demotes_and_flags_the_source() -> anyhow::
     let dir = TempDir::new()?;
     let brain = two_windows(&dir)?;
     let turn = reranked(&brain)?;
-    assert_eq!(order(&turn), ["staging", "storage", "legacy"]);
+    assert_eq!(order(&turn), ["staging", "legacy", "storage"]);
     flagged(&turn, 0, 0);
 
     // The other two sources have no reports at all.
@@ -665,10 +669,10 @@ fn reranking_by_ledger_outcomes_still_demotes_and_flags_the_source() -> anyhow::
     report(&brain, "mar", ARCHIVE, &[("staging", Wrong)])?;
     assert_eq!(
         order(&read(&brain, LEDGER, scoped())?),
-        ["staging", "storage", "legacy"]
+        ["staging", "legacy", "storage"]
     );
     let turn = reranked(&brain)?;
-    assert_eq!(order(&turn), ["storage", "legacy", "staging"]);
+    assert_eq!(order(&turn), ["legacy", "storage", "staging"]);
     flagged(&turn, 0, 2);
     Ok(())
 }

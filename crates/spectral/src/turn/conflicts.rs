@@ -5,7 +5,7 @@
 //! assertion or reverse each other's polarity or argument direction so the
 //! actor sees the tension explicitly instead of guessing.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use chrono::{DateTime, NaiveDateTime, Utc};
 use spectral_ingest::MemoryHit;
@@ -40,17 +40,32 @@ const MIN_SHARED_CONTENT_WORDS: usize = 2;
 /// Minimum content-word Jaccard similarity before checking polarity/direction.
 const MIN_CONTENT_JACCARD: f64 = 0.45;
 /// Bound pairwise inspection on unusually large deliveries.
-const MAX_INSPECTED_HITS: usize = 64;
+pub(super) const MAX_INSPECTED_HITS: usize = 64;
 
 /// Inspect a delivered shortlist for conservative supersessions and deterministic
 /// polarity/direction reversals. Pure read — never modifies or drops `hits`.
+///
+/// Orders hits by `created_at`, the only time a hit carries. A turn knows when
+/// each current text was observed and uses that, so a corrected memory counts
+/// from its correction.
 pub fn detect_hit_conflicts(hits: &[MemoryHit]) -> Vec<HitConflict> {
+    detect_hit_conflicts_at(hits, &HashMap::new())
+}
+
+/// As [`detect_hit_conflicts`], with the observation times known by memory ID.
+pub(super) fn detect_hit_conflicts_at(
+    hits: &[MemoryHit],
+    observed: &HashMap<String, String>,
+) -> Vec<HitConflict> {
     let n = hits.len().min(MAX_INSPECTED_HITS);
     if n < 2 {
         return Vec::new();
     }
 
-    let times: Vec<Option<DateTime<Utc>>> = hits[..n].iter().map(parse_hit_time).collect();
+    let times: Vec<Option<DateTime<Utc>>> = hits[..n]
+        .iter()
+        .map(|h| parse_time(observed.get(&h.id).or(h.created_at.as_ref())?))
+        .collect();
     let sessions: Vec<String> = hits[..n].iter().map(session_of).collect();
     let topics: Vec<Option<String>> = hits[..n]
         .iter()
@@ -162,8 +177,7 @@ fn strip_speaker_prefix(text: &str) -> &str {
     }
 }
 
-fn parse_hit_time(hit: &MemoryHit) -> Option<DateTime<Utc>> {
-    let raw = hit.created_at.as_deref()?;
+fn parse_time(raw: &str) -> Option<DateTime<Utc>> {
     DateTime::parse_from_rfc3339(raw)
         .map(|dt| dt.to_utc())
         .or_else(|_| {

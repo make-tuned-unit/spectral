@@ -502,7 +502,16 @@ fn trust_counts_the_rejections_since_the_newest_clean_use() -> anyhow::Result<()
             judge_by_place: placed,
             ..HarmonyConfig::lexical_only()
         };
-        let turn = read(&brain, ARCHIVE, config)?;
+        // Measure trust alone. Otherwise the first rejection now also
+        // changes which notes can lend a lexical match to a neighbor.
+        let request = TurnRequest::query(QUERY, Team)
+            .with_observations(ARCHIVE)
+            .with_context(session("today"));
+        let turn = brain
+            .prepare_turn(&request)
+            .with_situated_harmony(None, config, 3, 2000)
+            .with_isolate_notes(true)
+            .deliver()?;
         assert!(trace(&turn, "staging").situation.is_none());
         Ok(trace(&turn, "staging").fused_score)
     };

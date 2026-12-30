@@ -478,6 +478,8 @@ pub(crate) fn score_hits<'a, Id: Copy + Ord + std::hash::Hash>(
         evidence,
         stimulus_peaks: prints.peaks.len(),
         stimulus_pairs: prints.pair_hashes.len(),
+        insufficient_features: stimulus_features == 0
+            && (minhash_weight <= 0.0 || prints.token_count == 0),
     }
 }
 

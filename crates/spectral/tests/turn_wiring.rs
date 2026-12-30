@@ -796,12 +796,31 @@ fn cue_snapshot_keeps_conflicts_unfinished_runs_and_session_exclusions() -> anyh
     let mut req = request("live", Public);
     req.context = req.context.with_now(base + Duration::days(1));
     let full = brain.episode_index(Public, &req.context)?;
+    let inspected = brain.inspect_episodes(STEPS, Public, &req.context)?;
+    assert_eq!(inspected.exact(), full.compare(STEPS));
+    let complete = inspected.exact().unwrap().sequence.unwrap();
+    assert_eq!(
+        (
+            complete.episodes(),
+            complete.conflicts.len(),
+            complete.unfinished.len()
+        ),
+        (3, 1, 1)
+    );
+
+    // At the turn clock the last run is still unfinished. The later E
+    // cannot supply a vote or remove an observation from the denominator.
     let delivered = brain.prepare_turn(&req).with_history().deliver()?;
-    assert_eq!(delivered.episodes(), full.compare(STEPS));
     let seq = delivered.episodes().unwrap().sequence.unwrap();
     assert_eq!(
         (seq.episodes(), seq.conflicts.len(), seq.unfinished.len()),
-        (3, 1, 1)
+        (4, 1, 2)
+    );
+    assert!(seq.branches.iter().all(|b| b.content != "E"));
+    brain.forget("late-2")?;
+    assert_eq!(
+        delivered.episodes(),
+        brain.episode_index(Public, &req.context)?.compare(STEPS)
     );
     Ok(())
 }

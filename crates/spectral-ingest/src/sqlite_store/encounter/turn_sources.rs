@@ -364,6 +364,19 @@ impl SqliteStore {
         search: impl Into<DocumentSearch<'a>>,
         prior: &[SituationOutcome],
     ) -> Result<RankedSources> {
+        self.rank_turn_sources_in_session(query, visibility, before, None, search, prior)
+    }
+
+    /// A reusable corpus must describe the same prior evidence as a fresh read.
+    pub fn rank_turn_sources_in_session<'a>(
+        &self,
+        query: &str,
+        visibility: Visibility,
+        before: DateTime<Utc>,
+        session: Option<&str>,
+        search: impl Into<DocumentSearch<'a>>,
+        prior: &[SituationOutcome],
+    ) -> Result<RankedSources> {
         let (reviews, limit, index) = match search.into() {
             DocumentSearch::Reviewed(s) => (Some(s.reviews), s.limit, s.index),
             DocumentSearch::Routed { index, limit } => (None, limit, Some(index)),
@@ -376,10 +389,11 @@ impl SqliteStore {
         let start = utc_sql("COALESCE(m.valid_from,m.created_at)");
         let end = utc_sql("m.valid_to");
         let cutoff = connection_cutoff(before);
+        let excluded = self.excluded_turn_keys(session)?;
         let stamp = index.and_then(|i| i.stamp.as_ref()).filter(|s| {
             s.visibility == visibility
                 && s.owner.ptr_eq(&Arc::downgrade(&self.conn))
-                && s.since <= cutoff
+                && s.since < cutoff
                 && cutoff < s.until
         });
         let verified = match stamp {
@@ -387,7 +401,7 @@ impl SqliteStore {
             _ => None,
         };
         let eligible = format!(
-            "{VIS_RANK_SQL} >= ?1 AND {observed} <= ?2
+            "{VIS_RANK_SQL} >= ?1 AND {observed} < ?2
                                AND {start} <= ?2 AND ?2 < {end}"
         );
         let mut candidates = if verified.is_some() {
@@ -403,6 +417,9 @@ impl SqliteStore {
             })?;
             rows.collect::<rusqlite::Result<Vec<_>>>()?
         };
+        if !excluded.is_empty() {
+            candidates.retain(|m| !excluded.contains(&m.key));
+        }
         let documents = || {
             candidates
                 .iter()
@@ -413,8 +430,22 @@ impl SqliteStore {
         let reusable =
             index.filter(|i| verified.is_some() || i.matches_rows(documents(), visibility));
         let built;
+        let mut filtered = false;
         let index = if let Some(index) = reusable {
-            index
+            // A verified index needs only the exclusions, never another
+            // read of every body. A prepared review over the full corpus
+            // cannot be reused after the session changes term frequencies.
+            if verified.is_some() && excluded.iter().any(|key| index.revision_of(key).is_some()) {
+                filtered = true;
+                let mut scoped = index.clone();
+                let mut gone: Vec<_> = excluded.into_iter().collect();
+                gone.sort_unstable();
+                scoped.apply_changes(&gone, Vec::new())?;
+                built = scoped;
+                &built
+            } else {
+                index
+            }
         } else {
             built = match index {
                 // A copy of an index for this audience needs only the
@@ -469,7 +500,7 @@ impl SqliteStore {
             return Ok(RankedSources {
                 hits: candidates,
                 ranks,
-                reused_index: true,
+                reused_index: !filtered,
                 routed_ranking,
             });
         }
@@ -546,7 +577,58 @@ impl SqliteStore {
                 .map(|(k, s)| super::super::document_row(k, s)),
             scope,
         )?;
-        index.review(occurrence, query, scope, judgments.iter().copied())
+        let mut review = index.review(occurrence, query, scope, judgments.iter().copied())?;
+        review.receipt_bound = true;
+        Ok(review)
+    }
+
+    /// A content digest alone cannot distinguish an edit and restoration.
+    /// Validate before indexing the questions, including prepared reviews.
+    /// The delivery guard permanently retires this link on an edit.
+    pub fn current_reviews(
+        &self,
+        reviews: &[SourceReview],
+        visibility: Visibility,
+    ) -> Result<Option<Vec<SourceReview>>> {
+        let ids: Vec<_> = reviews
+            .iter()
+            .filter(|r| r.receipt_bound && r.visibility.allows(visibility))
+            .map(|r| r.id.as_str())
+            .collect();
+        if ids.is_empty() {
+            return Ok(None);
+        }
+        let reader = self.read_conn();
+        let conn = reader.lock().map_err(|e| anyhow::anyhow!("lock: {e}"))?;
+        let mut stmt = conn.prepare_cached(&format!(
+            "SELECT t.occurrence_id, t.memory_key FROM turn_members t
+             JOIN turn_events e USING(occurrence_id)
+             JOIN memories m ON m.id=t.memory_id AND m.key=t.memory_key AND m.content_hash=t.delivered_hash
+             WHERE t.occurrence_id IN (SELECT value FROM json_each(?1))
+               AND e.voided_at IS NULL AND t.scope_rank>=?2 AND {VIS_RANK_SQL}>=?2"
+        ))?;
+        let mut live = HashMap::<String, std::collections::HashSet<String>>::new();
+        let mut rows = stmt.query(params![
+            serde_json::to_string(&ids)?,
+            visibility_rank(visibility)
+        ])?;
+        while let Some(row) = rows.next()? {
+            live.entry(row.get(0)?).or_default().insert(row.get(1)?);
+        }
+        let keep = |r: &SourceReview, key: &str| {
+            !r.receipt_bound
+                || !r.visibility.allows(visibility)
+                || live.get(&r.id).is_some_and(|keys| keys.contains(key))
+        };
+        if reviews.iter().all(|r| r.sources.keys().all(|k| keep(r, k))) {
+            return Ok(None);
+        }
+        let mut checked = reviews.to_vec();
+        for (r, old) in checked.iter_mut().zip(reviews) {
+            r.sources.retain(|k, _| keep(old, k));
+        }
+        checked.retain(|r| !r.sources.is_empty());
+        Ok(Some(checked))
     }
 }
 

@@ -24,6 +24,7 @@ pub use classifier::{default_hall_rule_strings, default_wing_rule_strings};
 pub use signal_scorer::{DefaultSignalScorer, KeywordBooster, SignalScorer, SignalScorerConfig};
 
 use serde::{Deserialize, Serialize};
+use spectral_core::visibility::Visibility;
 use std::future::Future;
 use std::pin::Pin;
 
@@ -319,11 +320,15 @@ pub struct EpisodeJoin {
     /// The preview of a new episode, and the candidate for an existing one.
     pub preview: String,
     pub signal_score: f64,
+    /// Who may read the saved memory. The end of an episode follows its most
+    /// widely readable saves, so it tells no reader about hidden ones.
+    pub visibility: Visibility,
 }
 
 impl EpisodeJoin {
     /// Apply this join to the episode's current record, if it has one.
-    pub fn applied_to(&self, existing: Option<Episode>) -> Episode {
+    /// `widest` is the widest visibility saved into that episode so far.
+    pub fn applied_to(&self, existing: Option<Episode>, widest: Visibility) -> Episode {
         let Some(mut episode) = existing else {
             return Episode {
                 id: self.id.clone(),
@@ -335,7 +340,12 @@ impl EpisodeJoin {
             };
         };
         episode.memory_count += 1;
-        episode.ended_at = self.at.clone();
+        if self.visibility >= widest {
+            episode.ended_at = self.at.clone();
+        }
+        if self.visibility > widest {
+            episode.wing = self.wing.clone();
+        }
         let replace = |previous: &String| previous.len() < 10 || self.signal_score > 0.8;
         if self.signal_score > 0.5 && episode.summary_preview.as_ref().is_some_and(replace) {
             episode.summary_preview = Some(self.preview.clone());
@@ -737,22 +747,16 @@ pub trait MemoryStore: Send + Sync {
     /// Applies the same `MIN(signal_score + strength, 1.0)` nudge as
     /// [`reinforce_memory`](Self::reinforce_memory) to every key. Returns the
     /// number of rows updated.
-    /// Default loops `reinforce_memory`; stores override for one round-trip.
+    ///
+    /// `reader` is the scope the keys were read in. Everyone who may read a
+    /// memory shares its score, so a memory with a wider visibility than
+    /// `reader` keeps its score. `Public` credits every key.
     fn reinforce_batch<'a>(
         &'a self,
         keys: &'a [String],
         strength: f64,
-    ) -> Pin<Box<dyn Future<Output = anyhow::Result<usize>> + Send + 'a>> {
-        Box::pin(async move {
-            let mut updated = 0usize;
-            for key in keys {
-                if self.reinforce_memory(key, strength).await?.is_some() {
-                    updated += 1;
-                }
-            }
-            Ok(updated)
-        })
-    }
+        reader: Visibility,
+    ) -> Pin<Box<dyn Future<Output = anyhow::Result<usize>> + Send + 'a>>;
 
     // ── Spectrogram ──
 
@@ -876,16 +880,25 @@ pub trait MemoryStore: Send + Sync {
         Box::pin(async move {
             let episodes = self.list_episodes(None, usize::MAX).await?;
             let existing = episodes.into_iter().find(|e| e.id == join.id);
-            self.write_episode(&join.applied_to(existing)).await
+            let members = self.list_memories_by_episode(&join.id).await?;
+            let widest = members
+                .iter()
+                .map(|m| Visibility::from_content_label(&m.visibility))
+                .max()
+                .unwrap_or_default();
+            self.write_episode(&join.applied_to(existing, widest)).await
         })
     }
 
     /// Find the most recent episode in a wing that ended within the given
-    /// time window (ISO-8601 cutoff).
+    /// time window (ISO-8601 cutoff). Only episodes that every reader of a
+    /// memory with this visibility may know about are considered: at least
+    /// one save into them was as widely readable.
     fn find_recent_episode(
         &self,
         wing: &str,
         since: &str,
+        visibility: Visibility,
     ) -> Pin<Box<dyn Future<Output = anyhow::Result<Option<Episode>>> + Send + '_>>;
 
     /// List episodes, optionally filtered by wing.

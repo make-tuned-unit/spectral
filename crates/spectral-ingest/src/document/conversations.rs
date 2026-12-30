@@ -34,6 +34,7 @@ pub struct ConversationQuery<'a> {
     tokens: std::cell::OnceCell<QueryTokens>,
     periods: std::cell::OnceCell<Vec<NamedPeriod>>,
     direct_only: bool,
+    disputed: Option<&'a HashSet<String>>,
     operation: Option<&'a OperationCue>,
     prefer_details: bool,
     prefer_clarifications: bool,
@@ -65,6 +66,7 @@ impl<'a> ConversationQuery<'a> {
             tokens: std::cell::OnceCell::new(),
             periods: std::cell::OnceCell::new(),
             direct_only: false,
+            disputed: None,
             operation: None,
             prefer_details: false,
             prefer_clarifications: false,
@@ -129,6 +131,13 @@ impl<'a> ConversationQuery<'a> {
     /// pool when another probe must account for each contributing reply.
     pub fn direct_only(mut self) -> Self {
         self.direct_only = true;
+        self
+    }
+
+    /// A disputed source keeps its own match but cannot lend it to
+    /// another message through adjacency or episode term counts.
+    pub fn without_donors(mut self, disputed: &'a HashSet<String>) -> Self {
+        self.disputed = Some(disputed);
         self
     }
 
@@ -657,6 +666,7 @@ impl Scores {
         impacts: &Impacts,
         conv_mean: f64,
         asked: usize,
+        disputed: &[bool],
     ) {
         let repeat = bm25(asked, 1.0);
         let weight = repeat * idf(slot_lens.len() as f64, list.len());
@@ -668,6 +678,9 @@ impl Scores {
         for p in list {
             let s = p.slot as usize;
             messages[s] += weight * impacts.get(p.count, slot_lens[s]);
+            if !disputed.is_empty() && disputed[s] {
+                continue;
+            }
             let c = slot_conv[s] as usize;
             let total = &mut self.totals[c];
             // Always write, and keep it if the conversation is new. Whether
@@ -3857,6 +3870,15 @@ impl ConversationIndex {
         } else {
             (ScoringRows::All(n), ScoringRows::All(c))
         };
+        let mut disputed = Vec::new();
+        if let Some(keys) = prepared.disputed {
+            for &slot in keys.iter().filter_map(|k| self.key_to_slot.get(k.as_str())) {
+                if disputed.is_empty() {
+                    disputed.resize(n, false);
+                }
+                disputed[slot] = true;
+            }
+        }
         let mut words = Scores::new(n, c);
         let mut fragments = Scores::new(n, c);
         let visits = |lists: &[(&[Posting], usize)]| lists.iter().map(|(l, _)| l.len()).sum();
@@ -3872,6 +3894,7 @@ impl ConversationIndex {
                 &word_impacts,
                 conv_word_mean,
                 times,
+                &disputed,
             );
         }
         for (list, times) in gram_lists {
@@ -3884,6 +3907,7 @@ impl ConversationIndex {
                 &gram_impacts,
                 conv_gram_mean,
                 times,
+                &disputed,
             );
         }
         words.normalize(&active, &groups);
@@ -3962,6 +3986,16 @@ impl ConversationIndex {
         // the exact original forward-pass summation order.
         let mut nearby = vec![0.0; n];
         if !prepared.direct_only {
+            // Only the propagation pass sees zero for disputed donors.
+            // Restore their direct matches before normalization.
+            let mut saved = Vec::new();
+            if !disputed.is_empty() {
+                active.visit(|s| {
+                    if disputed[s] {
+                        saved.push((s, std::mem::take(&mut local[s])));
+                    }
+                });
+            }
             if let ScoringRows::Selected(ids) = &active {
                 // A single match in a book-length episode should touch only
                 // its neighborhood. Each destination sees the same contributions
@@ -4018,6 +4052,9 @@ impl ConversationIndex {
                         }
                     }
                 });
+            }
+            for (slot, score) in saved {
+                local[slot] = score;
             }
         }
         let alone = |bytes: u32| 1.0 + ((bytes as usize + 1) as f64 / SELF_CONTAINED).powi(2);

@@ -1,7 +1,7 @@
 //! One read path for an agent that wants to inspect the evidence before
 //! reporting use. Expensive history and reviewed search are opt-in.
 use super::associations::{self, AssociationModel, AssociationTrace};
-use super::conflicts::{detect_hit_conflicts, HitConflict};
+use super::conflicts::{detect_hit_conflicts_at, HitConflict};
 use super::passages::{PassageModel, PassagePacking};
 use super::recurring::{self, CueIndex, RecurringTrace, Secondary};
 use super::responses::{self, ResponseRank};
@@ -21,7 +21,8 @@ use std::collections::HashMap;
 #[derive(Debug, Clone, PartialEq)]
 pub struct OutcomeAdjustment {
     pub key: String,
-    /// 0-based rank before outcome reranking.
+    /// 0-based rank before outcome reranking. For a newly admitted Harmony
+    /// hit use the delivered length as a sentinel and see `pre_ledger_rank`.
     pub original_rank: usize,
     /// 0-based rank after outcome reranking.
     pub final_rank: usize,
@@ -35,7 +36,7 @@ pub struct OutcomeAdjustment {
     /// Multiplier applied to this hit's base rank score.
     pub multiplier: f64,
     /// True when any prior `Wrong`, `Rejected`, or `Contested` outcome vetoed
-    /// positive boosts and demoted this hit. Demoted hits remain delivered.
+    /// positive boosts and demoted this hit. This audit covers delivered hits.
     pub flagged_dispute: bool,
 }
 
@@ -123,6 +124,9 @@ pub struct EvidenceTurn {
     /// across delivered `turn.hits` when [`TurnPlan::with_conflict_check`] is
     /// enabled. Never suppresses or alters delivered hits.
     pub hit_conflicts: Vec<HitConflict>,
+    /// Observation times used by conflict checking and evidence rendering.
+    /// The signed creation time on the hit is unchanged.
+    pub(super) observed: HashMap<String, String>,
     /// Auditable rank adjustments and dispute flags applied from durable
     /// committed outcomes when [`TurnPlan::with_ledger_outcomes`] is enabled.
     pub outcome_adjustments: Vec<OutcomeAdjustment>,
@@ -148,13 +152,18 @@ pub struct EpisodeEvidence {
     includes_patterns: bool,
 }
 
+enum EpisodeRead {
+    Inspect,
+    Turn { patterns: bool },
+}
+
 impl EpisodeEvidence {
     fn load(
         brain: &Brain,
         steps: &[&str],
         visibility: crate::Visibility,
         ctx: &crate::RecognitionContext,
-        includes_patterns: bool,
+        source: EpisodeRead,
     ) -> Result<Self, Error> {
         if !(1..=16).contains(&steps.len()) || steps.iter().any(|s| s.trim().is_empty()) {
             return Err(Error::Schema(
@@ -162,10 +171,17 @@ impl EpisodeEvidence {
             ));
         }
         let cue = steps[steps.len() - 1];
-        let index = if includes_patterns {
-            brain.inner.episodes_for_pattern(visibility, ctx, cue)?
-        } else {
-            brain.inner.episodes_for_cue(visibility, ctx, cue)?
+        let (index, includes_patterns) = match source {
+            EpisodeRead::Inspect => (
+                brain.inner.episodes_for_pattern(visibility, ctx, cue)?,
+                true,
+            ),
+            EpisodeRead::Turn { patterns } => (
+                brain
+                    .inner
+                    .episode_prefixes(visibility, ctx, cue, patterns)?,
+                patterns,
+            ),
         };
         Ok(Self {
             index,
@@ -297,7 +313,13 @@ impl Brain {
         visibility: crate::Visibility,
         context: &crate::RecognitionContext,
     ) -> Result<EpisodeEvidence, Error> {
-        EpisodeEvidence::load(self, observations, visibility, context, true)
+        EpisodeEvidence::load(
+            self,
+            observations,
+            visibility,
+            context,
+            EpisodeRead::Inspect,
+        )
     }
 
     /// Start from the same request and policies as [Brain::turn].
@@ -763,15 +785,15 @@ impl<'a> TurnPlan<'a> {
         self
     }
 
-    /// Rerank delivered hits across any retrieval policy (conversations,
-    /// documents, or cascade) using durable, version-matched, visibility-scoped
+    /// Rank Harmony candidates before packing, or rerank other policies'
+    /// delivered hits, using durable, version-matched, visibility-scoped
     /// committed outcomes from the turn ledger (and situation outcomes when
     /// history is enabled). Clean `Used` outcomes apply a bounded logarithmic
     /// lift; any prior `Wrong`, `Rejected`, or `Contested` outcome vetoes all
     /// boosts, demotes the hit, and flags it in
     /// [`EvidenceTurn::outcome_adjustments`]. Unreported exposures and
-    /// `Ignored` reports never penalize or boost a hit. Demoted hits remain
-    /// delivered and inspectable.
+    /// `Ignored` reports never penalize or boost a hit. A demoted Harmony
+    /// candidate can lose its place to a stronger alternative.
     pub fn with_ledger_outcomes(mut self) -> Self {
         self.ledger_outcomes = true;
         self
@@ -840,8 +862,15 @@ impl<'a> TurnPlan<'a> {
         let (mut situation, mut prior_outcomes, mut similar_outcomes, mut history) =
             if self.history && !situated {
                 let reports = brain.inner.situation_history(steps, visibility, ctx)?;
-                let history =
-                    EpisodeEvidence::load(brain, steps, visibility, ctx, self.pattern_history)?;
+                let history = EpisodeEvidence::load(
+                    brain,
+                    steps,
+                    visibility,
+                    ctx,
+                    EpisodeRead::Turn {
+                        patterns: self.pattern_history,
+                    },
+                )?;
                 (
                     Some(reports.key),
                     reports.exact,
@@ -893,7 +922,13 @@ impl<'a> TurnPlan<'a> {
                     situation = Some(reports.key);
                     prior_outcomes = reports.exact;
                     similar_outcomes = reports.similar;
-                    history = Some(EpisodeEvidence::load(brain, steps, visibility, ctx, true)?);
+                    history = Some(EpisodeEvidence::load(
+                        brain,
+                        steps,
+                        visibility,
+                        ctx,
+                        EpisodeRead::Turn { patterns: true },
+                    )?);
                 }
                 graph = result.graph;
                 checked_outcomes = result.outcomes;
@@ -925,6 +960,15 @@ impl<'a> TurnPlan<'a> {
                 let query = request
                     .query
                     .ok_or_else(|| Error::Schema("document delivery requires a query".into()))?;
+                let mut prepared_reviews = self.prepared_reviews;
+                let checked_reviews;
+                if let DocumentSearch::Reviewed(ref mut reviewed) = search {
+                    checked_reviews = brain.inner.current_reviews(reviewed.reviews, visibility)?;
+                    if let Some(current) = &checked_reviews {
+                        reviewed.reviews = current;
+                        prepared_reviews = None;
+                    }
+                }
                 let mut response_limit = None;
                 let mut expansion = None;
                 let mut local_lookup = None;
@@ -1002,7 +1046,7 @@ impl<'a> TurnPlan<'a> {
                 let mut cached = None;
                 if let DocumentSearch::Reviewed(reviewed) = &search {
                     if !matches!(mode, ReviewMode::Ordinary)
-                        || (self.prepared_reviews.is_some()
+                        || (prepared_reviews.is_some()
                             && (1..=associations::POOL).contains(&reviewed.limit))
                     {
                         // The live reader validates the entire snapshot regardless
@@ -1018,7 +1062,7 @@ impl<'a> TurnPlan<'a> {
                         )?;
                         if direct.reused_index {
                             let built;
-                            let prepared = match self.prepared_reviews {
+                            let prepared = match prepared_reviews {
                                 Some(prepared) => prepared,
                                 None => {
                                     built = PreparedReviews::new(index, reviewed.reviews)
@@ -1046,7 +1090,7 @@ impl<'a> TurnPlan<'a> {
                 }
                 let mut selected = match (cached, mode) {
                     (Some(checked), _) => {
-                        reused_reviews = self.prepared_reviews.is_some();
+                        reused_reviews = prepared_reviews.is_some();
                         checked
                     }
                     (None, ReviewMode::Ordinary) => brain.inner.rank_turn_sources(
@@ -1183,8 +1227,17 @@ impl<'a> TurnPlan<'a> {
         } else {
             Vec::new()
         };
+        let mut observed = HashMap::new();
         let hit_conflicts = if self.conflict_check || situated {
-            detect_hit_conflicts(&hits)
+            let ids: Vec<_> = hits
+                .iter()
+                .take(super::conflicts::MAX_INSPECTED_HITS)
+                .map(|h| h.id.as_str())
+                .collect();
+            if !ids.is_empty() {
+                observed = brain.inner.observed_at(&ids)?;
+            }
+            detect_hit_conflicts_at(&hits, &observed)
         } else {
             Vec::new()
         };
@@ -1257,6 +1310,7 @@ impl<'a> TurnPlan<'a> {
             graph,
             dialogue,
             hit_conflicts,
+            observed,
             outcome_adjustments,
             analogies,
             workflow: None,
@@ -1328,41 +1382,28 @@ fn apply_ledger_outcomes(
             exact_v.or(similar_v)
         };
 
-        let (multiplier, flagged_dispute) =
-            if summary.wrong_sessions > 0 || exact_rejected || similar_rejected {
-                (0.35, true)
-            } else if summary.mixed_sessions > 0 || exact_contested || similar_contested {
-                (0.65, true)
-            } else if harmony
-                .get(i)
-                .is_some_and(|trace| trace.situation.is_some())
-            {
-                // This source already received situation credit before packing.
-                // Keep the adjustment record but do not apply a second lift.
-                (1.0, false)
-            } else {
-                let mut m = if summary.used_sessions > 0 {
-                    1.0 + 0.35 * (1.0 + summary.used_sessions as f64).ln()
-                } else {
-                    1.0
-                };
-                if matches!(
-                    exact_v,
-                    Some(SituationVerdict::SingleUse | SituationVerdict::RepeatedUse)
-                ) {
-                    m += 0.25;
-                } else if matches!(
-                    similar_v,
-                    Some(SituationVerdict::SingleUse | SituationVerdict::RepeatedUse)
-                ) {
-                    m += 0.12;
-                }
-                (m, false)
-            };
+        // Ledger sessions already include exact and template reports.
+        // Preserve both verdicts for inspection without counting them again.
+        let precedent = harmony
+            .get(i)
+            .is_some_and(|trace| trace.situation.is_some());
+        let multiplier = if summary.wrong_sessions > 0 || exact_rejected || similar_rejected {
+            0.35
+        } else if summary.mixed_sessions > 0 || exact_contested || similar_contested {
+            0.65
+        } else {
+            summary.turn_multiplier(precedent)
+        };
+        let flagged_dispute = multiplier < 1.0;
 
         entries.push(Entry {
             orig: i,
-            adjusted_score: base * multiplier,
+            // Harmony already used the multiplier during budgeted selection.
+            adjusted_score: if harmony.is_empty() {
+                base * multiplier
+            } else {
+                base
+            },
             summary,
             situation,
             multiplier,
@@ -1395,16 +1436,19 @@ fn apply_ledger_outcomes(
             trace.final_rank = final_rank;
             harmony.push(trace);
         }
+        let original_rank = harmony.last().map_or(entry.orig, |trace| {
+            trace.pre_ledger_rank.unwrap_or(hit_slots.len())
+        });
         let has_evidence = entry.summary.used_sessions > 0
             || entry.summary.wrong_sessions > 0
             || entry.summary.mixed_sessions > 0
             || entry.summary.ignored_sessions > 0
             || entry.situation.is_some()
-            || entry.orig != final_rank;
+            || original_rank != final_rank;
         if has_evidence {
             adjustments.push(OutcomeAdjustment {
                 key: hit.key.clone(),
-                original_rank: entry.orig,
+                original_rank,
                 final_rank,
                 used_sessions: entry.summary.used_sessions,
                 wrong_sessions: entry.summary.wrong_sessions,

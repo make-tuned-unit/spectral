@@ -611,7 +611,11 @@ impl Brain {
         {
             return Ok(None);
         }
-        self.reinforce_by_id(&prior.key, RECURRENCE_STRENGTH)?;
+        // Everyone who may read the earlier memory shares its score. Do not
+        // let them see that a memory they may not read repeats it.
+        if str_to_vis(&prior.visibility) <= visibility {
+            self.reinforce_by_id(&prior.key, RECURRENCE_STRENGTH)?;
+        }
         Ok(Some(Recurrence {
             matched_memory_id: memory_id,
             familiarity: rec.familiarity,
@@ -892,7 +896,7 @@ impl Brain {
     }
 
     /// Rank up to 40 direct hits without feedback, then mix in visible
-    /// neighbors from the same episodes. The cutoff is inclusive.
+    /// neighbors from the same episodes. Observations must precede the cutoff.
     pub fn recall_dialogue(
         &self,
         query: &str,
@@ -910,6 +914,18 @@ impl Brain {
             ..Default::default()
         };
         let ranked = self.recall_cascade_scoped(query, context, &config, visibility)?;
+        if context.session_id.is_none() {
+            return self
+                .sqlite
+                .dialogue_context(
+                    &ranked.merged_hits,
+                    visibility,
+                    context.now,
+                    max_turns,
+                    max_bytes,
+                )
+                .map_err(schema);
+        }
         self.dialogue_for_hits(
             &ranked.merged_hits,
             visibility,
@@ -930,7 +946,15 @@ impl Brain {
         max_bytes: usize,
     ) -> Result<Vec<DialogueTurn>, Error> {
         self.sqlite
-            .dialogue_context(hits, visibility, context.now, max_turns, max_bytes)
+            .dialogue_context_in_session(
+                hits,
+                visibility,
+                context.now,
+                context.session_id.as_deref(),
+                true,
+                max_turns,
+                max_bytes,
+            )
             .map_err(schema)
     }
 
@@ -942,8 +966,19 @@ impl Brain {
         context: &spectral_cascade::RecognitionContext,
     ) -> Result<Vec<Vec<DialogueTurn>>, Error> {
         self.sqlite
-            .dialogue_windows(hits, visibility, context.now)
+            .dialogue_windows_in_session(
+                hits,
+                visibility,
+                context.now,
+                context.session_id.as_deref(),
+            )
             .map_err(schema)
+    }
+
+    /// When the current text of each memory was observed, by memory ID. A
+    /// corrected memory keeps its `created_at`, which its signature covers.
+    pub fn observed_at(&self, ids: &[&str]) -> Result<HashMap<String, String>, Error> {
+        self.sqlite.observed_at(ids).map_err(schema)
     }
 
     /// Repeated, version-matched co-use, independent of episode membership.
@@ -1060,7 +1095,14 @@ impl Brain {
         prior: &[spectral_ingest::sqlite_store::encounter::SituationOutcome],
     ) -> Result<spectral_ingest::sqlite_store::encounter::RankedSources, Error> {
         self.sqlite
-            .rank_turn_sources(query, visibility, context.now, search, prior)
+            .rank_turn_sources_in_session(
+                query,
+                visibility,
+                context.now,
+                context.session_id.as_deref(),
+                search,
+                prior,
+            )
             .map_err(schema)
     }
 
@@ -1112,6 +1154,41 @@ impl Brain {
         max_bytes: usize,
     ) -> Result<spectral_ingest::sqlite_store::encounter::ConversationHits, Error> {
         self.sqlite
+            .conversation_hits_in_session(
+                index,
+                query,
+                visibility,
+                context.now,
+                context.session_id.as_deref(),
+                true,
+                max_messages,
+                max_bytes,
+            )
+            .map_err(schema)
+    }
+
+    /// A snapshot lookup includes an observation at its clock. A request
+    /// with an active session instead uses the same prior evidence as a turn.
+    pub fn lookup_conversation(
+        &self,
+        index: Option<&spectral_ingest::document::ConversationIndex>,
+        query: &str,
+        visibility: Visibility,
+        context: &RecognitionContext,
+        max_messages: usize,
+        max_bytes: usize,
+    ) -> Result<spectral_ingest::sqlite_store::encounter::ConversationHits, Error> {
+        if context.session_id.is_some() {
+            return self.conversation_hits(
+                index,
+                query,
+                visibility,
+                context,
+                max_messages,
+                max_bytes,
+            );
+        }
+        self.sqlite
             .conversation_hits(
                 index,
                 query,
@@ -1126,8 +1203,8 @@ impl Brain {
     /// Search conversations with the index this brain keeps for the
     /// audience. The first search builds it. Each later one refreshes it at
     /// `context.now` first, so it costs about what a refresh does.
-    /// `cues` chooses the rule. Searches by different threads wait for each
-    /// other.
+    /// `cues` chooses the rule. Only searches at the same visibility share
+    /// the lock that protects refresh and request-local scoring settings.
     pub fn kept_conversation_hits(
         &self,
         query: &str,
@@ -1158,15 +1235,12 @@ impl Brain {
         cues: ConversationCues,
         search: impl FnOnce(&spectral_ingest::document::ConversationIndex) -> Result<T, Error>,
     ) -> Result<T, Error> {
-        // An index is out of the list while it changes, so the list is whole
-        // even after a panic. After a failed refresh the next search starts
-        // from a new index.
-        let mut kept = match self.kept_conversations.lock() {
-            Ok(kept) => kept,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        let held = kept.iter().position(|i| i.visibility() == visibility);
-        let mut index = match held.map(|at| kept.swap_remove(at)) {
+        // Take the index out while it changes. A failed refresh or a panic
+        // leaves just this audience's slot empty for the next reader.
+        let mut kept = self.kept_conversations[visibility as usize]
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let mut index = match kept.take() {
             Some(mut index) => {
                 self.refresh_conversation_index(&mut index, context)?;
                 index
@@ -1178,17 +1252,15 @@ impl Brain {
         index.set_event_date_cue(cues.event_dates);
         index.set_isolate_notes(cues.isolate_notes);
         let found = search(&index);
-        kept.push(index);
+        *kept = Some(index);
         found
     }
 
     /// Forget every kept conversation index. The next search builds anew.
     pub(crate) fn drop_kept_conversations(&self) {
-        let mut kept = match self.kept_conversations.lock() {
-            Ok(kept) => kept,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        kept.clear();
+        for slot in &self.kept_conversations {
+            *slot.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        }
     }
 
     /// Verify the requested citation prefix, including deferred receipts.
@@ -1230,6 +1302,17 @@ impl Brain {
         self.flush_turn_deliveries()?;
         self.sqlite
             .unlink_situation_template(observations)
+            .map_err(schema)
+    }
+
+    /// Return replacement judgments if a receipt has lost any of its sources.
+    pub fn current_reviews(
+        &self,
+        reviews: &[spectral_ingest::document::SourceReview],
+        visibility: Visibility,
+    ) -> Result<Option<Vec<spectral_ingest::document::SourceReview>>, Error> {
+        self.sqlite
+            .current_reviews(reviews, visibility)
             .map_err(schema)
     }
 
@@ -1311,6 +1394,25 @@ impl Brain {
                 visibility,
                 context.now,
                 context.session_id.as_deref(),
+            )
+            .map_err(schema)
+    }
+
+    /// Only the episode prefixes available to a live turn.
+    pub fn episode_prefixes(
+        &self,
+        visibility: Visibility,
+        context: &RecognitionContext,
+        cue: &str,
+        patterns: bool,
+    ) -> Result<spectral_ingest::sqlite_store::encounter::EpisodeIndex, Error> {
+        self.sqlite
+            .episode_prefixes(
+                visibility,
+                context.now,
+                context.session_id.as_deref(),
+                cue,
+                patterns,
             )
             .map_err(schema)
     }
@@ -1478,6 +1580,39 @@ mod kept_conversation_tests {
     use crate::brain::{BrainConfig, RememberOpts};
 
     #[test]
+    fn different_audiences_can_score_at_the_same_time() -> anyhow::Result<()> {
+        use std::sync::mpsc;
+        let root = tempfile::tempdir()?;
+        let brain = Brain::open(BrainConfig {
+            data_dir: root.path().to_owned(),
+            ontology_path: "tests/fixtures/brain_ontology.toml".into(),
+            ..Default::default()
+        })?;
+        let ctx = RecognitionContext::empty();
+        let cues = ConversationCues::default();
+        let (tx, rx) = mpsc::channel();
+        std::thread::scope(|threads| {
+            brain.with_kept_index(Visibility::Private, &ctx, cues, |_| {
+                threads.spawn(|| {
+                    brain
+                        .with_kept_index(Visibility::Public, &ctx, cues, |idx| {
+                            tx.send(idx.visibility()).unwrap();
+                            Ok(())
+                        })
+                        .unwrap()
+                });
+                // Holding the private lock until this point forces overlap.
+                assert_eq!(
+                    rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap(),
+                    Visibility::Public
+                );
+                Ok(())
+            })
+        })?;
+        Ok(())
+    }
+
+    #[test]
     fn the_kept_index_stays_current_and_forgetting_drops_it() -> anyhow::Result<()> {
         let root = tempfile::tempdir()?;
         let brain = Brain::open(BrainConfig {
@@ -1501,7 +1636,13 @@ mod kept_conversation_tests {
         let at = |minute| {
             RecognitionContext::empty().with_now(start + chrono::Duration::minutes(minute))
         };
-        let kept = || brain.kept_conversations.lock().unwrap().len();
+        let kept = || {
+            brain
+                .kept_conversations
+                .iter()
+                .filter(|s| s.lock().unwrap().is_some())
+                .count()
+        };
         let cues = ConversationCues {
             speaker: true,
             dates: false,
@@ -1515,10 +1656,12 @@ mod kept_conversation_tests {
         say("b", 1, "Ben: The ferry leaves at nine.")?;
         // A save, then an earlier and a later clock: each search refreshes
         // the kept index first, so it never needs a copy of its own.
-        for minute in [60, 0, 60] {
+        for minute in [60, 0, 1, 60] {
             let found = search(minute)?;
             assert!(found.reused_index);
-            assert_eq!(found.hits.len(), if minute == 0 { 1 } else { 2 });
+            // An observation at the exact cutoff becomes prior evidence
+            // on the next tick without invalidating the retained index.
+            assert_eq!(found.hits.len(), minute.min(2) as usize);
         }
         let private =
             brain.kept_conversation_hits("ferry", Visibility::Private, &at(60), cues, 40, 6_000)?;

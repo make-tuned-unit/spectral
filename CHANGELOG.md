@@ -417,6 +417,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   If that brain's last rebuild was limited to some retrieval methods, its
   stored rows held no session pairs, so the removal undercounts them: run
   `rebuild_co_retrieval_index` once after upgrading.
+- **Breaking:** a memory saved without an episode ID now joins only an
+  episode that all its readers may know about. Until now a public memory
+  could take over the ID of a private episode, and a private save could split
+  a public conversation or hold it together, which changed what public
+  readers were told. A save that fewer readers may see also no longer moves
+  the end of an episode. In a brain that mixes visibilities, a public memory
+  that follows private ones therefore starts or continues an episode of its
+  own. An identical retry no longer creates another episode. `episodes` has a new
+  column `audience`, empty for existing rows. `EpisodeJoin` has a
+  `visibility`, `EpisodeJoin::applied_to` takes the widest one so far, and
+  `MemoryStore::find_recent_episode` takes the visibility of the memory.
 - Fixed episode counts when saves alternate between supplied episode IDs.
   A supplied ID was joined only if it was the most recently ended episode;
   otherwise its count went back to 1 and its preview was replaced. Joining
@@ -548,6 +559,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Evidence and feedback in one agent turn
 
+- [Evidence boundaries](docs/EVIDENCE_BOUNDARIES.md) now apply to reused
+  document and conversation search, Harmony, dialogue and source outcomes.
+  A note linked to the current session cannot vote as a previous source.
+  Reports that change during evidence gathering cause a retry.
+- Harmony considers the turn ledger before filling message and byte limits.
+  `HarmonyMatch::pre_ledger_rank` records the comparison at that budget.
+  With vetoes enabled, rejected sources keep direct matches but cannot lend
+  lexical weight to neighbors. Showing history adds no duplicate use bonus. Restoring
+  edited text cannot restore the original receipt's review.
+- Rebuilding co-retrieval pairs checks the scope of retrieval events. Added
+  nullable `retrieval_events.scope_rank`. Events without a scope count as
+  private on rebuild. Previously built pairs remain until rebuilt.
+- Recognition reports `insufficient_features` when fingerprints cannot
+  establish novelty. Exact history remains available.
+- Concurrent conversation searches use separate locks per visibility.
+  Dialogue avoids decoding the same anchor twice. Cascade reranking skips
+  unused query terms.
+
+- **Breaking:** a use reported in a narrower scope than a memory's visibility
+  no longer raises that memory's score. All its readers share the score, so a
+  private use could change what public readers were shown, and in which order.
+  The same holds for the feedback of `recall_with` and of a repeated
+  observation. The ledger still keeps every report for its own scope. Scores
+  raised before this change stay as they are. `MemoryStore::reinforce_batch`
+  takes the reader's scope and has no default any more. The graph API
+  treats `commit_outcome` as private. Use `commit_outcome_scoped` to
+  specify the audience of a report without a receipt.
+- The conflict check now orders a corrected memory by the time of its
+  correction. It used the time the memory was first saved, so a correction
+  could be reported as superseded by an older statement.
+- Sources used together now count a report only after the moment it was made,
+  as history and the ledger do.
 - Added `TurnPlan::deliver_timed` to split one delivery into evidence,
   recognition, receipt and ledger time. Reviewed turns now read one direct
   hit and fetch the selected sources together. The

@@ -730,12 +730,12 @@ impl SqliteStore {
             before,
             active_session,
             EpisodeSelection::All,
+            false,
         )
     }
 
     /// One comparison can only draw witnesses from episodes containing its
-    /// final cue. Keep those episodes in full, including later records that
-    /// could disqualify a vote, contradict it or show an unfinished run.
+    /// final cue. Inspection requires complete visible episodes.
     pub fn episodes_for_cue(
         &self,
         visibility: Visibility,
@@ -743,15 +743,7 @@ impl SqliteStore {
         active_session: Option<&str>,
         cue: &str,
     ) -> anyhow::Result<EpisodeIndex> {
-        let reader = self.read_conn();
-        let conn = reader.lock().map_err(|e| anyhow::anyhow!("lock: {e}"))?;
-        self.episode_snapshot(
-            &conn,
-            visibility,
-            before,
-            active_session,
-            EpisodeSelection::Exact(cue),
-        )
+        self.selected_episodes(visibility, before, active_session, cue, false, false)
     }
 
     /// Complete eligible episodes for one final structural cue. Supports
@@ -764,6 +756,42 @@ impl SqliteStore {
         active_session: Option<&str>,
         cue: &str,
     ) -> anyhow::Result<EpisodeIndex> {
+        self.selected_episodes(visibility, before, active_session, cue, true, false)
+    }
+
+    /// A live turn may see only the prefix that existed at its decision.
+    pub fn episode_prefixes(
+        &self,
+        visibility: Visibility,
+        before: DateTime<Utc>,
+        active_session: Option<&str>,
+        cue: &str,
+        patterns: bool,
+    ) -> anyhow::Result<EpisodeIndex> {
+        self.selected_episodes(visibility, before, active_session, cue, patterns, true)
+    }
+
+    fn selected_episodes(
+        &self,
+        visibility: Visibility,
+        before: DateTime<Utc>,
+        active_session: Option<&str>,
+        cue: &str,
+        patterns: bool,
+        prefixes: bool,
+    ) -> anyhow::Result<EpisodeIndex> {
+        if !patterns {
+            let reader = self.read_conn();
+            let conn = reader.lock().map_err(|e| anyhow::anyhow!("lock: {e}"))?;
+            return self.episode_snapshot(
+                &conn,
+                visibility,
+                before,
+                active_session,
+                EpisodeSelection::Exact(cue),
+                prefixes,
+            );
+        }
         let mut conn = self.conn.lock().map_err(|e| anyhow::anyhow!("lock: {e}"))?;
         let tx = conn.transaction()?;
         // Pin the main snapshot before reading the connection-local revision.
@@ -779,6 +807,7 @@ impl SqliteStore {
             before,
             active_session,
             EpisodeSelection::PatternKeys(&keys),
+            prefixes,
         )
     }
 
@@ -789,6 +818,7 @@ impl SqliteStore {
         before: DateTime<Utc>,
         active_session: Option<&str>,
         selection: EpisodeSelection<'_>,
+        prefixes: bool,
     ) -> anyhow::Result<EpisodeIndex> {
         let fields = fields(self.observation_time());
         // Seek with the same version index as sequence_evidence. NULL
@@ -809,7 +839,7 @@ impl SqliteStore {
         let mut stmt = conn.prepare_cached(&format!(
             "SELECT {fields}, m.episode_id, (?2 IS NOT NULL AND EXISTS (
                SELECT 1 FROM memory_sessions ms WHERE ms.memory_id=m.id AND ms.session_id=?2)),
-               COALESCE(m.valid_from,m.created_at), m.valid_to
+               COALESCE(m.valid_from,m.created_at), m.valid_to, m.created_at
              FROM memories m WHERE {VIS_RANK_SQL} >= ?1 AND m.episode_id IS NOT NULL
              AND trim(m.episode_id) <> '' {filter} ORDER BY m.episode_id"
         ))?;
@@ -838,11 +868,25 @@ impl SqliteStore {
                 current = ep.to_owned();
                 eligible = Some(ep) != active_session;
             }
+            let window = prior_window(row, 3, 8)?;
+            // The standalone index explicitly requires closed episodes.
+            // A turn may only inspect what had happened at its own clock.
+            // Never bridge a gap left by a correction to an earlier step.
+            if prefixes
+                && window.is_some_and(|w| w.observed >= before)
+                && row
+                    .get_ref(10)?
+                    .as_str_or_null()?
+                    .and_then(super::parse_store_time)
+                    .is_some_and(|created| created >= before)
+            {
+                continue;
+            }
             if !eligible || row.get::<_, bool>(7)? {
                 eligible = false;
                 continue;
             }
-            if let Some(window) = prior_window(row, 3, 8)?.filter(|w| w.contains(before)) {
+            if let Some(window) = window.filter(|w| w.contains(before)) {
                 events.push((window.observed, read_memory(row)?));
             } else {
                 // Omitting an invalid middle step would create a transition

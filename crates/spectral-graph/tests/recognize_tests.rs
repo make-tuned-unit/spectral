@@ -184,3 +184,52 @@ fn a_reversal_never_credits_the_original() {
         .last_reinforced_at
         .is_none());
 }
+
+#[test]
+fn a_private_recurrence_reports_the_match_without_reinforcing_the_public_note() {
+    let dir = tempfile::tempdir().unwrap();
+    let ontology_path = dir.path().join("ontology.toml");
+    std::fs::write(&ontology_path, "version = 1\n").unwrap();
+    let brain = Brain::open(BrainConfig {
+        data_dir: dir.path().to_owned(),
+        ontology_path,
+        recurrence_feedback: true,
+        ..Default::default()
+    })
+    .unwrap();
+    let text="The staging deploy failed with exit code 137 because the pod was OOMKilled during migration";
+    let first = brain.remember("first", text, Visibility::Public).unwrap();
+    let before = brain.get_memory(&first.memory_id).unwrap().unwrap();
+    let again = brain.remember("again", text, Visibility::Private).unwrap();
+    assert_eq!(again.recurrence.unwrap().matched_memory_id, first.memory_id);
+    let after = brain.get_memory(&first.memory_id).unwrap().unwrap();
+    assert_eq!(before.signal_score, after.signal_score);
+    assert_eq!(before.last_reinforced_at, after.last_reinforced_at);
+}
+
+#[test]
+fn unlabelled_outcomes_cannot_raise_a_shared_score() -> anyhow::Result<()> {
+    let (b, _dir) = test_brain();
+    let saved = b.remember("manual", "Cobalt spindle", Visibility::Public)?;
+    let score = || {
+        b.get_memory(&saved.memory_id)
+            .unwrap()
+            .unwrap()
+            .signal_score
+    };
+    let before = score();
+    let event = spectral_ingest::RetrievalEvent {
+        query_hash: "test".into(),
+        timestamp: "2026-12-29T11:00:00Z".into(),
+        memory_ids_json: format!("[\"{}\"]", saved.memory_id),
+        method: "probe".into(),
+        wing: None,
+        question_type: None,
+        session_id: Some("one".into()),
+    };
+    b.commit_outcome(vec!["manual".into()], event.clone(), 0.05)?;
+    assert_eq!(score(), before);
+    b.commit_outcome_scoped(vec!["manual".into()], event, 0.05, Visibility::Public)?;
+    assert!(score() > before);
+    Ok(())
+}

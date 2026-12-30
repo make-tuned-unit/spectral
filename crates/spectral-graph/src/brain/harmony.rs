@@ -189,8 +189,8 @@ pub struct HarmonyConfig {
     ///
     /// Every rejecting session still lowers the support like an ignored
     /// report. The source gets no other lift and cannot support another
-    /// record. Reranking by ledger outcomes after packing still demotes and
-    /// flags it. Windows are compared by fingerprint, so a run that never
+    /// record. Turn ledger outcomes still demote it before packing and
+    /// flag it if delivered. Windows are compared by fingerprint, so a run that never
     /// was served the source under this exact window or its template is
     /// elsewhere, even if its window is only one step longer.
     ///
@@ -405,6 +405,10 @@ pub struct HarmonyMatch {
     /// 0-based rank in pure lexical ordering (`None` if discovered purely by
     /// Constellation, ACR, Concept Bridge, or situation recall outside `lexical_pool`).
     pub lexical_rank: Option<usize>,
+    /// Position at the same budget before the optional turn multiplier.
+    /// None when the turn ledger is off or this source would not fit.
+    /// The same vetoes and situation evidence apply.
+    pub pre_ledger_rank: Option<usize>,
     /// 0-based final rank after fusion and packing.
     pub final_rank: usize,
     /// Cognitive dimensions that aligned with the query's epistemic target.
@@ -505,8 +509,8 @@ pub struct HarmonyTurnOptions<'a> {
     pub event_dates: bool,
     pub isolate_notes: bool,
     pub include_graph: bool,
-    /// The caller will rank the delivered set with committed outcomes.
-    /// Preserve the amplification veto here, but apply trust only once.
+    /// Use the caller's turn multiplier instead of standalone trust.
+    /// Apply it before packing and return the ledger for the caller's audit.
     pub defer_ledger: bool,
 }
 
@@ -791,6 +795,12 @@ impl Brain {
             &owned_index
         };
 
+        let scoped = self
+            .sqlite
+            .prior_conversations(idx, context.now, context.session_id.as_deref())
+            .map_err(schema)?;
+        let idx = scoped.as_ref().unwrap_or(idx);
+
         if !(0.0..=1.0).contains(&config.exchange_share)
             || (config.exchange_share > 0.0 && config.selection != EvidenceSelection::UserMessages)
         {
@@ -827,6 +837,7 @@ impl Brain {
             && !config.enable_ambient
             && !config.enable_episode_diversity
             && !config.enable_ledger_veto
+            && deferred.is_none()
             && history.is_none_or(|h| h.exact.is_empty() && h.similar.is_empty())
         {
             let picked = idx
@@ -888,6 +899,7 @@ impl Brain {
                     situation: None,
                     withheld: None,
                     lexical_rank: Some(i),
+                    pre_ledger_rank: None,
                     final_rank: i,
                     matched_cognitive_dims: Vec::new(),
                     reply_witness: None,
@@ -944,17 +956,23 @@ impl Brain {
                 }
             });
         }
-        let check_ledger = config.enable_ledger_veto || !priors.is_empty();
+        let check_vetoes = config.enable_ledger_veto || !priors.is_empty();
+        let check_ledger = check_vetoes || deferred.is_some();
+        // Disputes must be known before lexical propagation. The partial
+        // outcome index restricts this read to explicit rejections.
+        let rejected = if config.enable_ledger_veto && config.lexical_weight > 0.0 {
+            self.sqlite
+                .disputed_source_keys(visibility, context.now, context.session_id.as_deref())
+                .map_err(schema)?
+        } else {
+            HashSet::new()
+        };
+        if !rejected.is_empty() {
+            prepared = prepared.without_donors(&rejected);
+        }
         let (lex_pool, exchange_hits, exchange_direct) = if config.exchange_share > 0.0
             && config.lexical_weight > 0.0
         {
-            let rejected = if check_ledger {
-                self.sqlite
-                    .disputed_source_keys(visibility, context.now, context.session_id.as_deref())
-                    .map_err(schema)?
-            } else {
-                HashSet::new()
-            };
             if config.align_exchange_fusion {
                 idx.exchange_candidates_with_direct(
                     &prepared,
@@ -1016,7 +1034,9 @@ impl Brain {
         } else {
             Vec::new()
         };
-        if config.enable_constellation {
+        // Persisted pairs describe the unfiltered transcript. When the
+        // session cuts a gap, use only the live probe above.
+        if config.enable_constellation && scoped.is_none() {
             constellation_hits.extend(
                 self.sqlite
                     .indexed_landmark_hits(
@@ -1273,9 +1293,10 @@ impl Brain {
         };
         let mut ledger_outcomes = read_ledger(&acr_hits)?;
         let disputed_in = |ledger: &HashMap<String, LedgerOutcomeSummary>, key: &str| {
-            ledger
-                .get(key)
-                .is_some_and(|s| s.wrong_sessions != 0 || s.mixed_sessions != 0)
+            check_vetoes
+                && ledger
+                    .get(key)
+                    .is_some_and(|s| s.wrong_sessions != 0 || s.mixed_sessions != 0)
         };
         if first_seeds.iter().any(|k| disputed_in(&ledger_outcomes, k)) {
             let clean: Vec<_> = seed_pool
@@ -2196,7 +2217,24 @@ impl Brain {
                 && target.wants_enumeration,
             facets: &facet_coverage.facet_idfs,
         };
+        // Audit the counterfactual at the identical budget. Only repeat the
+        // cheap packing step if a reported candidate actually changes weight.
         let mut picked_ci = policy.select(&candidates);
+        let mut before_ledger = None;
+        if deferred.is_some() && !ledger_outcomes.is_empty() {
+            let mut changed = false;
+            for c in &mut candidates {
+                if let Some(summary) = ledger_outcomes.get(c.key) {
+                    let weight = summary.turn_multiplier(support.contains_key(&c.id));
+                    changed |= weight != 1.0;
+                    c.score *= weight;
+                }
+            }
+            if changed {
+                before_ledger = Some(picked_ci);
+                picked_ci = policy.select(&candidates);
+            }
+        }
 
         // One report can be wrong, and a source that is never delivered
         // again has no way to show it. Give the last place
@@ -2410,6 +2448,11 @@ impl Brain {
                 situation: support.remove(&ci),
                 withheld: withheld.remove(&ci),
                 lexical_rank: (ci < lex_pool.len()).then_some(ci),
+                pre_ledger_rank: before_ledger
+                    .as_ref()
+                    .map_or(deferred.is_some().then_some(final_rank), |ids| {
+                        ids.iter().position(|&id| id == ci)
+                    }),
                 final_rank,
                 matched_cognitive_dims: spec_dims[ci].names(&target, idx, key),
                 reply_witness: qa_path[ci].map(|(from, via)| ReplyWitness {

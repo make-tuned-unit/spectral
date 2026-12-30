@@ -296,11 +296,38 @@ impl Default for CascadePipelineConfig {
     }
 }
 
+impl CascadePipelineConfig {
+    // Proximity is the sole consumer in both additive and RRF scoring.
+    fn reranking_words(&self, query: &str) -> Vec<String> {
+        if self.apply_proximity {
+            crate::brain::fts_query_words_opts(query, true)
+        } else {
+            Vec::new()
+        }
+    }
+}
+
 // Colocated with the config it exercises; pipeline items follow intentionally.
 #[allow(clippy::items_after_test_module)]
 #[cfg(test)]
 mod config_tests {
     use super::*;
+
+    #[test]
+    fn only_proximity_needs_a_second_query_word_list() {
+        let query = "the Copper spindle";
+        let words = crate::brain::fts_query_words_opts(query, true);
+        assert!(!words.is_empty());
+        for use_rrf in [false, true] {
+            let mut config = CascadePipelineConfig {
+                use_rrf,
+                ..Default::default()
+            };
+            assert_eq!(config.reranking_words(query).capacity(), 0);
+            config.apply_proximity = true;
+            assert_eq!(config.reranking_words(query), words);
+        }
+    }
 
     fn hit(key: &str, content: &str) -> MemoryHit {
         MemoryHit {
@@ -476,7 +503,7 @@ pub fn run_cascade_pipeline_scoped(
         std::collections::HashMap::new()
     };
 
-    let query_words = crate::brain::fts_query_words_opts(query, true);
+    let query_words = config.reranking_words(query);
     let mut results = crate::ranking::apply_reranking_pipeline_with_query(
         candidates,
         &reranking_config,
@@ -513,7 +540,7 @@ pub fn run_cascade_pipeline_scoped(
             question_type: None, // Set by bench caller if applicable
             session_id: context.session_id.clone(),
         };
-        brain.write_back(keys, event, AUTO_REINFORCE_STRENGTH);
+        brain.write_back(keys, event, AUTO_REINFORCE_STRENGTH, visibility);
     }
 
     // Associative recall spreading (opt-in via config.spread; OFF by default =

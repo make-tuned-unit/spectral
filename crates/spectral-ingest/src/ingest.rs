@@ -4,6 +4,7 @@ use regex::Regex;
 
 use chrono::{DateTime, Utc};
 use spectral_core::device_id::DeviceId;
+use spectral_core::visibility::Visibility;
 
 use crate::classifier;
 use crate::fingerprint;
@@ -238,14 +239,17 @@ pub async fn prepare_ingest(
     let now_str = now.format("%Y-%m-%d %H:%M:%S").to_string();
 
     // A supplied episode is found by its ID. Otherwise join the wing's most
-    // recent episode if it ended within the gap, or start a new one.
+    // recent episode if it ended within the gap, or start a new one. Every
+    // reader of this memory sees which episode it joined, so the choice
+    // rests on nothing that one of them may not see.
+    let audience = Visibility::from_content_label(visibility);
     let episode_id = match opts.episode_id {
         Some(id) => id,
         None => {
             let since = (now - chrono::Duration::minutes(EPISODE_GAP_MINUTES))
                 .format("%Y-%m-%d %H:%M:%S")
                 .to_string();
-            match store.find_recent_episode(&wing, &since).await? {
+            match store.find_recent_episode(&wing, &since, audience).await? {
                 Some(recent) => recent.id,
                 None => format!("ep-{id}"),
             }
@@ -257,6 +261,7 @@ pub async fn prepare_ingest(
         at: now_str,
         preview: content.chars().take(200).collect(),
         signal_score,
+        visibility: audience,
     };
 
     let memory = Memory {

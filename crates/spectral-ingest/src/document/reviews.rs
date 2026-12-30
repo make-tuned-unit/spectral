@@ -15,10 +15,13 @@ pub enum ReviewJudgment {
 /// to the source key and the exact title and body that the reviewer saw.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SourceReview {
-    id: String,
+    pub(crate) id: String,
     question: String,
-    visibility: Visibility,
-    sources: BTreeMap<String, (blake3::Hash, ReviewJudgment)>,
+    pub(crate) visibility: Visibility,
+    // Only reviews created from a delivery must still have a live ledger
+    // link. A portable document review has no delivery to validate.
+    pub(crate) receipt_bound: bool,
+    pub(crate) sources: BTreeMap<String, (blake3::Hash, ReviewJudgment)>,
 }
 
 /// One explicit judgment the caller can look up by ID.
@@ -89,6 +92,7 @@ impl DocumentIndex {
             id: id.to_owned(),
             question: question.to_owned(),
             visibility: visibility.min(self.visibility),
+            receipt_bound: false,
             sources,
         })
     }

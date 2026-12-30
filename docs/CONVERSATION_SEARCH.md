@@ -265,8 +265,9 @@ the budget is usually filled.
 Use `brain.recall_conversation` to search without recording a delivery, and
 `index.conversations(query, limit)` to rank whole conversations. That returns
 episode IDs, as ordinary recall does. An automatic ID is derived from the ID
-of the conversation's first message, which the reader may not be cleared to
-see. Supply your own episode IDs if that matters.
+of the conversation's first message. A message joins such an episode only if
+all its readers may know about it. In a brain written by an earlier version,
+the first message may be one the reader is not cleared to see.
 
 ### In a plain turn
 
@@ -293,8 +294,8 @@ both rules. `ConversationsV1` selects the first rule. Use a plan for another
 budget, a model, or history and graph evidence.
 
 It is not the default. Notes saved without an episode ID within 30 minutes of
-each other join one episode, so this rule treats them as one conversation. A
-note that starts with a capitalized label and a colon, such as "TODO: ", counts
+each other can join one episode when all readers of the new note may
+know about it. This rule treats them as one conversation. A note that starts with a capitalized label and a colon, such as "TODO: ", counts
 as said by that label, which matters only when a question uses the word. On
 two BEIR collections saved as notes, it found 65.64% and 8.58% of the
 relevant documents within 6,000 bytes. The default turn found 67.44% and

@@ -622,8 +622,14 @@ impl Brain {
         max_bytes: usize,
     ) -> Result<ConversationHits, Error> {
         self.inner.settled(|| {
-            self.inner
-                .conversation_hits(index, query, visibility, context, max_messages, max_bytes)
+            self.inner.lookup_conversation(
+                index,
+                query,
+                visibility,
+                context,
+                max_messages,
+                max_bytes,
+            )
         })
     }
 

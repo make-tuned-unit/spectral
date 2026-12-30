@@ -21,6 +21,23 @@ pub struct LedgerOutcomeSummary {
     pub ignored_sessions: usize,
 }
 
+impl LedgerOutcomeSummary {
+    /// Turn-level ranking credit, applied exactly once. The scoped ledger
+    /// already includes uses seen in either situation window. A source
+    /// scored as a precedent needs no additional positive multiplier.
+    pub fn turn_multiplier(self, precedent: bool) -> f64 {
+        if self.wrong_sessions > 0 {
+            0.35
+        } else if self.mixed_sessions > 0 {
+            0.65
+        } else if precedent || self.used_sessions == 0 {
+            1.0
+        } else {
+            1.0 + 0.35 * (self.used_sessions as f64).ln_1p()
+        }
+    }
+}
+
 /// Every session that rejected one source, placed against one observed
 /// window, and how its clean uses stand against those rejections. A clean
 /// use is one by a session that never rejected the source.
@@ -310,6 +327,7 @@ impl SqliteStore {
         let delivered = utc_read("e.delivered_at");
         let since = utc_read("COALESCE(m.valid_from,m.created_at)");
         let until = utc_read("m.valid_to");
+        let outside = super::prior_source("?3");
         // Choose one receipt per outcome per session before sampling. Keep
         // witnesses for a mixed report together in the same session.
         let mut stmt = conn.prepare_cached(&format!(
@@ -324,7 +342,7 @@ impl SqliteStore {
                 WHERE {predicate}
                   AND t.scope_rank >= ?2 AND {VIS_RANK_SQL} >= ?2
                   AND e.voided_at IS NULL AND e.committed_at IS NOT NULL
-                  AND e.session_id<>?3 AND length(trim(e.session_id))>0
+                  AND e.session_id<>?3 AND length(trim(e.session_id))>0 AND {outside}
                   AND t.outcome IN ('used','wrong','ignored')
                   AND {observed} <= {delivered} AND {delivered} <= {committed}
                   AND {committed} < ?4 AND {since} <= ?4 AND ?4 < {until}
@@ -641,7 +659,8 @@ impl SqliteStore {
                 )
             };
             let since_observed = reported(&observed);
-            let current = format!("{VIS_RANK_SQL} >= ?1 AND {since} <= ?3 AND ?3 < {until}");
+            let outside = super::prior_source("?2");
+            let current = format!("{VIS_RANK_SQL} >= ?1 AND {since} <= ?3 AND ?3 < {until} AND {outside}");
             let eligible = format!("{since_observed} AND {current}");
             const BUCKET: &str =
                 "CASE WHEN e.session_id IS NOT NULL AND length(trim(e.session_id)) > 0
@@ -719,7 +738,7 @@ impl SqliteStore {
             // source and for any other row that places the delivery.
             let readable = format!(
                 "t.scope_rank >= ?1 AND {VIS_RANK_SQL} >= ?1
-                 AND m.content_hash = t.delivered_hash AND {since} <= ?3 AND ?3 < {until}"
+                 AND m.content_hash = t.delivered_hash AND {since} <= ?3 AND ?3 < {until} AND {outside}"
             );
             const HERE: &str =
                 "(t.situation_hash = ?5 OR t.template_hash = ?6 OR t.template_hash = ?7)";

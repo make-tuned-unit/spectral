@@ -34,8 +34,9 @@ pub(crate) fn render(evidence: &EvidenceTurn, options: &RenderOptions<'_>) -> St
     if evidence.turn.hits.is_empty() {
         delivered.push_str("(none)");
     } else {
-        let lines = crate::render::flat(&evidence.turn.hits, options);
-        for (idx, (hit, line)) in evidence.turn.hits.iter().zip(lines).enumerate() {
+        for (idx, hit) in evidence.turn.hits.iter().enumerate() {
+            let at = evidence.observed.get(&hit.id).or(hit.created_at.as_ref());
+            let line = crate::render::flat_hit_at(hit, options, at.map(String::as_str));
             if idx > 0 {
                 delivered.push('\n');
             }

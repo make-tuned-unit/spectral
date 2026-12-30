@@ -526,7 +526,8 @@ pub struct TurnResult {
 pub struct OutcomeReceipt {
     /// The turn this outcome was attributed to.
     pub turn_id: String,
-    /// Keys reinforced (the `Used` set).
+    /// Keys credited in this scope (the `Used` set). A wider note keeps its
+    /// shared score even when it receives scoped credit here.
     pub reinforced: Vec<String>,
     /// Keys recorded as delivered-but-not-reinforced (`Wrong` / `Ignored`).
     pub not_reinforced: Vec<String>,
@@ -944,9 +945,9 @@ impl Brain {
 
     /// Commit what the actor did with a turn's hits.
     ///
-    /// Reinforces exactly the [`MemoryOutcome::Used`] keys and logs one
-    /// retrieval event whose member set is that used set — so co-access mining
-    /// learns from usefulness rather than exposure.
+    /// Credits exactly the [`MemoryOutcome::Used`] keys and logs one scoped
+    /// retrieval event for that set. A note's shared score increases only if
+    /// every reader of the note may see that report.
     ///
     /// Repeating the same feedback is safe. A conflicting replay, duplicate
     /// key or unknown occurrence is rejected. If a first commit marks a

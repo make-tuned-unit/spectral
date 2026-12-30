@@ -48,7 +48,12 @@ fn both_connection_queries_apply_the_exact_clock_before_limiting_turns() -> anyh
         },
     ];
     let early = "2026-01-01T00:00:00.000000001Z".parse()?;
-    let cutoff = "2026-01-01T00:00:00.000000002Z".parse()?;
+    let second = "2026-01-01T00:00:00.000000002Z".parse()?;
+    let cutoff = "2026-01-01T00:00:00.000000003Z".parse()?;
+    assert!(store.used_together("a", Public, second, 1)?.is_empty());
+    assert!(store
+        .shared_connections(&anchors, Public, second, None, 1)?
+        .is_empty());
     assert!(store.used_together("a", Public, early, 1)?.is_empty());
     assert!(store
         .shared_connections(&anchors, Public, early, None, 1)?
@@ -73,7 +78,9 @@ fn both_connection_queries_apply_the_exact_clock_before_limiting_turns() -> anyh
            WHERE occurrence_id='2';",
     )?;
     let first = "2026-01-01T00:00:00.001Z".parse()?;
-    let both = "2026-01-01T00:00:00.001000001Z".parse()?;
+    let last = "2026-01-01T00:00:00.001000001Z".parse()?;
+    let both = "2026-01-01T00:00:00.001000002Z".parse()?;
+    assert_eq!(store.used_together("a", Public, last, 2)?.len(), 1);
     assert_eq!(store.used_together("a", Public, first, 2)?.len(), 1);
     let links = store.used_together("a", Public, both, 2)?;
     assert_eq!(links.len(), 2);
@@ -84,7 +91,7 @@ fn both_connection_queries_apply_the_exact_clock_before_limiting_turns() -> anyh
     // At the endpoint itself neither the connection nor the second route
     // through the same source can still be credited.
     db.execute(
-        "UPDATE memories SET valid_to='2026-01-01T01:00:00.001000001+01:00' WHERE id='c'",
+        "UPDATE memories SET valid_to='2026-01-01T01:00:00.001000002+01:00' WHERE id='c'",
         [],
     )?;
     assert_eq!(store.used_together("a", Public, both, 3)?.len(), 1);
@@ -104,7 +111,7 @@ fn both_connection_queries_apply_the_exact_clock_before_limiting_turns() -> anyh
         .used_together_in_context("a", Public, cutoff, Some("active"), 2)?
         .is_empty());
     db.execute(
-        "UPDATE memories SET valid_from='2026-01-01T00:00:00.000000003Z' WHERE id='a'",
+        "UPDATE memories SET valid_from='2026-01-01T00:00:00.000000004Z' WHERE id='a'",
         [],
     )?;
     assert!(store.used_together("a", Public, cutoff, 3)?.is_empty());
@@ -142,7 +149,7 @@ fn a_legacy_connection_history_survives_upgrade_and_late_edits() -> anyhow::Resu
                  CASE WHEN occurrence_id!='old' THEN m.content_hash END,3
           FROM turn_events CROSS JOIN memories m;",
     )?;
-    let cutoff = "2026-01-01T00:00:00.100000001Z".parse()?;
+    let cutoff = "2026-01-01T00:00:00.100000002Z".parse()?;
     let lookup = |store: &SqliteStore| {
         // Counting uses by their clock agrees with reading every delivery.
         let (keys, live) = (["a", "b", "c"], Some("live"));
@@ -167,6 +174,10 @@ fn a_legacy_connection_history_survives_upgrade_and_late_edits() -> anyhow::Resu
         )
     };
     let legacy = SqliteStore::open_with_config(&path, &read_only)?;
+    let at_commit = "2026-01-01T00:00:00.100000001Z".parse()?;
+    assert!(legacy
+        .used_together_in_context("a", Public, at_commit, Some("live"), 3)?
+        .is_empty());
     let expected = lookup(&legacy)?;
     assert_eq!(expected.len(), 2);
     assert!(expected.iter().all(|entry| entry.turns == 2));

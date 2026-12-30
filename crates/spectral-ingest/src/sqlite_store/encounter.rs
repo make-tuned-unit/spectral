@@ -1115,7 +1115,7 @@ fn co_use_sql(indexed: bool) -> String {
              JOIN memories m ON m.id=t.memory_id AND m.content_hash=t.delivered_hash
              WHERE t.memory_id=?1 AND +t.outcome='used' AND t.scope_rank >= ?2
                AND {active_memory} AND e.voided_at IS NULL AND e.committed_at IS NOT NULL
-               AND {utc} <= ?3
+               AND {utc} < ?3
                AND (?4 IS NULL OR e.session_id IS NOT ?4)
                AND (?5 IS NULL OR t.delivered_hash=?5)
              ORDER BY {utc} DESC, t.occurrence_id LIMIT 128
@@ -1128,11 +1128,56 @@ fn co_use_sql(indexed: bool) -> String {
     )
 }
 
+/// Exclude both ways a memory can belong to the active session. Keep this
+/// check on the source as well as on the session that reported an outcome.
+fn prior_source(session: &str) -> String {
+    format!(
+        "({session} IS NULL OR (m.episode_id IS NOT {session} AND NOT EXISTS (
+        SELECT 1 FROM memory_sessions ms WHERE ms.memory_id=m.id AND ms.session_id={session})))
+        AND NOT EXISTS (SELECT 1 FROM consolidation_edges c WHERE c.source_key=m.key)"
+    )
+}
+
+impl SqliteStore {
+    /// Indexed lookups avoid a corpus scan for a new session. A scoped
+    /// index must lose these keys before computing frequencies or neighbors.
+    fn excluded_turn_keys(
+        &self,
+        session: Option<&str>,
+    ) -> anyhow::Result<std::collections::HashSet<String>> {
+        let reader = self.read_conn();
+        let db = reader.lock().map_err(|e| anyhow::anyhow!("lock: {e}"))?;
+        let mut stmt = db.prepare_cached(
+            "SELECT key FROM memories WHERE episode_id=?1
+             UNION ALL SELECT m.key FROM memory_sessions ms JOIN memories m ON m.id=ms.memory_id
+                       WHERE ms.session_id=?1
+             UNION ALL SELECT source_key FROM consolidation_edges",
+        )?;
+        let rows = stmt.query_map([session.filter(|s| !s.trim().is_empty())], |r| r.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+}
+
 fn connection_cutoff(before: chrono::DateTime<chrono::Utc>) -> String {
     before.format("%Y-%m-%d %H:%M:%S%.9f").to_string()
 }
 
 impl SqliteStore {
+    /// When the current text of each memory was observed, by ID. This is
+    /// later than `created_at` once a memory was corrected.
+    pub fn observed_at(&self, ids: &[&str]) -> anyhow::Result<HashMap<String, String>> {
+        let conn = self.read_conn();
+        let conn = conn.lock().map_err(|e| anyhow::anyhow!("lock: {e}"))?;
+        let mut stmt = conn.prepare_cached(&format!(
+            "SELECT m.id, {} FROM memories m WHERE m.id IN (SELECT value FROM json_each(?1))",
+            self.observation_time()
+        ))?;
+        let rows = stmt.query_map([serde_json::to_string(ids)?], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     /// Rank current versions by distinct, committed uses with the anchor.
     /// The conversation, anchor and companion must all be visible. Old
     /// unversioned deliveries remain in the ledger but cannot prove a link.

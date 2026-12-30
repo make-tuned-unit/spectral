@@ -263,7 +263,7 @@ const BUSY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 // still holds an outcome index, which would visit every 'used' member in
 // the entire feedback history.
 const RECORD_TURN_USAGE: &str = "INSERT INTO retrieval_events
-        (query_hash, timestamp, memory_ids_json, method, wing, session_id)
+        (query_hash, timestamp, memory_ids_json, method, wing, session_id, scope_rank)
      SELECT COALESCE(query_hash, ''), ?2,
         (SELECT json_group_array(memory_id) FROM (
             SELECT memory_id FROM turn_members
@@ -272,7 +272,8 @@ const RECORD_TURN_USAGE: &str = "INSERT INTO retrieval_events
         ?3 || policy,
         (SELECT m.wing FROM turn_members t JOIN memories m ON m.id = t.memory_id
          WHERE t.occurrence_id = ?1 AND t.rank = 0),
-        session_id
+        session_id,
+        (SELECT scope_rank FROM turn_members WHERE occurrence_id=?1 LIMIT 1)
      FROM turn_events WHERE occurrence_id = ?1";
 
 // These are external-content FTS tables. Changes to density, signatures,
@@ -994,7 +995,8 @@ impl SqliteStore {
                 wing           TEXT NOT NULL,
                 summary_preview TEXT,
                 created_at     TEXT NOT NULL DEFAULT (datetime('now')),
-                updated_at     TEXT NOT NULL DEFAULT (datetime('now'))
+                updated_at     TEXT NOT NULL DEFAULT (datetime('now')),
+                audience       INTEGER DEFAULT NULL
             );
             CREATE INDEX IF NOT EXISTS idx_episodes_started_at ON episodes(started_at);
             -- Both lookup on ingest and per-wing listing use this order.
@@ -1107,6 +1109,12 @@ impl SqliteStore {
                  CREATE INDEX IF NOT EXISTS idx_memories_episode_id ON memories(episode_id);",
             )?;
         }
+        if conn
+            .prepare("SELECT audience FROM episodes LIMIT 0")
+            .is_err()
+        {
+            conn.execute_batch("ALTER TABLE episodes ADD COLUMN audience INTEGER DEFAULT NULL")?;
+        }
 
         // retrieval_events table (recall→recognition feedback loop)
         conn.execute_batch(
@@ -1117,7 +1125,8 @@ impl SqliteStore {
                 memory_ids_json TEXT NOT NULL,
                 method          TEXT NOT NULL,
                 wing            TEXT,
-                question_type   TEXT
+                question_type   TEXT,
+                scope_rank      INTEGER
             );
             CREATE INDEX IF NOT EXISTS idx_retrieval_events_ts
                 ON retrieval_events(timestamp);
@@ -1402,6 +1411,13 @@ impl SqliteStore {
                  INSERT INTO co_retrieval_state VALUES (1);",
             )?;
             tx.commit()?;
+        }
+
+        if conn
+            .prepare("SELECT scope_rank FROM retrieval_events LIMIT 0")
+            .is_err()
+        {
+            conn.execute_batch("ALTER TABLE retrieval_events ADD COLUMN scope_rank INTEGER")?;
         }
 
         // session_id column on retrieval_events
@@ -2269,28 +2285,38 @@ fn join_session(conn: &Connection, memory_id: &str, session_id: &str) -> anyhow:
     Ok(peers as usize)
 }
 
+/// The widest visibility saved into episode `e`, as a rank. Episodes from
+/// before the column was added take it from their members.
+const EPISODE_AUDIENCE: &str = "COALESCE(e.audience,
+    (SELECT MAX(CASE visibility WHEN 'team' THEN 1 WHEN 'org' THEN 2 WHEN 'public' THEN 3 ELSE 0 END)
+       FROM memories WHERE episode_id = e.id), 0)";
+
 /// [`MemoryStore::join_episode`] in one statement, so concurrent saves into
-/// one episode all count.
+/// one episode all count. A save that fewer readers may see than an earlier
+/// one leaves the end of the episode where it is.
 fn join_episode(conn: &Connection, join: &EpisodeJoin) -> anyhow::Result<()> {
-    conn.prepare_cached(
-        "INSERT INTO episodes (id, started_at, ended_at, memory_count, wing, summary_preview,
-                               created_at, updated_at)
-         VALUES (?1, ?2, ?2, 1, ?3, ?4, datetime('now'), datetime('now'))
+    conn.prepare_cached(&format!(
+        "INSERT INTO episodes AS e (id, started_at, ended_at, memory_count, wing, summary_preview,
+                               created_at, updated_at, audience)
+         VALUES (?1, ?2, ?2, 1, ?3, ?4, datetime('now'), datetime('now'), ?6)
          ON CONFLICT(id) DO UPDATE SET
-            ended_at = excluded.ended_at,
-            memory_count = episodes.memory_count + 1,
+            ended_at = CASE WHEN ?6 >= {EPISODE_AUDIENCE} THEN excluded.ended_at ELSE e.ended_at END,
+            wing = CASE WHEN ?6 > {EPISODE_AUDIENCE} THEN excluded.wing ELSE e.wing END,
+            audience = MAX(?6, {EPISODE_AUDIENCE}),
+            memory_count = e.memory_count + 1,
             summary_preview = CASE
-                WHEN ?5 > 0.5 AND episodes.summary_preview IS NOT NULL
-                 AND (length(CAST(episodes.summary_preview AS BLOB)) < 10 OR ?5 > 0.8)
-                THEN excluded.summary_preview ELSE episodes.summary_preview END,
-            updated_at = datetime('now')",
-    )?
+                WHEN ?5 > 0.5 AND e.summary_preview IS NOT NULL
+                 AND (length(CAST(e.summary_preview AS BLOB)) < 10 OR ?5 > 0.8)
+                THEN excluded.summary_preview ELSE e.summary_preview END,
+            updated_at = datetime('now')"
+    ))?
     .execute(params![
         join.id,
         join.at,
         join.wing,
         join.preview,
-        join.signal_score
+        join.signal_score,
+        visibility_rank(join.visibility)
     ])?;
     Ok(())
 }
@@ -2330,8 +2356,7 @@ impl SqliteStore {
     ) -> anyhow::Result<WriteOutcome> {
         let mut conn = self.conn.lock().map_err(|e| anyhow::anyhow!("lock: {e}"))?;
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        join_episode(&tx, extras.episode)?;
-        let outcome = write_memory_in_tx(&tx, memory, fingerprints)?;
+        let outcome = write_with_episode(&tx, memory, fingerprints, Some(extras.episode))?;
         // An imported row keeps its own ID, so find the row by key.
         type Stored = (String, Option<String>, Option<String>, String);
         let (id, hash, created_at, visibility): Stored = tx
@@ -2372,6 +2397,15 @@ fn write_memory_in_tx(
     memory: &Memory,
     fingerprints: &[Fingerprint],
 ) -> anyhow::Result<WriteOutcome> {
+    write_with_episode(tx, memory, fingerprints, None)
+}
+
+fn write_with_episode(
+    tx: &rusqlite::Transaction<'_>,
+    memory: &Memory,
+    fingerprints: &[Fingerprint],
+    episode: Option<&EpisodeJoin>,
+) -> anyhow::Result<WriteOutcome> {
     // Compute content hash of incoming content.
     let incoming_hash = blake3::hash(memory.content.as_bytes()).to_hex().to_string();
 
@@ -2398,6 +2432,24 @@ fn write_memory_in_tx(
         })
         .optional()?;
 
+    // The retained audience on an edit can be narrower than the supplied
+    // label. A byte-identical retry doesn't join a new episode at all.
+    // Do this before the write so legacy rows still see the prior members.
+    if let Some(join) = episode {
+        match &existing {
+            Some((_, revision, _, _)) if revision == &incoming_hash => {}
+            Some((_, _, _, stored)) if *stored != join.visibility => {
+                join_episode(
+                    tx,
+                    &EpisodeJoin {
+                        visibility: *stored,
+                        ..join.clone()
+                    },
+                )?;
+            }
+            _ => join_episode(tx, join)?,
+        }
+    }
     let outcome = match existing {
         None => {
             // Include the episode in the insert so the row and episode
@@ -2531,6 +2583,42 @@ impl SqliteStore {
 pub type DeliveryWrite = Pin<Box<dyn Future<Output = anyhow::Result<()>> + Send + 'static>>;
 
 impl SqliteStore {
+    /// Keep the owner's event intact. Scope applies when publishing a
+    /// shared pair, as it does when reinforcing one shared note.
+    pub fn log_scoped_retrieval(
+        &self,
+        event: &RetrievalEvent,
+        reader: spectral_core::visibility::Visibility,
+    ) -> DeliveryWrite {
+        let query_hash = event.query_hash.clone();
+        let timestamp = event.timestamp.clone();
+        let memory_ids_json = event.memory_ids_json.clone();
+        let method = event.method.clone();
+        let wing = event.wing.clone();
+        let question_type = event.question_type.clone();
+        let session_id = event.session_id.clone();
+        let conn = self.conn.clone();
+
+        Box::pin(async move {
+            let conn = conn.lock().map_err(|e| anyhow::anyhow!("lock: {e}"))?;
+            conn.execute(
+                "INSERT INTO retrieval_events \
+                    (query_hash, timestamp, memory_ids_json, method, wing, question_type, session_id, scope_rank) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                params![
+                    query_hash,
+                    timestamp,
+                    memory_ids_json,
+                    method,
+                    wing,
+                    question_type,
+                    session_id, visibility_rank(reader)
+                ],
+            )?;
+            Ok(())
+        })
+    }
+
     /// Persist the optional observation fingerprint in the very same transaction
     /// as delivery. Plain turns carry no fingerprint. The current source
     /// versions are captured when this method is called, even if the
@@ -3035,8 +3123,10 @@ impl MemoryStore for SqliteStore {
         &'a self,
         keys: &'a [String],
         strength: f64,
+        reader: spectral_core::visibility::Visibility,
     ) -> Pin<Box<dyn Future<Output = anyhow::Result<usize>> + Send + 'a>> {
         let keys: Vec<String> = keys.to_vec();
+        let reader = visibility_rank(reader);
         let conn = self.conn.clone();
 
         Box::pin(async move {
@@ -3056,14 +3146,15 @@ impl MemoryStore for SqliteStore {
 
                 // One UPDATE per chunk. Same MIN(+strength, 1.0) semantics.
                 let sql = format!(
-                    "UPDATE memories SET
+                    "UPDATE memories AS m SET
                         signal_score = MIN(signal_score + ?, 1.0),
                         last_reinforced_at = datetime('now'),
                         updated_at = datetime('now')
-                     WHERE key IN ({placeholders})"
+                     WHERE {VIS_RANK_SQL} <= ? AND key IN ({placeholders})"
                 );
-                let mut params: Vec<&dyn rusqlite::ToSql> = Vec::with_capacity(chunk.len() + 1);
+                let mut params: Vec<&dyn rusqlite::ToSql> = Vec::with_capacity(chunk.len() + 2);
                 params.push(&strength);
+                params.push(&reader);
                 for k in chunk {
                     params.push(k);
                 }
@@ -3384,10 +3475,14 @@ impl MemoryStore for SqliteStore {
                 receipt.episodes += dropped;
                 if dropped == 0 {
                     tx.execute(
-                        "UPDATE episodes SET
-                            memory_count = (SELECT COUNT(*) FROM memories WHERE episode_id = ?1),
-                            updated_at = datetime('now')
-                         WHERE id = ?1",
+                        &format!(
+                            "UPDATE episodes SET
+                                (memory_count, audience) =
+                                    (SELECT COUNT(*), MAX({VIS_RANK_SQL}) FROM memories m
+                                      WHERE m.episode_id = ?1),
+                                updated_at = datetime('now')
+                             WHERE id = ?1"
+                        ),
                         params![ep],
                     )?;
                 }
@@ -3474,19 +3569,22 @@ impl MemoryStore for SqliteStore {
         &self,
         wing: &str,
         since: &str,
+        visibility: spectral_core::visibility::Visibility,
     ) -> Pin<Box<dyn Future<Output = anyhow::Result<Option<Episode>>> + Send + '_>> {
         let wing = wing.to_string();
         let since = since.to_string();
+        let audience = visibility_rank(visibility);
         let conn = self.read_conn();
         Box::pin(async move {
             let conn = conn.lock().map_err(|e| anyhow::anyhow!("lock: {e}"))?;
-            let mut stmt = conn.prepare_cached(
+            let mut stmt = conn.prepare_cached(&format!(
                 "SELECT id, started_at, ended_at, memory_count, wing, summary_preview
-                 FROM episodes WHERE wing = ?1 AND ended_at > ?2
-                 ORDER BY ended_at DESC, id LIMIT 1",
-            )?;
+                 FROM episodes e WHERE wing = ?1 AND ended_at > ?2
+                   AND (?3 = 0 OR {EPISODE_AUDIENCE} >= ?3)
+                 ORDER BY ended_at DESC, id LIMIT 1"
+            ))?;
             let episode = stmt
-                .query_row(params![wing, since], |row| {
+                .query_row(params![wing, since, audience], |row| {
                     Ok(Episode {
                         id: row.get(0)?,
                         started_at: row.get(1)?,
@@ -3867,17 +3965,23 @@ impl MemoryStore for SqliteStore {
                     "UPDATE turn_members SET outcome = ?1 \
                      WHERE occurrence_id = ?2 AND memory_key = ?3",
                 )?;
-                let mut reinforce = tx.prepare_cached(
-                    "UPDATE memories SET \
-                        signal_score = MIN(1.0, signal_score + ?1), \
+                let delivered = "SELECT 1 FROM turn_members t WHERE t.occurrence_id = ?2
+                        AND t.memory_key = m.key AND t.memory_id = m.id
+                        AND t.delivered_hash = m.content_hash";
+                // Everyone who may read a memory shares its score. A use in
+                // a narrower scope stays in the ledger, which knows the scope.
+                let mut reinforce = tx.prepare_cached(&format!(
+                    "UPDATE memories AS m SET \
+                        signal_score = MIN(1.0, signal_score + ?3), \
                         last_reinforced_at = datetime('now'), \
                         updated_at = datetime('now') \
-                     WHERE key = ?2 AND EXISTS (
-                        SELECT 1 FROM turn_members t WHERE t.occurrence_id = ?3
-                        AND t.memory_key = memories.key AND t.memory_id = memories.id
-                        AND t.delivered_hash = memories.content_hash
-                     )",
-                )?;
+                     WHERE m.key = ?1 AND EXISTS (
+                        {delivered} AND COALESCE(t.scope_rank, 0) >= {VIS_RANK_SQL})"
+                ))?;
+                let mut verified = tx.prepare_cached(&format!(
+                    "SELECT EXISTS (SELECT 1 FROM memories m
+                                     WHERE m.key = ?1 AND EXISTS ({delivered}))"
+                ))?;
                 for (memory_key, outcome) in &outcomes {
                     let n = set_outcome.execute(params![
                         outcome.as_str(),
@@ -3895,11 +3999,14 @@ impl MemoryStore for SqliteStore {
                     // entire commit if that version is no longer verifiable.
                     if matches!(outcome, crate::LedgerOutcome::Used) {
                         let reinforced = reinforce.execute(params![
-                            reinforce_strength,
                             memory_key,
-                            occurrence_id
+                            occurrence_id,
+                            reinforce_strength
                         ])?;
-                        if reinforced != 1 {
+                        if reinforced != 1
+                            && !verified
+                                .query_row(params![memory_key, occurrence_id], |r| r.get(0))?
+                        {
                             anyhow::bail!(
                                 "cannot verify delivered version of {memory_key:?} in turn {occurrence_id}"
                             );
@@ -4008,33 +4115,7 @@ impl MemoryStore for SqliteStore {
         &self,
         event: &RetrievalEvent,
     ) -> Pin<Box<dyn Future<Output = anyhow::Result<()>> + Send + '_>> {
-        let query_hash = event.query_hash.clone();
-        let timestamp = event.timestamp.clone();
-        let memory_ids_json = event.memory_ids_json.clone();
-        let method = event.method.clone();
-        let wing = event.wing.clone();
-        let question_type = event.question_type.clone();
-        let session_id = event.session_id.clone();
-        let conn = self.conn.clone();
-
-        Box::pin(async move {
-            let conn = conn.lock().map_err(|e| anyhow::anyhow!("lock: {e}"))?;
-            conn.execute(
-                "INSERT INTO retrieval_events \
-                    (query_hash, timestamp, memory_ids_json, method, wing, question_type, session_id) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-                params![
-                    query_hash,
-                    timestamp,
-                    memory_ids_json,
-                    method,
-                    wing,
-                    question_type,
-                    session_id
-                ],
-            )?;
-            Ok(())
-        })
+        self.log_scoped_retrieval(event, spectral_core::visibility::Visibility::Private)
     }
 
     fn count_retrieval_events(
@@ -4365,52 +4446,58 @@ impl MemoryStore for SqliteStore {
             // signals, so an evaluation of outcome-credited co-retrieval run
             // over the union cannot be interpreted: the far denser exposure
             // rows dominate the counts and dilute the effect being measured.
-            let events: Vec<String> = if method_prefixes.is_empty() {
-                let mut stmt = conn.prepare("SELECT memory_ids_json FROM retrieval_events")?;
-                let rows = stmt
-                    .query_map([], |row| row.get::<_, String>(0))?
-                    .filter_map(|r| r.ok())
-                    .collect();
-                drop(stmt);
-                rows
-            } else {
-                let clause = method_prefixes
-                    .iter()
-                    .map(|_| "method LIKE ?")
-                    .collect::<Vec<_>>()
-                    .join(" OR ");
-                let sql = format!("SELECT memory_ids_json FROM retrieval_events WHERE {clause}");
-                let patterns: Vec<String> =
-                    method_prefixes.iter().map(|p| format!("{p}%")).collect();
-                let mut stmt = conn.prepare(&sql)?;
-                let rows = stmt
-                    .query_map(rusqlite::params_from_iter(patterns.iter()), |row| {
-                        row.get::<_, String>(0)
-                    })?
-                    .filter_map(|r| r.ok())
-                    .collect();
-                drop(stmt);
-                rows
-            };
-
-            // Aggregate co-retrieval counts
-            let mut pair_counts: std::collections::HashMap<(String, String), i64> =
-                std::collections::HashMap::new();
-
-            for json in &events {
-                let ids: Vec<String> = match serde_json::from_str(json) {
-                    Ok(v) => v,
-                    Err(_) => continue,
-                };
-                // Generate all pairs (i, j) where i < j lexicographically
-                for i in 0..ids.len() {
-                    for j in (i + 1)..ids.len() {
-                        let (a, b) = if ids[i] < ids[j] {
-                            (ids[i].clone(), ids[j].clone())
-                        } else {
-                            (ids[j].clone(), ids[i].clone())
-                        };
-                        *pair_counts.entry((a, b)).or_insert(0) += 1;
+            let mut sql = String::from("SELECT memory_ids_json, scope_rank FROM retrieval_events");
+            if !method_prefixes.is_empty() {
+                sql.push_str(" WHERE ");
+                sql.push_str(&vec!["method LIKE ?"; method_prefixes.len()].join(" OR "));
+            }
+            let patterns = method_prefixes.iter().map(|p| format!("{p}%"));
+            let mut pair_counts = std::collections::HashMap::<(String, String), i64>::new();
+            {
+                // Stream the event log instead of allocating a copy of every
+                // JSON array. Unlabelled reports carry no proof of permission
+                // to raise a public pair's score.
+                let mut events = conn.prepare(&sql)?;
+                let mut rows = events.query(rusqlite::params_from_iter(patterns))?;
+                let mut ranks = std::collections::HashMap::<String, i64>::new();
+                let mut scanned = false;
+                while let Some(row) = rows.next()? {
+                    let json = row.get_ref(0)?.as_str()?;
+                    let Ok(ids) = serde_json::from_str::<Vec<String>>(json) else {
+                        continue;
+                    };
+                    if ids.len() < 2 {
+                        continue;
+                    }
+                    let scope = row.get::<_, Option<i64>>(1)?.unwrap_or(0);
+                    if !scanned && scope < 3 {
+                        let mut visible = conn.prepare(&format!(
+                            "SELECT id, {VIS_RANK_SQL} FROM memories m WHERE m.visibility IN ('team','org','public')"
+                        ))?;
+                        let mut members = visible.query([])?;
+                        while let Some(member) = members.next()? {
+                            ranks.insert(member.get(0)?, member.get(1)?);
+                        }
+                        scanned = true;
+                    }
+                    // Anyone who sees both endpoints can see their edge.
+                    // Its audience is therefore the narrower of the two.
+                    let wider: Vec<_> = ids
+                        .iter()
+                        .map(|id| scope < 3 && ranks.get(id).is_some_and(|r| *r > scope))
+                        .collect();
+                    for (i, left) in ids.iter().enumerate() {
+                        for (j, right) in ids.iter().enumerate().skip(i + 1) {
+                            if wider[i] && wider[j] {
+                                continue;
+                            }
+                            let pair = if left < right {
+                                (left.clone(), right.clone())
+                            } else {
+                                (right.clone(), left.clone())
+                            };
+                            *pair_counts.entry(pair).or_default() += 1;
+                        }
                     }
                 }
             }
@@ -6143,7 +6230,14 @@ mod tests {
         };
         store.write_episode(&ep).await.unwrap();
 
-        let found = store.find_recent_episode("general", &since).await.unwrap();
+        let found = store
+            .find_recent_episode(
+                "general",
+                &since,
+                spectral_core::visibility::Visibility::Private,
+            )
+            .await
+            .unwrap();
         assert!(found.is_some());
         assert_eq!(found.unwrap().id, "ep-recent");
     }
@@ -6174,7 +6268,14 @@ mod tests {
         };
         store.write_episode(&ep).await.unwrap();
 
-        let found = store.find_recent_episode("general", &since).await.unwrap();
+        let found = store
+            .find_recent_episode(
+                "general",
+                &since,
+                spectral_core::visibility::Visibility::Private,
+            )
+            .await
+            .unwrap();
         assert!(found.is_none());
     }
 
@@ -8380,6 +8481,7 @@ mod tests {
             .reinforce_batch(
                 &["a".into(), "b".into(), "hot".into(), "missing".into()],
                 0.01,
+                spectral_core::visibility::Visibility::Private,
             )
             .await
             .unwrap();
@@ -8409,7 +8511,13 @@ mod tests {
         );
 
         // Empty batch is a no-op, not an error.
-        assert_eq!(store.reinforce_batch(&[], 0.01).await.unwrap(), 0);
+        assert_eq!(
+            store
+                .reinforce_batch(&[], 0.01, spectral_core::visibility::Visibility::Private)
+                .await
+                .unwrap(),
+            0
+        );
     }
 
     #[tokio::test]
@@ -8422,7 +8530,10 @@ mod tests {
             insert_memory_with_key(&store, &format!("k{i}"), 0.20);
         }
         let keys: Vec<String> = (0..2000).map(|i| format!("k{i}")).collect();
-        let updated = store.reinforce_batch(&keys, 0.01).await.unwrap();
+        let updated = store
+            .reinforce_batch(&keys, 0.01, spectral_core::visibility::Visibility::Private)
+            .await
+            .unwrap();
         assert_eq!(updated, 2000, "every key reinforced across chunks");
         assert!((score_of(&store, "k0") - 0.21).abs() < 1e-9);
         assert!((score_of(&store, "k1999") - 0.21).abs() < 1e-9);
@@ -9323,7 +9434,11 @@ mod tests {
             }
 
             let recent = store
-                .find_recent_episode("w", "2026-01-01 00:00:00")
+                .find_recent_episode(
+                    "w",
+                    "2026-01-01 00:00:00",
+                    spectral_core::visibility::Visibility::Private,
+                )
                 .await
                 .unwrap()
                 .expect("an episode matches");
