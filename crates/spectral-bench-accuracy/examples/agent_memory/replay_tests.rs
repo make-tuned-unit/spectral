@@ -37,6 +37,7 @@ fn make(root: &Path, task: Task, events: &[Vec<(&str, &str)>], q: Value) -> Resu
         output: root.join("results.jsonl"),
         run: Run::Both,
         no_vectors: true,
+        prefix_vectors: None,
         iteration: 0,
         trace: None,
         follow_up_checks: false,
@@ -635,5 +636,128 @@ fn workflow_cue_benchmark_distinguishes_absence_and_never_writes_the_terms() -> 
     assert!(rows[2]["witness"].is_null());
     assert!(run(&args).is_err());
     assert_eq!(fs::read_to_string(&args.output)?, contents);
+    Ok(())
+}
+
+#[test]
+fn context_uses_first_transition_per_run_and_keeps_unseen_paths_empty() -> Result<()> {
+    let d = tempfile::tempdir()?;
+    let mut args = make(
+        d.path(),
+        Task::WorkflowContext,
+        &[
+            vec![
+                ("observation", "alpha"),
+                ("action", "read"),
+                ("action", "advance"),
+                ("action", "read"),
+                ("action", "later"),
+            ],
+            vec![
+                ("observation", "beta"),
+                ("action", "read"),
+                ("action", "back"),
+            ],
+            vec![("observation", "alpha"), ("action", "read")],
+        ],
+        json!({"key":"q","text":"alpha","events":[["observation","alpha"],["action","read"]]}),
+    )?;
+    run(&args)?;
+    let raw = fs::read_to_string(&args.output)?;
+    for word in ["alpha", "advance", "back", "later"] {
+        assert!(!raw.contains(word));
+    }
+    let first: Value = serde_json::from_str(&raw)?;
+    let choices = first["entries"].as_array().unwrap();
+    let keys: HashSet<_> = choices
+        .iter()
+        .map(|pair| pair[0].as_str().unwrap())
+        .collect();
+    assert_eq!(keys, HashSet::from(["0-2", "1-2"]));
+    assert!(
+        (choices
+            .iter()
+            .map(|pair| pair[1].as_f64().unwrap())
+            .sum::<f64>()
+            - 1.)
+            .abs()
+            < 1e-6
+    );
+    assert!(run(&args).is_err());
+    assert_eq!(fs::read_to_string(&args.output)?, raw);
+    let mut queries = fs::OpenOptions::new()
+        .append(true)
+        .open(args.inputs.join("queries.jsonl"))?;
+    writeln!(
+        queries,
+        "{}",
+        json!({"key":"bad","text":"","events":[["action","alien"],["action","read"]]})
+    )?;
+    writeln!(
+        queries,
+        "{}",
+        json!({"key":"done","text":"","events":[["action","later"]]})
+    )?;
+    writeln!(
+        queries,
+        "{}",
+        json!({"key":"after","text":"never before","events":[["observation","never before"],["action","read"]]})
+    )?;
+    args.output = d.path().join("again.jsonl");
+    run(&args)?;
+    let rows: Vec<Value> = read(&args.output)?;
+    assert_eq!(rows[0], first);
+    assert_eq!(rows[1]["entries"], json!([]));
+    assert_eq!(rows[2]["entries"], json!([]));
+    assert_eq!(rows[3]["entries"].as_array().unwrap().len(), 2);
+    Ok(())
+}
+
+#[test]
+fn identical_embedding_text_never_lets_a_query_change_training_features() -> Result<()> {
+    let d = tempfile::tempdir()?;
+    let mut args = make(
+        d.path(),
+        Task::WorkflowContext,
+        &[
+            vec![("observation", "same"), ("action", "one")],
+            vec![("observation", "other"), ("action", "two")],
+        ],
+        json!({"key":"q","text":"same","events":[["observation","same"]]}),
+    )?;
+    args.no_vectors = false;
+    let write_vectors = |name: &str, axes: &[usize]| -> Result<()> {
+        let path = args.inputs.join(name);
+        let mut f = File::create(path.with_extension("vectors"))?;
+        f.write_all(b"SPMINI01")?;
+        f.write_all(&384u32.to_le_bytes())?;
+        f.write_all(&(axes.len() as u64).to_le_bytes())?;
+        f.write_all(blake3::hash(&fs::read(path)?).as_bytes())?;
+        for &axis in axes {
+            for i in 0..384 {
+                f.write_all(&f32::from(i == axis).to_le_bytes())?;
+            }
+        }
+        Ok(())
+    };
+    write_vectors("decisions.jsonl", &[0, 1])?;
+    write_vectors("queries.jsonl", &[1])?;
+    run(&args)?;
+    let first: Vec<Value> = read(&args.output)?;
+    assert_eq!(first[0]["entries"][0][0], "1-1");
+    args.prefix_vectors = Some(args.inputs.join("decisions.jsonl"));
+    args.output = d.path().join("exact.jsonl");
+    run(&args)?;
+    let exact: Vec<Value> = read(&args.output)?;
+    assert_eq!(exact[0]["entries"][0][0], "0-1");
+    args.output = d.path().join("reject.jsonl");
+    let mut bank = fs::OpenOptions::new()
+        .append(true)
+        .open(args.inputs.join("decisions.jsonl"))?;
+    writeln!(bank, "{}", json!({"key":"extra","text":"same"}))?;
+    assert!(run(&args).is_err());
+    write_vectors("decisions.jsonl", &[0, 1, 1])?;
+    assert!(run(&args).is_err());
+    assert!(!args.output.exists());
     Ok(())
 }

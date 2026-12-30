@@ -16,6 +16,9 @@ The [workflow review study](WORKFLOW_REVIEW.md) checks repeated actions
 in five training folds. It measures the cost of explaining a decision,
 which alternatives have historical support and how many mistakes an agent
 can flag for a fixed amount of review.
+The [first-choice replay](WORKFLOW_FIRST.md) measures what happens when
+the same three sources are put in a different order. It reports both
+individual decisions and conversations where every action matched.
 
 ## What is ready to use
 

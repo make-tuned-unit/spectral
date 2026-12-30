@@ -1,0 +1,173 @@
+{
+  "hashes": [
+    "4213c2015a0fade700a2abb8d46aea26f52e5064dc5447a0cb13b76d777fce83",
+    "1dd01d7f65880e9050abf4fea0f8238a32b3e9aa522a480dd96fb41e12df13e4",
+    "c7cf269d7d84674eb4dbe93eb7ba1e646d25ba77b805295111e89911ce12a60b",
+    "cd2836ef172e8ed4ae8c4b3124168420b7287e066c66040364a0dc19a587ce6c",
+    "4ca1f0e46e4eca1331a1ca249bc5da81cf8551d63668e0b6c30fcbe59d305b61"
+  ],
+  "results": {
+    "after_repeat": {
+      "changed": 95,
+      "correct": {
+        "context": 534,
+        "labeled": 540,
+        "logistic": 515,
+        "selected": 546
+      },
+      "decisions": 895,
+      "displaced": 0,
+      "episodes": 624,
+      "missing": 35,
+      "original_top3": 696,
+      "promoted_outside": 0,
+      "recovered": 0,
+      "recovered_first": 0,
+      "top3": 696
+    },
+    "all": {
+      "changed": 1049,
+      "correct": {
+        "context": 25190,
+        "labeled": 25173,
+        "logistic": 24970,
+        "selected": 25320
+      },
+      "decisions": 29190,
+      "displaced": 0,
+      "episodes": 8034,
+      "missing": 175,
+      "original_top3": 27474,
+      "promoted_outside": 0,
+      "recovered": 0,
+      "recovered_first": 0,
+      "top3": 27474
+    },
+    "consecutive": {
+      "changed": 393,
+      "correct": {
+        "context": 4244,
+        "labeled": 4229,
+        "logistic": 4132,
+        "selected": 4272
+      },
+      "decisions": 5601,
+      "displaced": 0,
+      "episodes": 3671,
+      "missing": 76,
+      "original_top3": 4931,
+      "promoted_outside": 0,
+      "recovered": 0,
+      "recovered_first": 0,
+      "top3": 4931
+    },
+    "new": {
+      "changed": 890,
+      "correct": {
+        "context": 24612,
+        "labeled": 24651,
+        "logistic": 24493,
+        "selected": 24759
+      },
+      "decisions": 27933,
+      "displaced": 0,
+      "episodes": 8034,
+      "missing": 149,
+      "original_top3": 26626,
+      "promoted_outside": 0,
+      "recovered": 0,
+      "recovered_first": 0,
+      "top3": 26626
+    },
+    "repeat": {
+      "changed": 159,
+      "correct": {
+        "context": 578,
+        "labeled": 522,
+        "logistic": 477,
+        "selected": 561
+      },
+      "decisions": 1257,
+      "displaced": 0,
+      "episodes": 874,
+      "missing": 26,
+      "original_top3": 848,
+      "promoted_outside": 0,
+      "recovered": 0,
+      "recovered_first": 0,
+      "top3": 848
+    },
+    "return": {
+      "changed": 48,
+      "correct": {
+        "context": 126,
+        "labeled": 128,
+        "logistic": 128,
+        "selected": 129
+      },
+      "decisions": 367,
+      "displaced": 0,
+      "episodes": 250,
+      "missing": 26,
+      "original_top3": 190,
+      "promoted_outside": 0,
+      "recovered": 0,
+      "recovered_first": 0,
+      "top3": 190
+    },
+    "same": {
+      "changed": 111,
+      "correct": {
+        "context": 452,
+        "labeled": 394,
+        "logistic": 349,
+        "selected": 432
+      },
+      "decisions": 890,
+      "displaced": 0,
+      "episodes": 711,
+      "missing": 0,
+      "original_top3": 658,
+      "promoted_outside": 0,
+      "recovered": 0,
+      "recovered_first": 0,
+      "top3": 658
+    },
+    "start": {
+      "changed": 142,
+      "correct": {
+        "context": 7469,
+        "labeled": 7454,
+        "logistic": 7447,
+        "selected": 7480
+      },
+      "decisions": 8034,
+      "displaced": 0,
+      "episodes": 8034,
+      "missing": 4,
+      "original_top3": 7871,
+      "promoted_outside": 0,
+      "recovered": 0,
+      "recovered_first": 0,
+      "top3": 7871
+    },
+    "unseen_prefix": {
+      "changed": 189,
+      "correct": {
+        "context": 666,
+        "labeled": 670,
+        "logistic": 634,
+        "selected": 673
+      },
+      "decisions": 1339,
+      "displaced": 0,
+      "episodes": 583,
+      "missing": 87,
+      "original_top3": 902,
+      "promoted_outside": 0,
+      "recovered": 0,
+      "recovered_first": 0,
+      "top3": 902
+    }
+  }
+}

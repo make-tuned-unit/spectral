@@ -13,7 +13,7 @@ const HEADER: usize = 52;
 
 type Matrix = Vec<Vec<f32>>;
 
-fn load(path: &Path, n: usize) -> Result<Matrix> {
+pub(super) fn load(path: &Path, n: usize) -> Result<Matrix> {
     let file = std::fs::File::open(path.with_extension("vectors"))
         .with_context(|| format!("encode {} first", path.display()))?;
     ensure!(

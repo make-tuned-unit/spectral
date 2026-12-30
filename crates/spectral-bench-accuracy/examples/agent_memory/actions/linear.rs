@@ -7,7 +7,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::time::Instant;
 
 // The published training inventory fits in 32 lanes. Higher lanes stay zero.
-const WIDTH: usize = 32;
+pub(super) const WIDTH: usize = 32;
 type Row = Vec<(u32, f32)>;
 type Weights = [f32; WIDTH];
 const EPOCHS: usize = 24;
@@ -112,7 +112,7 @@ fn features(samples: &Samples, tokens: &[Vec<u32>]) -> Result<(Vec<Row>, usize)>
     Ok((rows, offset as usize))
 }
 
-fn probabilities(w: &[Weights], scale: f32, row: &Row, classes: usize) -> Weights {
+pub(super) fn probabilities(w: &[Weights], scale: f32, row: &Row, classes: usize) -> Weights {
     let mut logits = [0.0f32; WIDTH];
     for &(j, x) in row {
         let weights = &w[j as usize];
@@ -135,7 +135,12 @@ fn probabilities(w: &[Weights], scale: f32, row: &Row, classes: usize) -> Weight
     logits
 }
 
-fn fit(rows: &[Row], labels: &[usize], classes: usize, width: usize) -> Result<Vec<Weights>> {
+pub(super) fn fit(
+    rows: &[Row],
+    labels: &[usize],
+    classes: usize,
+    width: usize,
+) -> Result<Vec<Weights>> {
     ensure!(!labels.is_empty() && classes > 0 && classes <= WIDTH && rows.len() == labels.len());
     let mut weights = vec![[0.0; WIDTH]; width];
     let mut average = vec![[0.0; WIDTH]; width];

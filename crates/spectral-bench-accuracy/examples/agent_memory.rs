@@ -29,6 +29,8 @@ enum Task {
     Abcd,
     /// Time explanations on ABCD prefixes using the labeled workflow index.
     WorkflowCues,
+    /// Estimate the next action at each first matching historical position.
+    WorkflowContext,
     Reentry,
     /// Structural re-entry after consistently renumbering objects.
     Relabel,
@@ -56,6 +58,10 @@ struct Args {
     /// Omit all methods needing the optional shared offline encoder.
     #[arg(long)]
     no_vectors: bool,
+    /// WorkflowContext folds only. Look up frozen embeddings by exact observed
+    /// text in a shared decisions.jsonl bank. Never read action labels from it.
+    #[arg(long)]
+    prefix_vectors: Option<PathBuf>,
     /// Rotate the order of the paired location measurements.
     #[arg(long, default_value_t = 0)]
     iteration: usize,
@@ -245,6 +251,10 @@ fn run(args: &Args) -> Result<()> {
         !args.output.starts_with(&args.inputs),
         "write results outside inputs"
     );
+    ensure!(
+        args.prefix_vectors.is_none() || (args.task == Task::WorkflowContext && !args.no_vectors),
+        "prefix vectors require workflow-context with embeddings"
+    );
     let mut replay = Replay::open(&args.inputs)?;
     eprintln!(
         "{} records and {} queries",
@@ -270,6 +280,7 @@ fn run(args: &Args) -> Result<()> {
         Task::Mem2act | Task::Operations | Task::Transfer => documents::run(args, &mut replay)?,
         Task::Abcd => actions::run(args, &mut replay)?,
         Task::WorkflowCues => return actions::cues::measure(args, &replay),
+        Task::WorkflowContext => return actions::context::run(args, &replay),
         Task::Reentry | Task::Relabel => traces::run(args, &mut replay)?,
     }
     replay.save(&args.output)?;
