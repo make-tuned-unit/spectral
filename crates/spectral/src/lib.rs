@@ -123,23 +123,24 @@ pub use spectral_ingest::document::{
 pub use spectral_ingest::sqlite_store::encounter::{
     normalize_template, parameter_diffs, Continuation, ContinuationWitness, Continuations,
     ConversationHits, EpisodeComparison, EpisodeIndex, EpisodeReplay, FollowUp, FollowUpBasis,
-    LedgerOutcomeSummary, NormalizedObservation, ParameterRule, PatternContinuation,
-    PatternContinuations, PatternEnding, PatternEpisodeComparison, PatternFollowUp, PatternPath,
-    PatternReplay, PatternWitness, ReplayCheck, ReplayChoice, ReplayEnding, ReplayEpisode,
-    ReplayLocation, ReplayOutcome, ReplayPath, ReviewReference, RoutineEpisodeStep,
-    SituationOutcome, SituationVerdict, SituationWitnesses, SourceRank, StepVariation,
-    WorkflowBasis, WorkflowBranch, WorkflowComparison, WorkflowConfig, WorkflowCue, WorkflowCursor,
-    WorkflowEvent, WorkflowEvidence, WorkflowField, WorkflowIndex, WorkflowInfluence,
-    WorkflowRanking, WorkflowWitness,
+    FragmentEnding, FragmentPath, FragmentReplay, LedgerOutcomeSummary, NormalizedObservation,
+    ParameterRule, PatternContinuation, PatternContinuations, PatternEnding,
+    PatternEpisodeComparison, PatternFollowUp, PatternPath, PatternReplay, PatternWitness,
+    ReplayCheck, ReplayChoice, ReplayEnding, ReplayEpisode, ReplayLocation, ReplayOutcome,
+    ReplayPath, ReviewReference, RoutineEpisodeStep, SituationOutcome, SituationVerdict,
+    SituationWitnesses, SourceRank, StepVariation, WorkflowBasis, WorkflowBranch,
+    WorkflowComparison, WorkflowConfig, WorkflowCue, WorkflowCursor, WorkflowEvent,
+    WorkflowEvidence, WorkflowField, WorkflowIndex, WorkflowInfluence, WorkflowRanking,
+    WorkflowWitness,
 };
 pub use supersession::{SupersessionConfig, SupersessionReport};
 pub use temporal::{resolve_relative_dates, Certainty, ResolvedDate};
 
 pub use turn::{
-    detect_hit_conflicts, DeliveredHit, EpisodeEvidence, EvidenceTurn, HitConflict,
-    HitConflictKind, MemoryOutcome, ObservationPosition, OutcomeAdjustment, OutcomeReceipt,
-    RecognitionMap, TurnBudget, TurnPlan, TurnPolicyVersion, TurnReceipt, TurnRequest, TurnResult,
-    TurnTimings, WinnerAgreement,
+    detect_hit_conflicts, DeliveredHit, EpisodeEvidence, EvidenceTurn, FragmentMap,
+    FragmentObservation, FragmentRelation, HitConflict, HitConflictKind, MemoryOutcome,
+    ObservationPosition, OutcomeAdjustment, OutcomeReceipt, RecognitionMap, TurnBudget, TurnPlan,
+    TurnPolicyVersion, TurnReceipt, TurnRequest, TurnResult, TurnTimings, WinnerAgreement,
 };
 
 // `TurnRequest` carries a `RecognitionContext`, so it must be reachable from

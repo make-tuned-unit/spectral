@@ -147,6 +147,10 @@ Here an alignment is an ordered placement with bounded gaps. The check
 leaves the original verdicts and alternatives intact. A matching path
 alone cannot establish which action worked.
 
+When a log retained only some words of each observation, try the
+[fragment map](FRAGMENT_LOCATIONS.md). It keeps possible locations separate
+from byte-exact occurrences and flags conflicts on fixed records.
+
 ## Sharing the ordered history
 
 When `with_routine` accompanies `with_history`, `with_pattern_history` or

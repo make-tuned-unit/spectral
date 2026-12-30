@@ -2,7 +2,10 @@
 //! No winner, ranking decision or tentative routine lock prunes the replay.
 
 use super::{DeliveredHit, EvidenceTurn};
-use crate::{EncounterMemory, EpisodeReplay, RecognitionResult, ReplayPath, Verdict};
+use crate::{
+    EncounterMemory, EpisodeReplay, FragmentReplay, RecognitionConflict, RecognitionResult,
+    ReplayPath, Verdict,
+};
 
 /// Evidence for one live observation, in the original input order.
 #[derive(Debug, Clone, Copy)]
@@ -42,21 +45,47 @@ pub struct RecognitionMap<'a> {
     pub agreement: WinnerAgreement<'a>,
 }
 
+/// How much of the possible source was observed at this position.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FragmentRelation {
+    /// Several records fit. No single source was checked.
+    Ambiguous,
+    /// The fixed record matches the full observation byte for byte.
+    Verbatim,
+    /// Only the word subsequence was established. Check the full source.
+    Partial,
+    /// A known change survives the word match, for example an omitted negation.
+    Conflict(RecognitionConflict),
+}
+
+/// A source position and a comparison with its original text.
+#[derive(Debug, Clone, Copy)]
+pub struct FragmentObservation<'a> {
+    pub position: ObservationPosition<'a>,
+    pub relation: FragmentRelation,
+}
+
+/// Partial-text placements are possible locations only. Even a single
+/// location can contradict the observation. Check each relation before use.
+#[derive(Debug)]
+pub struct FragmentMap<'a> {
+    pub replay: FragmentReplay<'a>,
+    pub observations: Vec<FragmentObservation<'a>>,
+}
+
 impl EvidenceTurn {
-    /// Map fingerprint verdicts to exact occurrences without another lookup.
-    /// Requires turn history and a full byte-exact placement of the supplied
-    /// observations within the gap budget, just like [Self::replay].
-    /// Returns None when either is missing. This never uses the independent
-    /// routine stream as a substitute for the turn's own observations.
-    pub fn recognition_map(&self, max_skipped: usize) -> Option<RecognitionMap<'_>> {
-        let replay = self.replay(max_skipped)?;
-        let mut endings = replay.episodes.iter().flat_map(|run| &run.endings);
-        let first = endings.next()?;
+    fn positions<'a, I>(
+        &'a self,
+        mut endings: impl Iterator<Item = I>,
+    ) -> Option<Vec<ObservationPosition<'a>>>
+    where
+        I: Iterator<Item = Option<&'a EncounterMemory>>,
+    {
         let mut observations: Vec<_> = self
             .turn
             .recognition
             .iter()
-            .zip(first.fixed_records())
+            .zip(endings.next()?)
             .map(|(recognition, fixed)| ObservationPosition {
                 recognition,
                 fixed,
@@ -66,17 +95,13 @@ impl EvidenceTurn {
         // Each endpoint contributes its two extremal placements. Intersect
         // their fixed positions, never enumerate all combinations inside loops.
         for end in endings {
-            for (point, record) in observations.iter_mut().zip(end.fixed_records()) {
+            for (point, record) in observations.iter_mut().zip(end) {
                 if point.fixed.map(|r| &r.id) != record.map(|r| &r.id) {
                     point.fixed = None;
                 }
             }
         }
-        let mut winners = [None; 16];
-        let winners = &mut winners[..observations.len()];
-        let mut identified = false;
-        let mut forced = true;
-        for (point, slot) in observations.iter_mut().zip(winners.iter_mut()) {
+        for point in &mut observations {
             if let Some(record) = point.fixed {
                 point.delivered = self
                     .turn
@@ -85,6 +110,67 @@ impl EvidenceTurn {
                     .iter()
                     .find(|d| d.id == record.id);
             }
+        }
+        Some(observations)
+    }
+
+    /// Locate shortened turn observations on the verified routine catalogue.
+    /// Requires both history and a routine. Uses the original observations
+    /// even when the independent stream has moved. Only closed runs count.
+    /// Unlike [Self::recognition_map], this allows omitted words. It never
+    /// upgrades a verdict or adds a source to the receipt.
+    pub fn fragment_map(&self, max_skipped: usize) -> Option<FragmentMap<'_>> {
+        let history = self.history.as_ref()?;
+        let closed = history.closed.as_ref()?;
+        history.with_cues(|_, steps| {
+            // The turn's usual cue-filtered index can miss shortened endings.
+            let replay = closed.replay_fragments(steps, max_skipped)?;
+            let positions = self.positions(
+                replay
+                    .episodes
+                    .iter()
+                    .flat_map(|run| &run.endings)
+                    .map(|end| end.fixed_records()),
+            )?;
+            let observations = steps
+                .iter()
+                .zip(positions)
+                .map(|(&text, position)| {
+                    let relation = match position.fixed {
+                        None => FragmentRelation::Ambiguous,
+                        Some(row) if row.content == text => FragmentRelation::Verbatim,
+                        Some(row) => spectral_recognition::detect_conflict(text, &row.content)
+                            .map_or(FragmentRelation::Partial, FragmentRelation::Conflict),
+                    };
+                    FragmentObservation { position, relation }
+                })
+                .collect();
+            Some(FragmentMap {
+                replay,
+                observations,
+            })
+        })
+    }
+
+    /// Map fingerprint verdicts to exact occurrences without another lookup.
+    /// Requires turn history and a full byte-exact placement of the supplied
+    /// observations within the gap budget, just like [Self::replay].
+    /// Returns None when either is missing. This never uses the independent
+    /// routine stream as a substitute for the turn's own observations.
+    pub fn recognition_map(&self, max_skipped: usize) -> Option<RecognitionMap<'_>> {
+        let replay = self.replay(max_skipped)?;
+        let observations = self.positions(
+            replay
+                .episodes
+                .iter()
+                .flat_map(|run| &run.endings)
+                .map(|end| end.fixed_records()),
+        )?;
+        let mut winners = [None; 16];
+        let winners = &mut winners[..observations.len()];
+        let mut identified = false;
+        let mut forced = true;
+        for (point, slot) in observations.iter().zip(winners.iter_mut()) {
             if let Verdict::Recognized { memory_id } = &point.recognition.verdict {
                 identified = true;
                 *slot = Some(memory_id.as_str());

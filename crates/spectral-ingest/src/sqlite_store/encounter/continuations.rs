@@ -13,15 +13,16 @@ use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
 mod postings;
-use postings::{Literals, Patterns};
+use postings::{FragmentWords, Literals, Patterns};
 
 mod routine;
 pub use routine::RoutineHistory;
 
 mod replay;
 pub use replay::{
-    EpisodeReplay, ParameterRule, PatternEnding, PatternPath, PatternReplay, ReplayCheck,
-    ReplayChoice, ReplayEnding, ReplayEpisode, ReplayLocation, ReplayOutcome, ReplayPath,
+    EpisodeReplay, FragmentEnding, FragmentPath, FragmentReplay, ParameterRule, PatternEnding,
+    PatternPath, PatternReplay, ReplayCheck, ReplayChoice, ReplayEnding, ReplayEpisode,
+    ReplayLocation, ReplayOutcome, ReplayPath,
 };
 
 /// A concrete occurrence and its immediate visible successor in one episode.
@@ -250,11 +251,13 @@ pub struct EpisodeIndex {
     episodes: Vec<Vec<EncounterMemory>>,
     literals: Literals,
     patterns: OnceLock<Patterns>,
+    fragments: OnceLock<FragmentWords>,
 }
 
 impl EpisodeIndex {
     fn add(&mut self, events: Vec<EncounterMemory>) {
         self.patterns.take();
+        self.fragments.take();
         self.episodes.push(events);
         self.literals.append(&self.episodes);
     }

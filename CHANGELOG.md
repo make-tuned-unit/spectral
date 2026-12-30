@@ -293,6 +293,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Recognition & Adaptive Turns
 
+- Added [fragment replay](docs/FRAGMENT_LOCATIONS.md) for shortened
+  observations. The optional turn map shows historical positions,
+  competing placements and possible conflicts in the original text.
+  Exact recognition, delivery and feedback keep their existing rules.
+
 - Added [recognition maps](docs/LIVE_RUNS.md#locate-the-recognized-records).
   A turn can check whether independent fingerprint winners fit one ordered
   placement, locate records shared by every placement and show whether

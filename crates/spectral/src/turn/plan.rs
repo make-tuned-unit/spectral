@@ -141,7 +141,7 @@ pub struct EvidenceTurn {
     /// A frozen independent stream. Inspect its tentative position and exact
     /// replay separately. Neither contributes to the receipt.
     pub routine: Option<crate::RoutineEvidence>,
-    history: Option<EpisodeEvidence>,
+    pub(super) history: Option<EpisodeEvidence>,
 }
 
 /// Prior episodes for one fixed set of observations. A selective snapshot
@@ -149,6 +149,9 @@ pub struct EvidenceTurn {
 /// clearance and request a fresh one if the clock, data or session changes.
 pub struct EpisodeEvidence {
     index: Arc<EpisodeIndex>,
+    // Pin the verified closed runs even when exact history needs a
+    // separate prefix lookup. A caller can move the public routine report.
+    pub(super) closed: Option<Arc<EpisodeIndex>>,
     observations: Vec<String>,
     includes_patterns: bool,
 }
@@ -175,10 +178,11 @@ impl EpisodeEvidence {
             ));
         }
         let cue = steps[steps.len() - 1];
-        let (index, includes_patterns) = match source {
+        let (index, includes_patterns, closed) = match source {
             EpisodeRead::Inspect => (
                 Arc::new(brain.inner.episodes_for_pattern(visibility, ctx, cue)?),
                 true,
+                None,
             ),
             EpisodeRead::Turn { patterns, verified } => {
                 // Reuse the records, never the tracker’s live cues or lock.
@@ -191,17 +195,25 @@ impl EpisodeEvidence {
                             .episode_prefixes(visibility, ctx, cue, patterns)?,
                     ),
                 };
-                (index, patterns)
+                (
+                    index,
+                    patterns,
+                    verified.map(crate::RoutineEvidence::closed_index),
+                )
             }
         };
         Ok(Self {
             index,
+            closed,
             observations: steps.iter().map(|s| (*s).to_owned()).collect(),
             includes_patterns,
         })
     }
 
-    fn with_cues<'a, T>(&'a self, inspect: impl FnOnce(&'a EpisodeIndex, &[&str]) -> T) -> T {
+    pub(super) fn with_cues<'a, T>(
+        &'a self,
+        inspect: impl FnOnce(&'a EpisodeIndex, &[&str]) -> T,
+    ) -> T {
         let mut cues = [""; 16];
         for (cue, text) in cues.iter_mut().zip(&self.observations) {
             *cue = text.as_str();

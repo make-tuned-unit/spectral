@@ -2,6 +2,9 @@
 //! stream. No outcome, score or fingerprint participates in alignment.
 //! Each endpoint is stored once, even if many paths lead to it.
 
+mod fragments;
+pub use fragments::{FragmentEnding, FragmentPath, FragmentReplay};
+
 mod pattern;
 pub use pattern::{ParameterRule, PatternEnding, PatternPath, PatternReplay};
 
@@ -145,7 +148,7 @@ impl<'a> ReplayEnding<'a> {
     /// Consume this lazily. A long loop can imply millions of paths.
     /// Checking uniqueness never enumerates them.
     pub fn paths(self) -> impl Iterator<Item = ReplayPath<'a>> {
-        let choices = self.choices(|i, j| {
+        let choices = self.choices(|_, i, j| {
             // This index is also used by the structural walker. Exact
             // placements must always check the original bytes here.
             self.span[j].content == self.span[i].content
@@ -153,18 +156,18 @@ impl<'a> ReplayEnding<'a> {
         Masks::new(choices, self.earliest).map(move |mask| self.path(mask))
     }
 
-    fn choices(self, matches: impl Fn(usize, usize) -> bool) -> [u32; MAX_STEPS] {
+    fn choices(self, matches: impl Fn(usize, usize, usize) -> bool) -> [u32; MAX_STEPS] {
         let mut choices = [0_u32; MAX_STEPS];
         let mut early = self.earliest;
         let mut late = self.latest;
         let steps = early.count_ones() as usize;
-        for choice in &mut choices[..steps] {
+        for (cue, choice) in choices[..steps].iter_mut().enumerate() {
             let a = early.trailing_zeros() as usize;
             let b = late.trailing_zeros() as usize;
             // Every matching position between these bounds has room for
             // both a prefix (from earliest) and a suffix (from latest).
             for j in a..=b {
-                if matches(a, j) {
+                if matches(cue, a, j) {
                     *choice |= 1 << j;
                 }
             }
@@ -712,46 +715,55 @@ impl EpisodeIndex {
             }
         }
 
-        let mut consider = |episode: usize, end: usize| {
+        self.visit_anchors(rarest, offset, last, max_skipped, |episode, end| {
             let row = self.literals.row(episode);
             let same = |step: usize, cue: usize| symbol(row[step]) == cues[cue];
+            // A final-cue posting already established this symbol.
+            if offset != last && !same(end, last) {
+                return true;
+            }
             let Some(placement) = align(&self.episodes[episode], end, n, max_skipped, same) else {
                 return true;
             };
             visit(episode, placement)
-        };
+        });
+    }
+
+    // A required posting at observation "offset" bounds all possible ending
+    // positions. Overlapping spans in the same episode are visited once.
+    fn visit_anchors(
+        &self,
+        anchors: &[super::Position],
+        offset: usize,
+        last: usize,
+        max_skipped: usize,
+        mut visit: impl FnMut(usize, usize) -> bool,
+    ) {
         if offset == last {
-            for p in ends {
-                if !consider(p.episode, p.end) {
+            for p in anchors {
+                if !visit(p.episode, p.end) {
                     return;
                 }
             }
-        } else {
-            // Every solution has a final cue at a bounded distance from a
-            // rarest cue. Visit at most skipped+1 symbols per anchor, even
-            // for a very common ending. Overlapping ranges are visited once.
-            let mut scanned = None;
-            for anchor in rarest {
-                if anchor.end < offset {
-                    continue;
-                }
-                let row = self.literals.row(anchor.episode);
-                let low = anchor.end + (last - offset);
-                let high = (low + max_skipped + 1).min(row.len());
-                let from = match scanned {
-                    Some((episode, cursor)) if episode == anchor.episode => low.max(cursor),
-                    _ => low,
-                };
-                if from >= high {
-                    continue;
-                }
-                for (j, &id) in row[from..high].iter().enumerate() {
-                    if symbol(id) == cues[last] && !consider(anchor.episode, from + j) {
-                        return;
-                    }
-                }
-                scanned = Some((anchor.episode, high));
+            return;
+        }
+        let mut scanned = None;
+        for p in anchors {
+            if p.end < offset {
+                continue;
             }
+            let low = p.end + (last - offset);
+            let high = (low + max_skipped + 1).min(self.episodes[p.episode].len());
+            let from = match scanned {
+                Some((episode, cursor)) if episode == p.episode => low.max(cursor),
+                _ => low,
+            };
+            for end in from..high {
+                if !visit(p.episode, end) {
+                    return;
+                }
+            }
+            scanned = Some((p.episode, high));
         }
     }
 }

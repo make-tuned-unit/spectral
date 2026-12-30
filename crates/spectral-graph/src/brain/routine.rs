@@ -93,6 +93,14 @@ impl RoutineEvidence {
         self.history.index_for_turn(cue)
     }
 
+    /// Closed runs only, for fragment lookup at the original scope.
+    /// Use [Self::index_for_turn] to check coverage of turn prefixes.
+    pub fn closed_index(
+        &self,
+    ) -> std::sync::Arc<spectral_ingest::sqlite_store::encounter::EpisodeIndex> {
+        self.history.closed_index()
+    }
+
     /// Inspect all compatible paths, including disagreement and missing outcomes.
     pub fn replay(&self) -> Option<EpisodeReplay<'_>> {
         self.history.replay(self.steps, self.max_skipped)

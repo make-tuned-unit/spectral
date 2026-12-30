@@ -295,7 +295,7 @@ impl<'a> PatternEnding<'a> {
     }
 
     fn masks(&self) -> impl Iterator<Item = u32> + '_ {
-        let choices = self.bounds.choices(|a, j| {
+        let choices = self.bounds.choices(|_, a, j| {
             self.patterns.pattern(self.row[a]) == self.patterns.pattern(self.row[j])
         });
         let n = self.inputs.steps.len();

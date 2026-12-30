@@ -26,10 +26,11 @@ pub use workflow::{
 mod pattern_postings;
 pub use continuations::{
     Continuation, ContinuationWitness, Continuations, EpisodeComparison, EpisodeIndex,
-    EpisodeReplay, FollowUp, FollowUpBasis, ParameterRule, PatternContinuation,
-    PatternContinuations, PatternEnding, PatternEpisodeComparison, PatternFollowUp, PatternPath,
-    PatternReplay, PatternWitness, ReplayCheck, ReplayChoice, ReplayEnding, ReplayEpisode,
-    ReplayLocation, ReplayOutcome, ReplayPath, RoutineEpisodeStep, RoutineHistory,
+    EpisodeReplay, FollowUp, FollowUpBasis, FragmentEnding, FragmentPath, FragmentReplay,
+    ParameterRule, PatternContinuation, PatternContinuations, PatternEnding,
+    PatternEpisodeComparison, PatternFollowUp, PatternPath, PatternReplay, PatternWitness,
+    ReplayCheck, ReplayChoice, ReplayEnding, ReplayEpisode, ReplayLocation, ReplayOutcome,
+    ReplayPath, RoutineEpisodeStep, RoutineHistory,
 };
 pub(crate) use pattern_postings::PatternPostings;
 

@@ -33,6 +33,40 @@ impl Positions {
     }
 }
 
+/// Only word hashes and coordinates. Terms can repeat in a record, but
+/// its position occurs once per bucket. Collisions widen the scan only.
+#[derive(Default)]
+pub(super) struct FragmentWords {
+    hashes: DefaultHashBuilder,
+    words: HashMap<u64, Positions>,
+}
+
+impl FragmentWords {
+    pub(super) fn build(episodes: &[Vec<EncounterMemory>]) -> Self {
+        let mut index = Self::default();
+        for (episode, history) in episodes.iter().enumerate() {
+            for (end, record) in history.iter().enumerate() {
+                for token in record.content.split_whitespace() {
+                    let key = index.hashes.hash_one(token);
+                    let list = index.words.entry(key).or_default();
+                    if !list
+                        .rows()
+                        .last()
+                        .is_some_and(|p| p.episode == episode && p.end == end)
+                    {
+                        list.push(Position { episode, end });
+                    }
+                }
+            }
+        }
+        index
+    }
+
+    pub(super) fn positions(&self, word: &str) -> Option<&[Position]> {
+        Some(self.words.get(&self.hashes.hash_one(word))?.rows())
+    }
+}
+
 struct Term {
     hash: u64,
     occurrences: Positions,

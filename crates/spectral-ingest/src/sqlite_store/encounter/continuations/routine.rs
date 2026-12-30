@@ -107,6 +107,12 @@ impl RoutineHistory {
         self.coverage.covers(cue).then(|| self.index.clone())
     }
 
+    /// Share this snapshot's closed runs at their original scope. This
+    /// catalogue covers non-literal endings, but may omit open prefixes.
+    pub fn closed_index(&self) -> Arc<EpisodeIndex> {
+        self.index.clone()
+    }
+
     /// Borrow a catalogue record by the local coordinates used at enrollment.
     pub fn record(&self, episode: usize, step: usize) -> Option<&EncounterMemory> {
         self.index.episodes.get(episode)?.get(step)
