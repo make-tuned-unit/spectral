@@ -141,6 +141,10 @@ pub struct EvidenceTurn {
     /// A frozen independent stream. Inspect its tentative position and exact
     /// replay separately. Neither contributes to the receipt.
     pub routine: Option<crate::RoutineEvidence>,
+    // Public reports can be moved or replaced by callers. When combining
+    // evidence, use only the snapshots verified together at delivery.
+    pub(super) verified_workflow: Option<Box<crate::WorkflowEvidence>>,
+    pub(super) verified_routine: Option<Box<crate::RoutineEvidence>>,
     pub(super) history: Option<EpisodeEvidence>,
 }
 
@@ -267,7 +271,20 @@ impl EvidenceTurn {
     /// Inspect recorded branches for the observed workflow at plan creation.
     /// This never calls a model, creates an observation or issues a receipt.
     pub fn workflow(&self) -> Option<crate::WorkflowComparison<'_>> {
-        self.workflow.as_ref()?.compare()
+        self.verified_workflow.as_deref()?.compare()
+    }
+
+    /// Inspect earlier workflow decisions immediately preceded by this
+    /// turn's entire observation window. Requires history and a matching
+    /// workflow state. An empty subset is distinct from missing evidence.
+    /// See [crate::WorkflowComparison::replay] for gap and vote rules.
+    pub fn workflow_replay(&self, max_skipped: usize) -> Option<crate::WorkflowReplay<'_>> {
+        let history = self.history.as_ref()?;
+        if max_skipped > 16 || history.observations.len() < 2 {
+            return None;
+        }
+        let workflow = self.workflow()?;
+        history.with_cues(|_, steps| workflow.replay(steps, max_skipped))
     }
 
     /// Compare historical continuations using only the original observations.
@@ -313,7 +330,28 @@ impl EvidenceTurn {
     /// prior outcomes, episode precedents, associative connections, and graph
     /// facts. Pure read-only formatting.
     pub fn render_evidence_pack(&self, options: &RenderOptions<'_>) -> String {
-        super::evidence_pack::render(self, options)
+        super::evidence_pack::render(self, options, None)
+    }
+
+    /// Render the evidence pack with exact placement of all turn inputs and,
+    /// when available, [Self::workflow_replay]. On an exact miss, inspect
+    /// possible fragments in the verified routine catalogue separately.
+    /// Requires history, at least two observations and a gap budget of 0–16.
+    /// The first fragment lookup may build a shared word index in memory.
+    /// Nothing here changes delivery, ranking, or feedback eligibility.
+    pub fn render_handoff(
+        &self,
+        options: &RenderOptions<'_>,
+        max_skipped: usize,
+    ) -> Option<String> {
+        if self.history.as_ref()?.observations.len() < 2 || max_skipped > 16 {
+            return None;
+        }
+        Some(super::evidence_pack::render(
+            self,
+            options,
+            Some(max_skipped),
+        ))
     }
 }
 
@@ -849,6 +887,8 @@ impl<'a> TurnPlan<'a> {
             .brain
             .inner
             .settled(|| self.attempt(routine.as_ref(), clock.as_deref_mut()))?;
+        found.verified_workflow = self.workflow.clone().map(Box::new);
+        found.verified_routine = routine.clone().map(Box::new);
         found.workflow = self.workflow;
         found.routine = routine;
         Ok(found)
@@ -1342,6 +1382,8 @@ impl<'a> TurnPlan<'a> {
             analogies,
             workflow: None,
             routine: None,
+            verified_workflow: None,
+            verified_routine: None,
             history,
         })
     }

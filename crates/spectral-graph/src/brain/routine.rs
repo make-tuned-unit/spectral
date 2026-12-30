@@ -58,6 +58,7 @@ pub struct RoutinePosition<'a> {
 /// Frozen evidence from an independent observation stream. Tentative topic
 /// matches and byte-exact placement are deliberately separate. No historical
 /// record here is a delivery or an instruction to perform an action.
+#[derive(Clone)]
 pub struct RoutineEvidence {
     history: RoutineHistory,
     position: Option<(usize, usize, usize)>,

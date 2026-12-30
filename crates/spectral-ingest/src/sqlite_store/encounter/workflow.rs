@@ -11,8 +11,10 @@ use spectral_core::visibility::Visibility;
 use std::collections::HashMap;
 use std::sync::Arc;
 
+mod replay;
 mod scope;
 use super::revision::EpisodeScope;
+pub use replay::{WorkflowMajority, WorkflowReplay, WorkflowReplayBranch, WorkflowWindow};
 
 /// Which observed actions must agree before a historical run can vote.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -792,6 +794,7 @@ impl<'a> WorkflowCursor<'a> {
 
 /// Read-only workflow context for one turn. No method can append a
 /// predicted or retrieved event to the independently observed live run.
+#[derive(Clone)]
 pub struct WorkflowEvidence {
     index: WorkflowIndex,
     position: Option<usize>,

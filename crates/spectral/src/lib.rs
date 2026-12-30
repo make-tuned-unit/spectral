@@ -130,8 +130,8 @@ pub use spectral_ingest::sqlite_store::encounter::{
     ReplayPath, ReviewReference, RoutineEpisodeStep, SituationOutcome, SituationVerdict,
     SituationWitnesses, SourceRank, StepVariation, WorkflowBasis, WorkflowBranch,
     WorkflowComparison, WorkflowConfig, WorkflowCue, WorkflowCursor, WorkflowEvent,
-    WorkflowEvidence, WorkflowField, WorkflowIndex, WorkflowInfluence, WorkflowRanking,
-    WorkflowWitness,
+    WorkflowEvidence, WorkflowField, WorkflowIndex, WorkflowInfluence, WorkflowMajority,
+    WorkflowRanking, WorkflowReplay, WorkflowReplayBranch, WorkflowWindow, WorkflowWitness,
 };
 pub use supersession::{SupersessionConfig, SupersessionReport};
 pub use temporal::{resolve_relative_dates, Certainty, ResolvedDate};

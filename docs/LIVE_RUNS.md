@@ -151,6 +151,63 @@ When a log retained only some words of each observation, try the
 [fragment map](FRAGMENT_LOCATIONS.md). It keeps possible locations separate
 from byte-exact occurrences and flags conflicts on fixed records.
 
+## Check the entire window before a decision
+
+The repeated ending “read destination, transfer paused” might usually lead
+to a lease check. The only earlier **archive** export might have continued
+with a quota check. A restarted agent needs both pieces of evidence.
+
+```rust
+if let Some(window) = turn.workflow_replay(1) {
+    println!("{} of {} runs fit", window.episodes(), window.considered);
+    for branch in &window.branches {
+        for case in &branch.witnesses {
+            println!("{:?} followed at {:?}", branch.action, case.next.memory.key);
+        }
+    }
+    if window.majority().is_none() {
+        println!("No majority among the matching runs");
+    }
+}
+if let Some(pack) = turn.render_handoff(&Default::default(), 1) {
+    println!("{pack}");
+}
+```
+
+Use history and a workflow cursor for `workflow_replay`. Each run keeps the
+decision point selected by the workflow. Match the **turn's** 2–16 record
+texts byte for byte, in order, ending immediately before the action or at
+the end of an unfinished run. The gap budget of 0–16 is shared across all
+internal gaps. Nothing after the last input can be skipped. The text can
+come from either wing. The cursor supplies the action history independently.
+
+An empty report means the workflow state exists and no window fits.
+`None` means an invalid window, unavailable history or no workflow comparison.
+The evidence pack keeps the tentative routine position separate. It shows
+where the entire turn fits, warns if a shorter majority contradicts a sole
+ending and shows differences from the workflow's contextual leader and
+unweighted majority. A [possible fragment match](FRAGMENT_LOCATIONS.md)
+after an exact miss requires a verified routine. Check any omitted words.
+Partial matches never supply votes.
+
+Read `window.windows` from the last observation alone up to the entire
+sequence. Each entry gives its length, total and unfinished runs, and any
+strict majority with its vote count and an example record. The renderer
+shows the final cue and changes in the majority along the way. One reverse
+scan finds the longest matching suffix per run. Every shorter suffix
+fits that run too.
+
+Each matching run still counts once. A majority requires two witnesses
+and more than half the matches, including unfinished runs. A witness's
+weight describes the original comparison. The two views share runs, so
+adding counts or weights would count evidence twice. The
+[work log comparison](WORKFLOW_WINDOWS.md) shows where these views disagreed.
+
+If an independent audit later recovers the destination, call
+`recorded.replay(&audit, 0)` on the original `turn.workflow()` comparison
+with the verified four records. This checks the same decisions without
+another delivery. Only records on the original receipt can receive credit.
+
 ## Sharing the ordered history
 
 When `with_routine` accompanies `with_history`, `with_pattern_history` or

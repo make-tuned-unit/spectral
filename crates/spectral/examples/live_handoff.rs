@@ -86,6 +86,13 @@ fn main() -> anyhow::Result<()> {
         );
     }
     println!("One run ended without a recorded next action.");
+    // Check the original, independently observed inputs before consulting
+    // the manual. All four runs still fit if the destination is missing.
+    assert_eq!(answer.workflow_replay(0).unwrap().episodes(), 0);
+    let window = recorded.replay(&seen, 1).unwrap();
+    assert_eq!(window.episodes(), 4);
+    assert!(window.majority().is_none());
+    println!("{}", answer.render_handoff(&Default::default(), 1).unwrap());
 
     let frozen = answer.routine.as_ref().unwrap();
     assert!(matches!(
@@ -105,6 +112,10 @@ fn main() -> anyhow::Result<()> {
         .unwrap();
     let prior = &one.unique_path().unwrap().following()[0];
     assert_eq!(prior.key, "run-3-4");
+    let checked = recorded.replay(&audit, 0).unwrap();
+    assert_eq!(checked.episodes(), 1);
+    assert!(checked.majority().is_none());
+    assert_eq!(checked.branches[0].witnesses[0].next.memory, *prior);
     println!(
         "For {answer_from_log:?}, {:?} came next in record {:?}.",
         prior.content, prior.key

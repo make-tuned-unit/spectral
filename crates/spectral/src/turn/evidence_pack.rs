@@ -15,12 +15,18 @@ use super::conflicts::HitConflictKind;
 use super::plan::{EvidenceTurn, OutcomeAdjustment};
 use crate::RenderOptions;
 
+mod handoff;
+
 /// Render one [`EvidenceTurn`] into a deterministic, auditable structured
 /// evidence pack suitable for actor prompts and inspection logs.
 ///
 /// Pure formatting over the snapshot: no retrieval, recognition, writes, or
 /// automatic reinforcement.
-pub(crate) fn render(evidence: &EvidenceTurn, options: &RenderOptions<'_>) -> String {
+pub(crate) fn render(
+    evidence: &EvidenceTurn,
+    options: &RenderOptions<'_>,
+    handoff_gap: Option<usize>,
+) -> String {
     let mut sections: Vec<String> = Vec::new();
 
     // 1. Delivered sources (receipt-attributable).
@@ -207,6 +213,9 @@ pub(crate) fn render(evidence: &EvidenceTurn, options: &RenderOptions<'_>) -> St
                 branch.content
             );
         }
+        if chosen.branches.len() > 4 {
+            block.push_str("\n- Additional exact branches omitted. See the full comparison.");
+        }
     }
     if let Some(pat) = &pattern {
         let chosen = pat.sequence.as_ref().unwrap_or(&pat.cue);
@@ -274,12 +283,23 @@ pub(crate) fn render(evidence: &EvidenceTurn, options: &RenderOptions<'_>) -> St
                 branch.sample_content
             );
         }
+        if chosen.branches.len() > 4 {
+            block.push_str("\n- Additional template branches omitted. See the full comparison.");
+        }
     }
     if exact.is_some() || pattern.is_some() {
         sections.push(block);
     }
 
-    if let Some(routine) = &evidence.routine {
+    if let Some(gap) = handoff_gap {
+        let majority = exact.as_ref().and_then(|ep| {
+            let chosen = ep.sequence.as_ref().unwrap_or(&ep.cue);
+            Some((chosen.matched_steps, chosen.majority()?.content))
+        });
+        sections.push(handoff::position(evidence, gap, majority));
+    }
+
+    if let Some(routine) = evidence.verified_routine.as_deref() {
         use crate::ReplayLocation;
         let mut block = String::from("[Prior routine evidence (inspect-only, non-receipt)]");
         if let Some(tentative) = routine.current_position() {
@@ -313,7 +333,7 @@ pub(crate) fn render(evidence: &EvidenceTurn, options: &RenderOptions<'_>) -> St
         sections.push(block);
     }
 
-    if evidence.workflow.is_some() {
+    if evidence.verified_workflow.is_some() {
         let mut block = String::from("[Recorded workflow actions (inspect-only, non-receipt)]");
         if let Some(past) = evidence.workflow() {
             let latest = past.config.basis == crate::WorkflowBasis::LatestAction
@@ -375,6 +395,11 @@ pub(crate) fn render(evidence: &EvidenceTurn, options: &RenderOptions<'_>) -> St
                     "\n{} more alternatives in the full comparison.",
                     past.branches.len() - 4
                 );
+            }
+            if let (Some(gap), Some(history)) = (handoff_gap, &evidence.history) {
+                if let Some(subset) = history.with_cues(|_, steps| past.replay(steps, gap)) {
+                    handoff::workflow(&mut block, &subset);
+                }
             }
         } else {
             block.push_str("\nNo matching observed run.");
