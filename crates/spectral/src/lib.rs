@@ -123,8 +123,8 @@ pub use spectral_ingest::document::{
 pub use spectral_ingest::sqlite_store::encounter::{
     normalize_template, parameter_diffs, Continuation, ContinuationWitness, Continuations,
     ConversationHits, EpisodeComparison, EpisodeIndex, EpisodeReplay, FollowUp, FollowUpBasis,
-    FragmentEnding, FragmentPath, FragmentReplay, LedgerOutcomeSummary, NormalizedObservation,
-    ParameterRule, PatternContinuation, PatternContinuations, PatternEnding,
+    FragmentEnding, FragmentLocation, FragmentPath, FragmentReplay, LedgerOutcomeSummary,
+    NormalizedObservation, ParameterRule, PatternContinuation, PatternContinuations, PatternEnding,
     PatternEpisodeComparison, PatternFollowUp, PatternPath, PatternReplay, PatternWitness,
     ReplayCheck, ReplayChoice, ReplayEnding, ReplayEpisode, ReplayLocation, ReplayOutcome,
     ReplayPath, ReviewReference, RoutineEpisodeStep, SituationOutcome, SituationVerdict,

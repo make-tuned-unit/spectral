@@ -3,7 +3,7 @@
 use anyhow::{ensure, Result};
 use chrono::{Duration, Utc};
 use serde::Deserialize;
-use spectral::{Brain, RecognitionContext, RememberOpts, Visibility::Public};
+use spectral::{Brain, FragmentLocation, RecognitionContext, RememberOpts, Visibility::Public};
 use std::collections::HashMap;
 use std::time::Instant;
 
@@ -164,6 +164,22 @@ fn main() -> Result<()> {
                 .flat_map(|run| &run.endings)
                 .map(|end| end.last().key.clone())
                 .collect::<Vec<_>>();
+            // Compare witnesses in snapshot order before sorting the complete
+            // set for comparison against the independent exhaustive scan.
+            match history.fragment_location(&cues, 1) {
+                None => ensure!(actual.is_empty()),
+                Some(FragmentLocation::Unique(one)) => {
+                    ensure!(actual.len() == 1 && replay.as_ref() == Some(&one));
+                }
+                Some(FragmentLocation::Ambiguous([a, b])) => {
+                    ensure!(
+                        actual.len() >= 2
+                            && a.key == actual[0]
+                            && b.key == actual[1]
+                            && a.id != b.id
+                    );
+                }
+            }
             actual.sort();
             ensure!(
                 actual == expected,

@@ -5,7 +5,7 @@ A worker printed `lease was not renewed`. The agent only retained
 Treating the fragment as equivalent to the original could cause the agent
 to proceed with an expired lease.
 
-Spectral can now locate **possible sources** of partial observations.
+Spectral can locate **possible sources** of partial observations.
 Inspect the full records and conflict flags before acting. A source can
 be unique even when its meaning contradicts the fragment.
 
@@ -63,10 +63,42 @@ if it matters which one occurred. The [live integration tests](../crates/spectra
 include the missing negation, session exclusion, clearance, expiry of a
 tracker at a time boundary and a fresh read after forgetting.
 
+## When one ending matters
+
+An agent deciding whether to resume a run can first ask whether a single
+historical record fits the final observation. Two witnesses are enough to
+rule that out. If exactly one ending fits, the same call returns the whole
+map, including conflicts and alternative ways to reach that ending.
+
+```rust
+use spectral::FragmentLocation;
+
+match turn.fragment_location(1) {
+    Some(FragmentLocation::Unique(map)) => {
+        for point in &map.observations {
+            println!("{:?}", point.relation);
+        }
+    }
+    Some(FragmentLocation::Ambiguous([a, b])) => {
+        println!("Check the log. Both {} and {} fit.", a.key, b.key);
+    }
+    None => println!("No location established."),
+}
+```
+
+Two positions inside one loop count as two different endings even if the
+text is identical. Several paths to the same final record count as one.
+The witnesses are the first two in snapshot order. They say nothing about
+which path is more likely or whether all possible successors agree. Use
+`fragment_map` when the agent needs the full set. Both calls require the
+same history and verified routine. A missing prerequisite, an invalid
+query or no compatible placement gives `None`.
+
 ## Without delivery
 
 ```rust
 let history = brain.episode_index(Team, &ctx)?;
+let decision = history.fragment_location(&fragments, 1);
 let possible = history.replay_fragments(&fragments, 1);
 ```
 
@@ -76,7 +108,8 @@ The tracker checks closed runs too. A prefix visible to exact turn
 history need not be eligible here. Keep the snapshot at its original
 clearance and rebuild after a change of brain, data, session, clock
 eligibility or permission. This low-level lookup returns possible
-records only. The turn map adds conflict checks on fixed sources.
+records only. Its `Unique` variant holds a `FragmentReplay`. The turn
+variant holds a `FragmentMap` with conflict checks on fixed sources.
 
 Each of 2–16 nonblank observations must match a different historical
 record in the same episode, in order. Each word must occur byte for byte
@@ -94,20 +127,32 @@ of the same words *within* a record count as one record placement.
 ## How it works
 
 The first valid query indexes the words in that snapshot. It retains
-hashed word postings and record coordinates, with no additional copy
-of the source text. Memory grows with the number of distinct words per
-record. There is no new persistent table or model. Skipping the feature
-avoids building its index.
+hashed word postings, record coordinates and two word offsets per hash.
+Memory grows with the number of distinct words per record. There is no
+additional copy of the source text, persistent table or model. Skipping
+the feature avoids building its index.
+
+In a [positional index](https://www-nlp.stanford.edu/IR-book/html/htmledition/positional-indexes-1.html),
+positions describe where terms occur. Spectral keeps only the smallest
+and largest word offsets across the snapshot for each word hash. If
+`Worker` only ever starts a message, `export Worker` is impossible.
+For each word in a fragment, advance the earliest possible offset by at
+least one. If that would pass a word's last possible occurrence, stop.
+The bounds restart for each message and can only rule a match out.
 
 A required word from **any** observation can anchor the search. Spectral
 chooses the shortest posting list. An anchor before the final observation
 bounds the possible endpoints by the number of remaining steps and the
 gap budget. Overlapping ranges are visited once. Hash collisions only
 widen the candidate set. The original text must pass the ordered check.
+On long lists, each observation remembers the last matching and the last
+nonmatching literal ID during this query. These IDs already identify
+byte-identical text in the episode index. Reusing the result preserves
+each occurrence, its own source and its own successors.
 
 This uses the principle of checking [fingerprints for a consistent location](https://www.princeton.edu/~cuff/ele301/files/Wang03-shazam.pdf)
 and [aligning sequences to place an observation](https://publications.ri.cmu.edu/visual-place-recognition-using-hmm-sequence-matching).
-Spectral keeps all compatible endings. The same bounded walk serves
+Full replay keeps all compatible endings. The same bounded walk serves
 exact, template and partial replay. The earliest and latest feasible
 positions bound a compact set of choices, so a caller can check for
 ambiguity without enumerating the paths.
@@ -179,7 +224,8 @@ conflict review and model inference. The study did not compare audio services.
 The [scale example](../crates/spectral/examples/fragment_scale.rs) needs
 no downloaded data. It constructs 20,000 five-record export runs. Three
 shortened messages skip a step. Only the first message can identify a
-tenant. The measurements below are from one local Apple M4 release run.
+tenant. The first measurements below are from a local Apple M4 release
+run on 29 December 2026, before the location shortcut.
 
 | First message | Expected result | Warm median | Warm p95 |
 |---|---|---:|---:|
@@ -199,7 +245,72 @@ under different load had a median of 10.82 ms for all alternatives. These figure
 CARGO_PROFILE_RELEASE_OPT_LEVEL=2 cargo run --locked --release -p spectral --example fragment_scale -- 20000
 ```
 
-## Reproduce
+### Full replay and early ambiguity checks
+
+**30 December 2026.** The updated example alternates the order of full
+replay and the location check. It compares the entire unique result or
+the first two witnesses after timing. A fourth case asks for `Read mounted`.
+Both words have plausible offsets, but they occur in separate messages.
+The index must check the candidates before returning no result. Two
+witnesses save work only when the second ending actually exists.
+
+The [measurement rows](fragment-performance.json) separate two comparisons.
+Both use the same full-replay driver from `1c6b8e3` with the parent and
+updated libraries. The first five pairs ran alongside builds and tests.
+Median full replay for all 20,000 endings fell from 14.11 to 4.56 ms.
+One distinct-tenant pair was slower. The median across the five pairs
+fell from 1.13 to 0.75 µs. Absolute times varied substantially with load.
+
+After the builds and tests finished we repeated three pairs, alternating
+which library went first. The table gives the median of the three runs'
+medians and the median of their p95 values. The first lookup includes
+building the word index on an existing snapshot.
+
+| Full replay, unchanged driver | Parent | Updated |
+|---|---:|---:|
+| First lookup | 9.50 ms | 7.14 ms |
+| Distinct tenant, warm median | 0.750 µs | 0.708 µs |
+| Distinct tenant, warm p95 | 1.167 µs | 1.625 µs |
+| All 20,000 endings, warm median | 4.46 ms | 1.62 ms |
+| All 20,000 endings, warm p95 | 7.94 ms | 4.26 ms |
+
+The full search improved in all three common-case pairs. The distinct
+tenant's p95 got worse in this repeat. The reversed query was rejected
+within a few clock ticks because `Worker` always comes first. This best
+case tells us little about the cost of a typical unsuccessful search.
+
+We also ran the updated example after each pair. It measures the two
+APIs side by side on the updated library. These are warm medians.
+
+| Query | All placements | Location check |
+|---|---:|---:|
+| Distinct tenant | 0.375 µs | 0.416 µs |
+| 20,000 compatible endings | 1.54 ms | 0.50 µs |
+| Words split across messages | 1.71 ms | 1.81 ms |
+
+The first two common-case candidates both fit. A later second match
+costs more. Prefer full replay if you need every run anyway. The release
+drivers ran in a separate Cargo package with the public Spectral crate,
+optimization level 2 and Cargo's default release settings for LTO and
+code generation. The JSON uses `baseline` and `candidate` for the
+unchanged driver, and `verify` for the updated one.
+
+The word index retained an additional 256 KiB on this fixture. The full
+20,000-ending result held 3,390,720 bytes of heap allocations, down from
+9,630,720 bytes. The two-witness result borrowed existing records and held
+no heap allocation. A separate run counted requested Rust heap bytes live
+after each call, excluding temporary buffers, allocator overhead, stack
+and SQLite. These counts do not measure peak memory.
+
+All nine dialogue histories reproduced the original counts. Across
+3,455 probes the full endpoint sets matched exhaustive search, and each
+shortcut agreed with the full replay. With builds and tests in progress,
+the median of the six confirmation histories' clipped lookup medians
+fell from 8.83 to 6.90 µs. Five improved. LoCoMo history 2 took 6.46 µs,
+up from 5.83 µs. Each history ran once per version in alternating order.
+The JSON dialogue rows give parent and updated times in that order.
+
+## Reproduce the dialogue comparison
 
 The [per-history results](fragment-results.json) include input digests,
 timings and counts. Each input JSONL line contains one history with
@@ -220,5 +331,6 @@ done
 Repeat with each collection in the same order as the original fixtures.
 The [runner](../crates/spectral/examples/fragment_replay.rs) reports
 correct, incorrect and abstained counts for the five methods in the
-table's order. It fails if any endpoint set differs from the exhaustive
-scan. The release measurements ran locally on an Apple M4.
+table's order. It checks the location decision against full replay and
+fails if any endpoint set differs from the exhaustive scan. The release
+measurements ran locally on an Apple M4.

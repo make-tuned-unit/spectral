@@ -1,8 +1,8 @@
 //! Partial observations locate possible records without changing exact history.
 use chrono::Duration;
 use spectral::{
-    Brain, FragmentRelation, HarmonyConfig, RecognitionConflict, RecognitionContext, RememberOpts,
-    TurnRequest,
+    Brain, FragmentLocation, FragmentRelation, HarmonyConfig, RecognitionConflict,
+    RecognitionContext, RememberOpts, TurnRequest,
     Visibility::{Private, Public},
 };
 
@@ -61,6 +61,7 @@ fn a_shortened_alert_is_not_an_exact_occurrence_or_a_delivery() -> anyhow::Resul
     };
     let control = p().deliver()?;
     assert!(control.fragment_map(1).is_none());
+    assert!(control.fragment_location(1).is_none());
     let with_stream = p().with_routine(&tracker, 2, 1).deliver()?;
     assert_eq!(
         control.turn.receipt.delivery_digest,
@@ -72,7 +73,16 @@ fn a_shortened_alert_is_not_an_exact_occurrence_or_a_delivery() -> anyhow::Resul
     let count = brain.count_retrieval_events()?;
     assert!(with_stream.recognition_map(1).is_none());
     assert!(with_stream.fragment_map(0).is_none());
+    assert!(with_stream.fragment_location(0).is_none());
     let map = with_stream.fragment_map(1).unwrap();
+    let Some(FragmentLocation::Unique(located)) = with_stream.fragment_location(1) else {
+        panic!("only one visible run fits");
+    };
+    assert_eq!(located.replay, map.replay);
+    assert_eq!(
+        located.observations[1].relation,
+        FragmentRelation::Conflict(RecognitionConflict::Polarity)
+    );
     assert_eq!(map.observations[0].relation, FragmentRelation::Partial);
     assert_eq!(
         map.observations[1].relation,
@@ -117,6 +127,16 @@ fn disputed_locations_remain_ambiguous_and_fresh_reads_follow_forgetting() -> an
     let turn = plan().with_routine(&tracker, 2, 0).deliver()?;
     let map = turn.fragment_map(0).unwrap();
     assert_eq!(map.replay.episodes.len(), 2);
+    let Some(FragmentLocation::Ambiguous(witnesses)) = turn.fragment_location(0) else {
+        panic!("both visible runs fit");
+    };
+    assert_eq!(
+        witnesses,
+        [
+            map.replay.episodes[0].endings[0].last(),
+            map.replay.episodes[1].endings[0].last()
+        ]
+    );
     assert!(map.replay.unique_ending().is_none());
     for step in &map.observations {
         assert_eq!(step.relation, FragmentRelation::Ambiguous);
@@ -128,6 +148,13 @@ fn disputed_locations_remain_ambiguous_and_fresh_reads_follow_forgetting() -> an
     let new = brain.routine_tracker(Public, &now)?;
     let fresh = plan().with_routine(&new, 2, 0).deliver()?;
     let map = fresh.fragment_map(0).unwrap();
+    let Some(FragmentLocation::Unique(located)) = fresh.fragment_location(0) else {
+        panic!("only the surviving run should fit");
+    };
+    assert_eq!(
+        located.observations[1].position.delivered.unwrap().key,
+        "one-1"
+    );
     assert_eq!(map.replay.unique_ending().unwrap().last().key, "one-1");
     assert_eq!(map.observations[1].relation, FragmentRelation::Verbatim);
     assert_eq!(map.observations[1].position.delivered.unwrap().key, "one-1");
@@ -161,6 +188,7 @@ fn a_future_record_prevents_a_closed_run_from_backdating_a_location() -> anyhow:
         .with_routine(&old, 2, 0)
         .deliver()?;
     assert!(a.fragment_map(0).is_none());
+    assert!(a.fragment_location(0).is_none());
     let later = ctx.clone().with_now(ctx.now + Duration::nanoseconds(1));
     let req = req.with_context(later.clone());
     let p = || brain.prepare_turn(&req).with_history();
@@ -203,6 +231,11 @@ fn exchanging_routine_reports_cannot_exchange_the_verified_history() -> anyhow::
     assert!(public.fragment_map(0).is_none());
     assert!(private.fragment_map(0).is_some());
     std::mem::swap(&mut public.routine, &mut private.routine);
+    assert!(public.fragment_location(0).is_none());
+    assert!(matches!(
+        private.fragment_location(0),
+        Some(FragmentLocation::Unique(_))
+    ));
     assert!(public.fragment_map(0).is_none());
     assert!(private.fragment_map(0).is_some());
     Ok(())

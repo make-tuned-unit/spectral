@@ -3,7 +3,7 @@
 //! is the number of episodes. Bulk insertion in a temporary store is untimed.
 use anyhow::{ensure, Result};
 use rusqlite::{params, Connection};
-use spectral::{ingest::sqlite_store::SqliteStore, Visibility::Public};
+use spectral::{ingest::sqlite_store::SqliteStore, FragmentLocation, Visibility::Public};
 use std::time::Instant;
 
 fn main() -> Result<()> {
@@ -62,26 +62,57 @@ fn main() -> Result<()> {
     println!("cold_locator_ms={:.3}", elapsed.as_secs_f64() * 1000.0);
     // Each trial skips the volume record. Without the tenant, every
     // episode fits. Reversing the first two words rules out every episode.
-    for typ in ["distinct", "common", "reversed"] {
+    // A fourth query passes the global offset check, but "Read" and
+    // "mounted" never occur in the same message. Both APIs must search.
+    for typ in ["distinct", "common", "reversed", "split"] {
         let rounds = if typ == "distinct" { 512 } else { 32 };
         let mut ns = Vec::with_capacity(rounds);
+        let mut decision_ns = Vec::with_capacity(rounds);
         for trial in 0..rounds + 4 {
             // Vary the distinct token independently of insertion order.
             let k = trial * 137 % runs;
             let tenant = format!("Worker export T{k}");
-            let first = match typ {
-                "distinct" => tenant.as_str(),
-                "common" => "Worker export",
-                _ => "export Worker",
+            let cues = match typ {
+                "distinct" => [tenant.as_str(), "Read destination", "transfer object"],
+                "common" => ["Worker export", "Read destination", "transfer object"],
+                "reversed" => ["export Worker", "Read destination", "transfer object"],
+                _ => ["Worker export", "Read mounted", "transfer object"],
             };
-            let start = Instant::now();
-            let matches =
-                history.replay_fragments(&[first, "Read destination", "transfer object"], 1);
-            let unique = matches
-                .as_ref()
-                .and_then(|m| m.unique_ending())
-                .map(|end| end.last().key.as_str());
-            let elapsed = start.elapsed();
+            let full = || {
+                let start = Instant::now();
+                let matches = history.replay_fragments(&cues, 1);
+                let unique = matches
+                    .as_ref()
+                    .and_then(|m| m.unique_ending())
+                    .map(|end| end.last().key.as_str());
+                (matches, unique, start.elapsed())
+            };
+            let check = || {
+                let start = Instant::now();
+                let decision = history.fragment_location(&cues, 1);
+                (decision, start.elapsed())
+            };
+            // Alternate the order. Neither arm always gets the warm cache.
+            let ((matches, unique, elapsed), (decision, decision_elapsed)) = if trial % 2 == 0 {
+                (full(), check())
+            } else {
+                let decision = check();
+                (full(), decision)
+            };
+            match decision {
+                None => ensure!(matches.is_none()),
+                Some(FragmentLocation::Unique(one)) => {
+                    ensure!(one.unique_ending().is_some() && matches.as_ref() == Some(&one));
+                }
+                Some(FragmentLocation::Ambiguous([a, b])) => {
+                    let mut endings = matches
+                        .iter()
+                        .flat_map(|r| &r.episodes)
+                        .flat_map(|run| &run.endings)
+                        .map(|end| end.last());
+                    ensure!(endings.next() == Some(a) && endings.next() == Some(b) && a.id != b.id);
+                }
+            }
             match typ {
                 "distinct" => ensure!(unique == Some(format!("r{k}-3").as_str())),
                 "common" => {
@@ -94,13 +125,17 @@ fn main() -> Result<()> {
             }
             if trial >= 4 {
                 ns.push(elapsed.as_nanos());
+                decision_ns.push(decision_elapsed.as_nanos());
             }
         }
         ns.sort_unstable();
+        decision_ns.sort_unstable();
         println!(
-            "{typ} samples={rounds} median_us={:.3} p95_us={:.3}",
+            "{typ} samples={rounds} median_us={:.3} p95_us={:.3} decision_median_us={:.3} decision_p95_us={:.3}",
             ns[rounds / 2] as f64 / 1e3,
-            ns[(rounds * 95).div_ceil(100) - 1] as f64 / 1e3
+            ns[(rounds * 95).div_ceil(100) - 1] as f64 / 1e3,
+            decision_ns[rounds / 2] as f64 / 1e3,
+            decision_ns[(rounds * 95).div_ceil(100) - 1] as f64 / 1e3
         );
     }
     Ok(())

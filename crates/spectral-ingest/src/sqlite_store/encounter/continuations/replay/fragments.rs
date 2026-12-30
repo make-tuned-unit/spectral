@@ -92,6 +92,17 @@ impl<'a> FragmentReplay<'a> {
     }
 }
 
+/// Evidence about the final record of a shortened sequence. A single
+/// ending may still have several paths or contradict an observation.
+#[derive(Debug, PartialEq, Eq)]
+pub enum FragmentLocation<'a, T = FragmentReplay<'a>> {
+    /// The complete replay (or turn map) for the sole possible ending.
+    Unique(T),
+    /// The first two distinct final records in snapshot order. These are
+    /// witnesses of ambiguity, never a vote or an exhaustive list.
+    Ambiguous([&'a EncounterMemory; 2]),
+}
+
 fn contains(record: &str, probe: &[&str]) -> bool {
     let mut tokens = record.split_whitespace();
     probe.iter().all(|&word| tokens.any(|token| token == word))
@@ -112,54 +123,20 @@ impl EpisodeIndex {
         observations: &[&str],
         max_skipped: usize,
     ) -> Option<FragmentReplay<'_>> {
-        if !(2..=MAX_STEPS).contains(&observations.len())
-            || max_skipped > MAX_STEPS
-            || observations.iter().any(|text| text.trim().is_empty())
-        {
-            return None;
-        }
-        let words = self
-            .fragments
-            .get_or_init(|| FragmentWords::build(&self.episodes));
-        let last = observations.len() - 1;
-        let mut rarest: Option<(usize, &[Position])> = None;
-        let mut probes = Vec::with_capacity(observations.len());
-        for (i, text) in observations.iter().enumerate() {
-            let probe: Vec<_> = text.split_whitespace().collect();
-            for token in &probe {
-                let positions = words.positions(token)?;
-                // Prefer later anchors at equal frequency to shorten the walk.
-                if rarest.is_none_or(|(_, old)| positions.len() <= old.len()) {
-                    rarest = Some((i, positions));
-                }
-            }
-            probes.push(probe);
-        }
-        let (offset, anchors) = rarest?;
         let mut episodes = Vec::new();
         let mut current = Vec::new();
         let mut active = None;
-        self.visit_anchors(anchors, offset, last, max_skipped, |episode, end| {
-            let history = &self.episodes[episode];
-            let matches = |step: usize, cue: usize| contains(&history[step].content, &probes[cue]);
-            // Hash collisions may widen the scan. Even an anchor on the
-            // final record must pass a full ordered word check.
-            if !matches(end, last) {
-                return true;
-            }
-            let Some(bounds) = align(history, end, probes.len(), max_skipped, matches) else {
-                return true;
-            };
-            let choices = bounds.choices(|cue, first, j| {
-                first == j || contains(&bounds.span[j].content, &probes[cue])
-            });
+        self.visit_fragments(observations, max_skipped, |episode, ending| {
             if active != Some(episode) {
                 if !current.is_empty() {
                     episodes.push(group(std::mem::take(&mut current)));
                 }
+                // Most episodes have a single ending. Avoid reserving
+                // four sets of path masks on the first push.
+                current = Vec::with_capacity(1);
                 active = Some(episode);
             }
-            current.push(FragmentEnding { bounds, choices });
+            current.push(ending);
             true
         });
         if current.is_empty() {
@@ -167,6 +144,113 @@ impl EpisodeIndex {
         }
         episodes.push(group(current));
         Some(FragmentReplay { episodes })
+    }
+
+    /// Check whether shortened messages have one possible final record.
+    /// Applies [Self::replay_fragments] rules. Stops at two different
+    /// endings, even within one episode. A unique answer has been checked
+    /// against the whole candidate set and includes all earlier placements.
+    /// Invalid observations and no match both return None.
+    pub fn fragment_location(
+        &self,
+        observations: &[&str],
+        max_skipped: usize,
+    ) -> Option<FragmentLocation<'_>> {
+        let mut first = None;
+        let mut second = None;
+        self.visit_fragments(observations, max_skipped, |_, ending| {
+            if first.is_some() {
+                second = Some(ending.last());
+                return false;
+            }
+            first = Some(ending);
+            true
+        });
+        let first = first?;
+        Some(match second {
+            Some(other) => FragmentLocation::Ambiguous([first.last(), other]),
+            None => FragmentLocation::Unique(FragmentReplay {
+                episodes: vec![group(vec![first])],
+            }),
+        })
+    }
+
+    // Both consumers use exactly the same endpoint order and verification.
+    fn visit_fragments<'a>(
+        &'a self,
+        observations: &[&str],
+        max_skipped: usize,
+        mut visit: impl FnMut(usize, FragmentEnding<'a>) -> bool,
+    ) {
+        if !(2..=MAX_STEPS).contains(&observations.len())
+            || max_skipped > MAX_STEPS
+            || observations.iter().any(|text| text.trim_start().is_empty())
+        {
+            return;
+        }
+        let words = self
+            .fragments
+            .get_or_init(|| FragmentWords::build(&self.episodes));
+        let last = observations.len() - 1;
+        let mut rarest: Option<(usize, &[Position])> = None;
+        // One buffer for all the words. Bounds restart at each message.
+        let mut tokens = Vec::with_capacity(4 * observations.len());
+        let mut starts = [0; MAX_STEPS + 1];
+        for (i, text) in observations.iter().enumerate() {
+            let mut next = 0;
+            for token in text.split_whitespace() {
+                let Some(positions) = words.positions(token, &mut next) else {
+                    return;
+                };
+                if rarest.is_none_or(|(_, old)| positions.len() <= old.len()) {
+                    rarest = Some((i, positions));
+                }
+                tokens.push(token);
+            }
+            starts[i + 1] = tokens.len();
+        }
+        let Some((offset, anchors)) = rarest else {
+            return;
+        };
+        let probe = |i: usize| &tokens[starts[i]..starts[i + 1]];
+        // Repeated boilerplate across runs has the same byte-verified
+        // literal ID. Remember one hit and one miss per cue in this query.
+        let mut hits = [usize::MAX; MAX_STEPS];
+        let mut misses = [usize::MAX; MAX_STEPS];
+        self.visit_anchors(anchors, offset, last, max_skipped, |episode, end| {
+            let history = &self.episodes[episode];
+            let mut matches = |step: usize, cue: usize| {
+                if anchors.len() < 8 {
+                    return contains(&history[step].content, probe(cue));
+                }
+                let id = self.literals.row(episode)[step];
+                if hits[cue] == id {
+                    return true;
+                }
+                if misses[cue] == id {
+                    return false;
+                }
+                let found = contains(&history[step].content, probe(cue));
+                if found {
+                    hits[cue] = id;
+                } else {
+                    misses[cue] = id;
+                }
+                found
+            };
+            // A posting alone can never establish an ordered word match.
+            if !matches(end, last) {
+                return true;
+            }
+            let Some(bounds) = align(history, end, observations.len(), max_skipped, &mut matches)
+            else {
+                return true;
+            };
+            let choices = bounds.choices(|cue, first, j| {
+                first == j || contains(&bounds.span[j].content, probe(cue))
+            });
+            visit(episode, FragmentEnding { bounds, choices })
+        });
     }
 }
 
@@ -231,6 +315,23 @@ mod tests {
                             }
                         }
                         let replay = history.replay_fragments(&probes, skipped);
+                        let mut endings = replay
+                            .iter()
+                            .flat_map(|r| &r.episodes)
+                            .flat_map(|run| &run.endings)
+                            .map(|end| end.last());
+                        match history.fragment_location(&probes, skipped) {
+                            None => assert!(replay.is_none()),
+                            Some(FragmentLocation::Unique(only)) => {
+                                assert!(only.unique_ending().is_some());
+                                assert_eq!(Some(&only), replay.as_ref());
+                            }
+                            Some(FragmentLocation::Ambiguous([one, two])) => {
+                                assert_eq!(Some(one), endings.next());
+                                assert_eq!(Some(two), endings.next());
+                                assert_ne!(one.id, two.id);
+                            }
+                        }
                         let mut found = Vec::new();
                         if let Some(replay) = replay {
                             for run in replay.episodes {
@@ -270,6 +371,63 @@ mod tests {
     }
 
     #[test]
+    fn late_witnesses_and_repeated_words_survive_position_bounds() {
+        let mut history = EpisodeIndex::default();
+        // All the distractors contain both words. Many reuse the same
+        // literal ID. Their order or multiplicity is wrong.
+        for i in 0..32 {
+            history.add(vec![
+                row(i * 2, if i == 0 { "a b a" } else { "a a b" }),
+                row(i * 2 + 1, "close now"),
+            ]);
+        }
+        let probes = ["a b a", "close"];
+        let Some(FragmentLocation::Unique(one)) = history.fragment_location(&probes, 0) else {
+            panic!("only the first run fits");
+        };
+        assert_eq!(one.unique_ending().unwrap().last().key, "1");
+        history.add(vec![row(64, "a b a"), row(65, "close now")]);
+        let Some(FragmentLocation::Ambiguous([a, b])) = history.fragment_location(&probes, 0)
+        else {
+            panic!("the last candidate is the second witness");
+        };
+        assert_eq!((a.key.as_str(), b.key.as_str()), ("1", "65"));
+    }
+
+    #[test]
+    fn loops_distinguish_final_records_from_paths() {
+        let mut history = EpisodeIndex::default();
+        history.add(vec![
+            row(0, "begin again"),
+            row(1, "begin again"),
+            row(2, "ready now"),
+            row(3, "ready now"),
+            row(4, "ready now"),
+        ]);
+        // One location can be reached in multiple ways. Two locations
+        // can also be in the same episode and have identical text.
+        let probes = ["begin", "ready"];
+        let Some(FragmentLocation::Ambiguous([a, b])) = history.fragment_location(&probes, 2)
+        else {
+            panic!("two distinct final records are enough");
+        };
+        assert_eq!((a.key.as_str(), b.key.as_str()), ("2", "3"));
+        assert_eq!(
+            history.replay_fragments(&probes, 2).unwrap().episodes[0]
+                .endings
+                .len(),
+            3
+        );
+        // The consumer itself stops even though more candidates exist.
+        let mut visits = 0;
+        history.visit_fragments(&probes, 2, |_, _| {
+            visits += 1;
+            visits < 2
+        });
+        assert_eq!(visits, 2);
+    }
+
+    #[test]
     fn boundaries_multiplicity_and_case_are_literal() {
         let mut history = EpisodeIndex::default();
         history.add(vec![
@@ -299,6 +457,9 @@ mod tests {
         assert!(history.replay_fragments(&["Ash"], 0).is_none());
         assert!(history.replay_fragments(&["Ash"; 17], 0).is_none());
         assert!(history.replay_fragments(&["Ash", "prêt"], 17).is_none());
+        assert!(history.fragment_location(&["Ash", "prêt"], 17).is_none());
+        assert!(history.fragment_location(&["Ash", "  "], 0).is_none());
+        assert!(history.fragment_location(&["Ash"; 17], 0).is_none());
         // Appending invalidates the lazy postings. Equal texts in a second
         // episode must invalidate the previous unique location as well.
         history.add(vec![row(3, "Ash lost a token"), row(4, "état prêt")]);
@@ -320,7 +481,12 @@ mod tests {
         std::thread::scope(|s| {
             for _ in 0..4 {
                 s.spawn(|| {
-                    let replay = history.replay_fragments(&probes, 16).unwrap();
+                    let Some(FragmentLocation::Unique(replay)) =
+                        history.fragment_location(&probes, 16)
+                    else {
+                        panic!("many paths to one final record");
+                    };
+                    assert_eq!(replay, history.replay_fragments(&probes, 16).unwrap());
                     let only = replay.unique_ending().unwrap();
                     assert!(only.unique_path().is_none());
                     assert_eq!(only.paths().take(2).count(), 2);

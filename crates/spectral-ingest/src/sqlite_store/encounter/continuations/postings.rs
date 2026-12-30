@@ -33,12 +33,20 @@ impl Positions {
     }
 }
 
-/// Only word hashes and coordinates. Terms can repeat in a record, but
-/// its position occurs once per bucket. Collisions widen the scan only.
+// Min and max word offsets over the entire snapshot are necessary bounds,
+// never proof of a match. Repetitions update the bounds even though a
+// position appears just once. Hash collisions only widen the bounds.
+struct FragmentTerm {
+    hash: u64,
+    first: u32,
+    last: u32,
+    positions: Positions,
+}
+
 #[derive(Default)]
 pub(super) struct FragmentWords {
     hashes: DefaultHashBuilder,
-    words: HashMap<u64, Positions>,
+    words: HashTable<FragmentTerm>,
 }
 
 impl FragmentWords {
@@ -46,15 +54,28 @@ impl FragmentWords {
         let mut index = Self::default();
         for (episode, history) in episodes.iter().enumerate() {
             for (end, record) in history.iter().enumerate() {
-                for token in record.content.split_whitespace() {
-                    let key = index.hashes.hash_one(token);
-                    let list = index.words.entry(key).or_default();
-                    if !list
+                for (offset, token) in record.content.split_whitespace().enumerate() {
+                    let offset = u32::try_from(offset).unwrap_or(u32::MAX);
+                    let hash = index.hashes.hash_one(token);
+                    let term = index
+                        .words
+                        .entry(hash, |t| t.hash == hash, |t| t.hash)
+                        .or_insert_with(|| FragmentTerm {
+                            hash,
+                            first: offset,
+                            last: offset,
+                            positions: Positions::Empty,
+                        })
+                        .into_mut();
+                    term.first = term.first.min(offset);
+                    term.last = term.last.max(offset);
+                    if !term
+                        .positions
                         .rows()
                         .last()
                         .is_some_and(|p| p.episode == episode && p.end == end)
                     {
-                        list.push(Position { episode, end });
+                        term.positions.push(Position { episode, end });
                     }
                 }
             }
@@ -62,8 +83,16 @@ impl FragmentWords {
         index
     }
 
-    pub(super) fn positions(&self, word: &str) -> Option<&[Position]> {
-        Some(self.words.get(&self.hashes.hash_one(word))?.rows())
+    /// Advance a lower bound for the next token's ordinal within one
+    /// record. Saturation can admit extra candidates but cannot lose one.
+    pub(super) fn positions(&self, word: &str, next: &mut u32) -> Option<&[Position]> {
+        let hash = self.hashes.hash_one(word);
+        let term = self.words.find(hash, |t| t.hash == hash)?;
+        if *next > term.last {
+            return None;
+        }
+        *next = term.first.max(*next).saturating_add(1);
+        Some(term.positions.rows())
     }
 }
 

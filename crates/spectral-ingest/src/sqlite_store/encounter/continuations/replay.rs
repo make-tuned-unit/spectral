@@ -3,7 +3,7 @@
 //! Each endpoint is stored once, even if many paths lead to it.
 
 mod fragments;
-pub use fragments::{FragmentEnding, FragmentPath, FragmentReplay};
+pub use fragments::{FragmentEnding, FragmentLocation, FragmentPath, FragmentReplay};
 
 mod pattern;
 pub use pattern::{ParameterRule, PatternEnding, PatternPath, PatternReplay};
@@ -516,7 +516,7 @@ fn align(
     end: usize,
     n: usize,
     skipped: usize,
-    matches: impl Fn(usize, usize) -> bool,
+    mut matches: impl FnMut(usize, usize) -> bool,
 ) -> Option<ReplayEnding<'_>> {
     if end + 1 < n {
         return None;

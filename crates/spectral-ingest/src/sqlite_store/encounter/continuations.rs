@@ -20,9 +20,9 @@ pub use routine::RoutineHistory;
 
 mod replay;
 pub use replay::{
-    EpisodeReplay, FragmentEnding, FragmentPath, FragmentReplay, ParameterRule, PatternEnding,
-    PatternPath, PatternReplay, ReplayCheck, ReplayChoice, ReplayEnding, ReplayEpisode,
-    ReplayLocation, ReplayOutcome, ReplayPath,
+    EpisodeReplay, FragmentEnding, FragmentLocation, FragmentPath, FragmentReplay, ParameterRule,
+    PatternEnding, PatternPath, PatternReplay, ReplayCheck, ReplayChoice, ReplayEnding,
+    ReplayEpisode, ReplayLocation, ReplayOutcome, ReplayPath,
 };
 
 /// A concrete occurrence and its immediate visible successor in one episode.

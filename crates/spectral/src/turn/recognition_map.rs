@@ -125,30 +125,58 @@ impl EvidenceTurn {
         history.with_cues(|_, steps| {
             // The turn's usual cue-filtered index can miss shortened endings.
             let replay = closed.replay_fragments(steps, max_skipped)?;
-            let positions = self.positions(
-                replay
-                    .episodes
-                    .iter()
-                    .flat_map(|run| &run.endings)
-                    .map(|end| end.fixed_records()),
-            )?;
-            let observations = steps
-                .iter()
-                .zip(positions)
-                .map(|(&text, position)| {
-                    let relation = match position.fixed {
-                        None => FragmentRelation::Ambiguous,
-                        Some(row) if row.content == text => FragmentRelation::Verbatim,
-                        Some(row) => spectral_recognition::detect_conflict(text, &row.content)
-                            .map_or(FragmentRelation::Partial, FragmentRelation::Conflict),
-                    };
-                    FragmentObservation { position, relation }
-                })
-                .collect();
-            Some(FragmentMap {
-                replay,
-                observations,
+            self.map_fragments(steps, replay)
+        })
+    }
+
+    /// Check for a single possible final record before requesting a full
+    /// [Self::fragment_map]. A unique result includes that same map, with
+    /// all its fixed sources, alternative paths and conflict checks.
+    /// An ambiguous result gives only two witnesses, with no inferred
+    /// agreement or action. Uses the original scope and observations.
+    pub fn fragment_location(
+        &self,
+        max_skipped: usize,
+    ) -> Option<crate::FragmentLocation<'_, FragmentMap<'_>>> {
+        let history = self.history.as_ref()?;
+        let closed = history.closed.as_ref()?;
+        history.with_cues(|_, steps| {
+            use crate::FragmentLocation::{Ambiguous, Unique};
+            Some(match closed.fragment_location(steps, max_skipped)? {
+                Unique(replay) => Unique(self.map_fragments(steps, replay)?),
+                Ambiguous(records) => Ambiguous(records),
             })
+        })
+    }
+
+    fn map_fragments<'a>(
+        &'a self,
+        steps: &[&str],
+        replay: FragmentReplay<'a>,
+    ) -> Option<FragmentMap<'a>> {
+        let positions = self.positions(
+            replay
+                .episodes
+                .iter()
+                .flat_map(|run| &run.endings)
+                .map(|end| end.fixed_records()),
+        )?;
+        let observations = steps
+            .iter()
+            .zip(positions)
+            .map(|(&text, position)| {
+                let relation = match position.fixed {
+                    None => FragmentRelation::Ambiguous,
+                    Some(row) if row.content == text => FragmentRelation::Verbatim,
+                    Some(row) => spectral_recognition::detect_conflict(text, &row.content)
+                        .map_or(FragmentRelation::Partial, FragmentRelation::Conflict),
+                };
+                FragmentObservation { position, relation }
+            })
+            .collect();
+        Some(FragmentMap {
+            replay,
+            observations,
         })
     }
 

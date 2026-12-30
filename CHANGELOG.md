@@ -293,6 +293,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Recognition & Adaptive Turns
 
+- Added [fragment location checks](docs/FRAGMENT_LOCATIONS.md#when-one-ending-matters)
+  on episode indexes and live turns. A second possible ending proves
+  ambiguity. Full replay also reuses comparisons of repeated text and
+  rules out impossible word orders before visiting matching runs.
+
 - Added [fragment replay](docs/FRAGMENT_LOCATIONS.md) for shortened
   observations. The optional turn map shows historical positions,
   competing placements and possible conflicts in the original text.
