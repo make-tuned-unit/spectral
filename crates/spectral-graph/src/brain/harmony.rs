@@ -1001,6 +1001,16 @@ impl Brain {
             (direct, Vec::new(), HashMap::new())
         };
 
+        // Lexical matches form the prefix of the candidate array. Resolve
+        // their scoped metadata once for ACR, reply transfer and packing.
+        let mut sources = Vec::with_capacity(lex_pool.len());
+        for hit in &lex_pool {
+            sources.push(
+                idx.indexed_message(&hit.key)
+                    .expect("indexed lexical match"),
+            );
+        }
+
         // Compute baseline delivery set directly from lex_pool in O(pool_depth)
         // (avoids calling idx.search a second time on every Harmony query).
         // Storage is bounded by actual candidates even for an unlimited request.
@@ -1008,11 +1018,11 @@ impl Brain {
         {
             let mut base_room = max_bytes;
             let mut base_count = 0;
-            for (rank, m) in lex_pool.iter().enumerate() {
+            for (rank, source) in sources.iter().enumerate() {
                 if base_count >= max_messages || base_room == 0 {
                     break;
                 }
-                let cost = idx.byte_cost(&m.key).unwrap_or(0);
+                let cost = source.cost;
                 if cost > base_room {
                     continue;
                 }
@@ -1064,10 +1074,11 @@ impl Brain {
                 .enumerate()
                 .filter(|(_, m)| m.own + m.meaning > 0.0 && m.score() >= seed_floor)
                 .map(|(li, m)| {
-                    let prof = idx.slot_profile(&m.key);
-                    let cog_w = match prof {
-                        Some(p) if p.is_question || p.assertiveness <= 0.20 => 0.55,
-                        _ => 1.0,
+                    let prof = sources[li].profile();
+                    let cog_w = if prof.is_question || prof.assertiveness <= 0.20 {
+                        0.55
+                    } else {
+                        1.0
                     };
                     let spk_w = if lex_spk_align[li] == Some(false) {
                         0.45
@@ -1161,28 +1172,29 @@ impl Brain {
             Vec::new()
         };
 
-        // Assemble unique candidate key union preserving deterministic order.
-        // Register the unique lexical hits first. Their candidate indices are
-        // their ranks. All other layers either join one or append to this prefix.
-        let mut key_order: Vec<&str> = Vec::with_capacity(lex_pool.len());
-        let mut key_to_idx: HashMap<&str, usize> = HashMap::with_capacity(lex_pool.len());
-        let mut register = |key: &str| -> usize {
+        // All other engines join the lexical prefix or append one
+        // message. Never resolve a position against another snapshot.
+        let mut key_order: Vec<_> = sources.iter().map(|s| s.key()).collect();
+        let mut key_to_idx: HashMap<&str, usize> = key_order
+            .iter()
+            .enumerate()
+            .map(|(rank, &key)| (key, rank))
+            .collect();
+        debug_assert_eq!(key_to_idx.len(), key_order.len());
+        let mut register = |key: &str, sources: &mut Vec<_>| -> usize {
             if let Some(&i) = key_to_idx.get(key) {
                 return i;
             }
             let i = key_order.len();
-            let key = idx
-                .indexed_key(key)
+            let source = idx
+                .indexed_message(key)
                 .expect("scoped candidate belongs to this index");
-            key_order.push(key);
-            key_to_idx.insert(key, i);
+            sources.push(source);
+            key_order.push(source.key());
+            key_to_idx.insert(source.key(), i);
             i
         };
 
-        for (rank, m) in lex_pool.iter().enumerate() {
-            let ci = register(&m.key);
-            debug_assert_eq!(ci, rank);
-        }
         let lexical_own = |ci: usize| lex_pool.get(ci).map_or(0.0, |m| m.own + m.meaning);
 
         // Cognitive Q->A Resonance Transfer registration: when a top lexical
@@ -1200,9 +1212,7 @@ impl Brain {
                 900
             };
             for (li, m) in lex_pool.iter().enumerate() {
-                let Some(prof) = idx.slot_profile(&m.key) else {
-                    continue;
-                };
+                let prof = sources[li].profile();
                 let src_align = lex_spk_align[li];
                 if prof.is_question {
                     // Look at immediate reply (`pos + 1`), or `pos + 2` if `pos + 1`
@@ -1234,7 +1244,7 @@ impl Brain {
                             && next_prof.assertiveness >= 0.45
                             && next_bytes <= reply_byte_cap
                         {
-                            let next_ci = register(next_key);
+                            let next_ci = register(next_key, &mut sources);
                             let transfer = 0.34 * m.score() * config.lexical_weight;
                             reply_edges.push((li, next_ci, transfer, next_key, via));
                         }
@@ -1327,7 +1337,7 @@ impl Brain {
         let mut const_info: HashMap<usize, ConstellationHit> = HashMap::new();
         for hit in constellation_hits {
             if eligible(&hit.key) && !disputed(&hit.partner_key) {
-                let ci = register(&hit.key);
+                let ci = register(&hit.key, &mut sources);
                 const_info.entry(ci).or_insert(hit);
             }
         }
@@ -1347,7 +1357,7 @@ impl Brain {
                 | AcrBridgeKind::GraphDocument => acr_cross_count += 1,
                 AcrBridgeKind::EpisodeMidRange { .. } => acr_ep_count += 1,
             }
-            let ci = register(&hit.key);
+            let ci = register(&hit.key, &mut sources);
             if acr_info.get(&ci).is_none_or(|prev| hit.score > prev.score) {
                 acr_info.insert(ci, hit);
             }
@@ -1357,7 +1367,7 @@ impl Brain {
             if !eligible(&hit.key) {
                 continue;
             }
-            let ci = register(&hit.key);
+            let ci = register(&hit.key, &mut sources);
             if concept_info
                 .get(&ci)
                 .is_none_or(|prev| hit.score > prev.score)
@@ -1391,7 +1401,7 @@ impl Brain {
                     "feedback changed while selecting exchange evidence".into(),
                 ));
             }
-            let ci = register(&hit.key);
+            let ci = register(&hit.key, &mut sources);
             if trace.is_some() {
                 exchange_ranks.insert(ci, ex_rank);
             }
@@ -1406,7 +1416,7 @@ impl Brain {
         };
         let mut support = HashMap::new();
         for (key, prior) in priors {
-            support.insert(register(key), prior);
+            support.insert(register(key, &mut sources), prior);
         }
         if key_order.is_empty() {
             return Ok(HarmonyHits {
@@ -1564,7 +1574,7 @@ impl Brain {
         > = HashMap::new();
         let mut speaker_has_older_session: HashMap<Option<usize>, bool> = HashMap::new();
         if config.enable_spectrogram && target.change > 0.0 {
-            for (ci, &key) in key_order.iter().enumerate() {
+            for (ci, source) in sources.iter().enumerate() {
                 if vetoes[ci] {
                     continue;
                 }
@@ -1572,13 +1582,11 @@ impl Brain {
                 if lex_own <= 0.0 {
                     continue;
                 }
-                let Some(prof) = idx.slot_profile(key) else {
+                let prof = source.profile();
+                let Some(at) = source.observed_at() else {
                     continue;
                 };
-                let Some(at) = idx.slot_observed_at(key) else {
-                    continue;
-                };
-                let spk = idx.slot_speaker_id(key);
+                let spk = source.speaker();
                 if !prof.is_question && prof.assertiveness >= 0.45 && prof.change_signal >= 0.35 {
                     newest_change_by_speaker
                         .entry(spk)
@@ -1591,19 +1599,15 @@ impl Brain {
                 }
             }
             if !newest_change_by_speaker.is_empty() {
-                for (ci, &key) in key_order.iter().enumerate() {
+                for (ci, source) in sources.iter().enumerate() {
                     if vetoes[ci] || lexical_own(ci) <= 0.0 {
                         continue;
                     }
-                    let spk = idx.slot_speaker_id(key);
-                    if let (Some(&(new_at, new_ci)), Some(at)) = (
-                        newest_change_by_speaker.get(&spk),
-                        idx.slot_observed_at(key),
-                    ) {
-                        if at < new_at
-                            && idx.slot_episode_group(key)
-                                != idx.slot_episode_group(key_order[new_ci])
-                        {
+                    let spk = source.speaker();
+                    if let (Some(&(new_at, new_ci)), Some(at)) =
+                        (newest_change_by_speaker.get(&spk), source.observed_at())
+                    {
+                        if at < new_at && source.episode != sources[new_ci].episode {
                             speaker_has_older_session.insert(spk, true);
                         }
                     }
@@ -1633,10 +1637,8 @@ impl Brain {
         let mut ambient_scores = vec![0.0_f64; n_cand];
         let mut cand_assertive = vec![false; n_cand];
 
-        for (ci, &key) in key_order.iter().enumerate() {
-            let Some(prof) = idx.slot_profile(key) else {
-                continue;
-            };
+        for (ci, source) in sources.iter().enumerate() {
+            let prof = source.profile();
             let vetoed = vetoes[ci];
             cand_assertive[ci] = !prof.is_question && prof.assertiveness >= 0.50;
 
@@ -1665,7 +1667,7 @@ impl Brain {
             let inspect_profile =
                 config.enable_spectrogram && !vetoed && prof.assertiveness >= 0.45;
             let spec_sig = if target.active && (acr.is_some() || inspect_profile) {
-                target.resonance_score(&prof)
+                target.resonance_score(prof)
             } else {
                 0.0
             };
@@ -2073,7 +2075,7 @@ impl Brain {
                 if !direct {
                     continue;
                 }
-                let Some(ep) = idx.slot_episode_group(key_order[ci]) else {
+                let Some(ep) = sources[ci].episode else {
                     continue;
                 };
                 let mut lbits = 0u8;
@@ -2118,7 +2120,7 @@ impl Brain {
                     if !direct {
                         continue;
                     }
-                    let Some(ep) = idx.slot_episode_group(key_order[ci]) else {
+                    let Some(ep) = sources[ci].episode else {
                         continue;
                     };
                     let Some(&(lbits, funion, gturns)) = ep_stats.get(&ep) else {
@@ -2157,19 +2159,20 @@ impl Brain {
             if fused[ci] <= 0.0 {
                 continue;
             }
-            let Some(cost) = idx.byte_cost(key).filter(|&c| c <= max_bytes) else {
+            let cost = sources[ci].cost;
+            if cost > max_bytes {
                 continue;
-            };
+            }
             let digest = if config.selection == EvidenceSelection::All {
                 None
             } else {
-                let Some(hash) = idx.evidence_digest(key, config.selection) else {
+                let Some(hash) = sources[ci].evidence_digest(config.selection) else {
                     continue;
                 };
                 Some(hash)
             };
             let episode = if config.enable_episode_diversity {
-                idx.slot_episode_group(key).map(|id| {
+                sources[ci].episode.map(|id| {
                     let next = episode_ids.len();
                     *episode_ids.entry(id).or_insert(next)
                 })
@@ -2249,8 +2252,8 @@ impl Brain {
             let place = (1..picked_ci.len())
                 .rev()
                 .find(|&at| !support.contains_key(&picked_ci[at]));
-            let digest = |ci: usize| idx.evidence_digest(key_order[ci], config.selection);
-            let cost = |ci: usize| idx.byte_cost(key_order[ci]).unwrap_or(usize::MAX);
+            let digest = |ci: usize| sources[ci].evidence_digest(config.selection);
+            let cost = |ci: usize| sources[ci].cost;
             let wanted = suspended.first().map(|&(_, ci)| ci);
             let wanted = wanted.filter(|ci| !picked_ci.contains(ci));
             if let (Some(at), Some(ci)) = (place, wanted) {
@@ -2314,7 +2317,7 @@ impl Brain {
                         concept: concept_contrib[ci],
                         ambient: amb_contrib[ci],
                         synergy: ep_synergy_mult[ci],
-                        cost: idx.byte_cost(key).unwrap_or(0),
+                        cost: sources[ci].cost,
                         direct_rank: (ci < lex_pool.len()).then_some(ci),
                         exchange_rank: exchange_ranks.get(&ci).copied(),
                         vetoed: vetoes[ci],
@@ -2334,9 +2337,9 @@ impl Brain {
             let mut room = max_bytes;
             for &ci in &picked_ci {
                 step_rooms.push((room, fused[ci]));
-                let c_cost = idx.byte_cost(key_order[ci]).unwrap_or(0);
+                let c_cost = sources[ci].cost;
                 room = room.saturating_sub(c_cost);
-                if let Some(d) = idx.evidence_digest(key_order[ci], config.selection) {
+                if let Some(d) = sources[ci].evidence_digest(config.selection) {
                     if config.selection != EvidenceSelection::All {
                         picked_digests.insert(d);
                     }
@@ -2348,7 +2351,7 @@ impl Brain {
                 if !admitted_set.contains(&ci) {
                     let reason = if fused[ci] <= 0.0 {
                         "non_positive"
-                    } else if idx.byte_cost(key).is_none_or(|c| c > max_bytes) {
+                    } else if sources[ci].cost > max_bytes {
                         "oversized"
                     } else {
                         "ineligible"

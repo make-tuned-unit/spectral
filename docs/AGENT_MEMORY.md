@@ -7,6 +7,9 @@ and [the next-run checklist](internal/AGENT_MEMORY_PROTOCOL.md). The central que
 is what the agent has actually encountered, what happened next on other occasions,
 and which records it later reported using. Keep those three claims separate.
 
+The [30 December Harmony replay](ENGINE_BALANCE.md) compares what the individual
+layers contributed when only six messages could be delivered.
+
 ## What is ready to use
 
 - Use `Brain::prepare_turn` to bring retrieval, recognition, action history,

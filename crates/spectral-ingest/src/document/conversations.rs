@@ -844,6 +844,35 @@ pub struct ConversationIndex {
     gram_ends: Ends<super::Gram>,
 }
 
+/// One message in a particular scoped index. A borrow keeps its profile,
+/// episode, time, role and byte cost on the same version during fusion.
+#[derive(Clone, Copy)]
+pub struct IndexedMessage<'a> {
+    slot: &'a Slot,
+    pub episode: Option<usize>,
+    pub cost: usize,
+}
+
+impl<'a> IndexedMessage<'a> {
+    pub fn key(self) -> &'a str {
+        &self.slot.key
+    }
+    pub fn profile(self) -> &'a CognitiveProfile {
+        &self.slot.profile
+    }
+    pub fn observed_at(self) -> Option<DateTime<Utc>> {
+        self.slot.at
+    }
+    pub fn speaker(self) -> Option<usize> {
+        self.slot.speaker
+    }
+    pub fn evidence_digest(self, selection: EvidenceSelection) -> Option<&'a [u8; 32]> {
+        selection
+            .accepts(self.slot)
+            .then_some(self.slot.digest.as_bytes())
+    }
+}
+
 /// Text-local features only. Speaker vocabulary, frequencies, conversation
 /// membership, query terms and all eligibility decisions remain live.
 struct BridgeSeed {
@@ -2071,6 +2100,16 @@ impl ConversationIndex {
         Ok(order)
     }
 
+    /// Resolve a candidate once for all passes of a scoped search.
+    pub fn indexed_message(&self, key: &str) -> Option<IndexedMessage<'_>> {
+        let &s = self.key_to_slot.get(key)?;
+        Some(IndexedMessage {
+            slot: &self.slots[s],
+            episode: self.episode_group(s),
+            cost: self.slot_bytes[s] as usize + 1,
+        })
+    }
+
     /// Borrow the canonical key already owned by the visible, current index.
     pub fn indexed_key(&self, key: &str) -> Option<&str> {
         self.key_to_slot.get_key_value(key).map(|(k, _)| k.as_ref())
@@ -2157,7 +2196,10 @@ impl ConversationIndex {
     /// Conversation slot index and whether it belongs to a named conversation
     /// (excluding unlabeled isolated notes) for soft submodular episode diversity.
     pub fn slot_episode_group(&self, key: &str) -> Option<usize> {
-        let &s = self.key_to_slot.get(key)?;
+        self.episode_group(*self.key_to_slot.get(key)?)
+    }
+
+    fn episode_group(&self, s: usize) -> Option<usize> {
         let c = self.slot_conv[s] as usize;
         let conv = &self.convs[c];
         if conv.id.is_none() || (self.isolate_notes && conv.labeled_count == 0) {
@@ -2679,9 +2721,9 @@ impl ConversationIndex {
     /// Score pairs of turns in one conversation that carry different query
     /// terms, for terms that no single turn holds together. Returns each turn
     /// with such a partner once, in no particular order. At most 64 terms.
-    fn split_evidence(
+    fn split_evidence<T>(
         &self,
-        terms: &[(String, f64, &[Posting])],
+        terms: &[(T, f64, &[Posting])],
         max_turn_gap: usize,
     ) -> Vec<(usize, SplitScore)> {
         // The terms each turn carries, one bit per term.
@@ -3089,8 +3131,9 @@ impl ConversationIndex {
         // Only pair genuine rare content landmarks (skip high-DF chatter words and speaker names).
         let df_cap = ((n as f64 * 0.10) as usize).max(12);
         let min_idf = if n >= 40 { 2.2 } else { 0.05 };
-        let mut terms: Vec<(String, f64, &[Posting])> = Vec::new();
-        let mut seen_terms: HashSet<String> = HashSet::new();
+        // Raw terms are already grouped by stem. Keep references to the
+        // query and static morphology cache until the winners are known.
+        let mut terms: Vec<(&str, f64, &[Posting])> = Vec::new();
         for (term, _) in raw_terms {
             if terms.len() >= 64
                 || term.len() < 3
@@ -3102,8 +3145,8 @@ impl ConversationIndex {
             if let Some(list) = self.words.get(term.as_str()) {
                 if !list.is_empty() && list.len() <= df_cap {
                     let w = idf(n as f64, list.len());
-                    if w >= min_idf && seen_terms.insert(term.clone()) {
-                        terms.push((term.clone(), w, list.as_slice()));
+                    if w >= min_idf {
+                        terms.push((term.as_str(), w, list.as_slice()));
                     }
                 }
             }
@@ -3114,6 +3157,9 @@ impl ConversationIndex {
         // peers ("buy", "kids", "contest") so split-evidence pairs still lock.
         let mut morph_candidates: Vec<&'static str> = Vec::new();
         for raw_w in query.split(|c: char| !c.is_alphanumeric()) {
+            if raw_w.len() < 3 && raw_w.is_ascii() {
+                continue;
+            }
             let lw = raw_w.to_lowercase();
             if lw.len() >= 3 {
                 for &v in morphology_variants(&lw) {
@@ -3133,15 +3179,15 @@ impl ConversationIndex {
                     || stem.len() < 3
                     || ROLES.contains(&stem.as_str())
                     || speaker_terms.contains_key(stem)
-                    || seen_terms.contains(stem)
+                    || terms.iter().any(|&(seen, _, _)| seen == stem)
                 {
                     continue;
                 }
                 if let Some(list) = self.words.get(stem.as_str()) {
                     if !list.is_empty() && list.len() <= df_cap {
                         let w = idf(n as f64, list.len()) * 0.90;
-                        if w >= min_idf && seen_terms.insert(stem.clone()) {
-                            terms.push((stem.clone(), w, list.as_slice()));
+                        if w >= min_idf {
+                            terms.push((stem.as_str(), w, list.as_slice()));
                         }
                     }
                 }
@@ -3194,8 +3240,8 @@ impl ConversationIndex {
                 |(s, score, anchor_t, target_t, partner, gap)| ConstellationHit {
                     key: self.slots[s].key.to_string(),
                     score,
-                    anchor_term: terms[anchor_t].0.clone(),
-                    target_term: terms[target_t].0.clone(),
+                    anchor_term: terms[anchor_t].0.to_owned(),
+                    target_term: terms[target_t].0.to_owned(),
                     partner_key: self.slots[partner].key.to_string(),
                     turn_gap: gap,
                     same_episode: true,
@@ -3344,14 +3390,27 @@ impl ConversationIndex {
         let min_bridge_idf = if n >= 40 { 3.0 } else { 0.05 };
         let ultra_rare_idf = if n >= 40 { 4.2 } else { 0.05 };
 
-        // term -> (seed_count, is_proper, best_seed_key, seed_convs)
-        let mut bridge_meta: HashMap<String, (usize, bool, String, HashSet<usize>)> =
-            HashMap::new();
-        // Bigram cross-session candidates: (t_a, t_b) -> (best_seed_key, seed_convs)
-        let mut bigram_meta: HashMap<(String, String), (String, HashSet<usize>)> = HashMap::new();
-        // Brain-local episodic PMI co-occurrence counts across all passed seeds:
-        // term -> (seed_turn_count, best_seed_key, seed_convs)
-        let mut pmi_meta: HashMap<String, (usize, String, HashSet<usize>)> = HashMap::new();
+        // Keep terms borrowed until a bridge actually wins. PMI and rare
+        // terms need only distinguish one contributing conversation from
+        // more than one. Keep separate counts: only the first five seeds
+        // contribute to rare bridges, while PMI sees the entire seed pool.
+        struct Term<'a> {
+            list: &'a [Posting],
+            first: &'a str,
+            first_conv: usize,
+            last_seed: usize,
+            count: usize,
+            multiple: bool,
+            rare: Option<Rare<'a>>,
+        }
+        struct Rare<'a> {
+            key: &'a str,
+            single_conv: Option<usize>,
+            count: usize,
+            proper: bool,
+        }
+        let mut terms = hashbrown::HashMap::<&str, Term<'_>>::new();
+        let mut bigrams = hashbrown::HashMap::<(&str, &str), (&str, Vec<usize>)>::new();
         let mut seed_slots: Vec<(usize, &str)> = Vec::new();
         let mut seed_slot_set: HashSet<usize> = HashSet::new();
 
@@ -3377,40 +3436,61 @@ impl ConversationIndex {
 
             // 1. Rare unigram cross-session bridges (from top 5 seeds to stay crisp)
             //    + Brain-local PMI co-occurrence accumulation across ALL seeds.
-            let mut seen_in_seed = HashSet::new();
-            for &term in &content_seq {
-                if query_set.contains(term) || !seen_in_seed.insert(term) {
+            for &word in &content_seq {
+                let term = word.as_str();
+                if query_set.contains(term) {
                     continue;
                 }
-                let Some(list) = self.words.get(term.as_str()) else {
-                    continue;
+                let entry = match terms.entry(term) {
+                    hashbrown::hash_map::Entry::Occupied(entry) => {
+                        let meta = entry.into_mut();
+                        if meta.last_seed == seed_pos {
+                            continue;
+                        }
+                        meta.last_seed = seed_pos;
+                        meta
+                    }
+                    hashbrown::hash_map::Entry::Vacant(entry) => {
+                        let Some(list) = self.words.get(term) else {
+                            continue;
+                        };
+                        // The PMI frequency range contains the rare range.
+                        if list.len() < 2 || list.len() > pmi_df_cap {
+                            continue;
+                        }
+                        entry.insert(Term {
+                            list,
+                            first: seed_key,
+                            first_conv: s_conv,
+                            last_seed: seed_pos,
+                            count: 0,
+                            multiple: false,
+                            rare: None,
+                        })
+                    }
                 };
-                if list.len() >= 2 && list.len() <= pmi_df_cap {
-                    let pentry = pmi_meta
-                        .entry(term.clone())
-                        .or_insert_with(|| (0, seed_key.to_owned(), HashSet::new()));
-                    pentry.0 += 1;
-                    pentry.2.insert(s_conv);
-                }
-                if seed_pos >= 5 || list.len() < 2 || list.len() > df_max {
+                entry.count += 1;
+                entry.multiple |= entry.first_conv != s_conv;
+                if seed_pos >= 5
+                    || entry.list.len() > df_max
+                    || !entry
+                        .list
+                        .iter()
+                        .any(|p| self.slot_conv[p.slot as usize] as usize != s_conv)
+                {
                     continue;
                 }
-                // Must bridge into at least one DIFFERENT conversation.
-                let crosses = list
-                    .iter()
-                    .any(|p| self.slot_conv[p.slot as usize] as usize != s_conv);
-                if !crosses {
-                    continue;
+                let rare = entry.rare.get_or_insert(Rare {
+                    key: seed_key,
+                    single_conv: Some(s_conv),
+                    count: 0,
+                    proper: false,
+                });
+                rare.count += 1;
+                if rare.single_conv != Some(s_conv) {
+                    rare.single_conv = None;
                 }
-                let is_proper = proper_raw
-                    .iter()
-                    .any(|raw| raw == term || raw.starts_with(term.as_str()));
-                let entry = bridge_meta
-                    .entry(term.clone())
-                    .or_insert_with(|| (0, false, seed_key.to_owned(), HashSet::new()));
-                entry.0 += 1;
-                entry.1 |= is_proper;
-                entry.3.insert(s_conv);
+                rare.proper |= proper_raw.iter().any(|raw| raw.starts_with(term));
             }
 
             // 2. Rare adjacent content-bigram bridges (from top 5 seeds): catches
@@ -3439,87 +3519,84 @@ impl ConversationIndex {
                         continue;
                     }
                     let pair = if a <= b {
-                        (a.clone(), b.clone())
+                        (a.as_str(), b.as_str())
                     } else {
-                        (b.clone(), a.clone())
+                        (b.as_str(), a.as_str())
                     };
-                    let entry = bigram_meta
+                    let (_, groups) = bigrams
                         .entry(pair)
-                        .or_insert_with(|| (seed_key.to_owned(), HashSet::new()));
-                    entry.1.insert(s_conv);
+                        .or_insert_with(|| (seed_key, Vec::new()));
+                    // At most five seed conversations. Repeated bigrams
+                    // still count against the per-seed limit below.
+                    if !groups.contains(&s_conv) {
+                        groups.push(s_conv);
+                    }
                     seed_bigrams += 1;
                 }
             }
         }
 
-        let mut bridge_terms: Vec<(String, f64, String, HashSet<usize>)> = bridge_meta
-            .into_iter()
-            .filter_map(|(term, (count, is_proper, seed_key, convs))| {
-                let df = self.words.get(term.as_str())?.len();
-                let base_idf = idf(n as f64, df);
-                if base_idf < min_bridge_idf {
+        let mut bridge_terms: Vec<_> = terms
+            .iter()
+            .filter_map(|(&term, meta)| {
+                let rare = meta.rare.as_ref()?;
+                let base_idf = idf(n as f64, meta.list.len());
+                if base_idf < min_bridge_idf
+                    || (!rare.proper && rare.count < 2 && base_idf < ultra_rare_idf)
+                {
                     return None;
                 }
-                // Require genuine bridge evidence: proper noun, multi-seed consensus,
-                // or ultra-rare landmark.
-                if !is_proper && count < 2 && base_idf < ultra_rare_idf {
-                    return None;
-                }
-                let consensus = 1.0 + 0.65 * (count.saturating_sub(1) as f64);
-                let proper_mult = if is_proper { 1.45 } else { 1.0 };
-                Some((term, base_idf * consensus * proper_mult, seed_key, convs))
+                let consensus = 1.0 + 0.65 * (rare.count.saturating_sub(1) as f64);
+                let proper_mult = if rare.proper { 1.45 } else { 1.0 };
+                Some((term, base_idf * consensus * proper_mult, rare, meta.list))
             })
             .collect();
-        bridge_terms.sort_unstable_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        bridge_terms.sort_unstable_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(b.0)));
         bridge_terms.truncate(max_bridges);
 
         // Score cross-session turns containing those rare bridging landmarks.
         // slot -> (score, terms, strongest_term_score, seed_key)
-        let mut cross_acc: HashMap<usize, (f64, Vec<String>, f64, String)> = HashMap::new();
-        for (term, weight, seed_key, seed_convs) in &bridge_terms {
-            if let Some(list) = self.words.get(term.as_str()) {
-                for p in list {
-                    let s = p.slot as usize;
-                    let c = self.slot_conv[s] as usize;
-                    if seed_convs.len() == 1 && seed_convs.contains(&c) {
-                        continue;
-                    }
-                    let spk_mult = match &speaker_ctx {
-                        Some(ctx) => match self.slot_speaker_alignment(s, ctx) {
-                            Some(true) => 1.15,
-                            Some(false) => 0.55,
-                            None if ctx.anyone => 0.90,
-                            None => 1.0,
-                        },
+        let mut cross_acc = hashbrown::HashMap::<usize, (f64, Vec<String>, f64, &str)>::new();
+        for (term, weight, rare, list) in bridge_terms {
+            for p in list {
+                let s = p.slot as usize;
+                let c = self.slot_conv[s] as usize;
+                if rare.single_conv == Some(c) {
+                    continue;
+                }
+                let spk_mult = match &speaker_ctx {
+                    Some(ctx) => match self.slot_speaker_alignment(s, ctx) {
+                        Some(true) => 1.15,
+                        Some(false) => 0.55,
+                        None if ctx.anyone => 0.90,
                         None => 1.0,
-                    };
-                    let contrib = weight
-                        * spk_mult
-                        * bm25(
-                            p.count as usize,
-                            f64::from(self.slot_words[s]) / msg_word_mean,
-                        );
-                    let entry = cross_acc
-                        .entry(s)
-                        .or_insert_with(|| (0.0, Vec::new(), 0.0, seed_key.clone()));
-                    entry.0 += contrib;
-                    if !entry.1.contains(term) {
-                        entry.1.push(term.clone());
-                    }
-                    if contrib > entry.2 {
-                        entry.2 = contrib;
-                        entry.3 = seed_key.clone();
-                    }
+                    },
+                    None => 1.0,
+                };
+                let contrib = weight
+                    * spk_mult
+                    * bm25(
+                        p.count as usize,
+                        f64::from(self.slot_words[s]) / msg_word_mean,
+                    );
+                let entry = cross_acc
+                    .entry(s)
+                    .or_insert_with(|| (0.0, Vec::new(), 0.0, rare.key));
+                entry.0 += contrib;
+                // Each distinct bridge term has one posting per slot.
+                entry.1.push(term.to_owned());
+                if contrib > entry.2 {
+                    entry.2 = contrib;
+                    entry.3 = rare.key;
                 }
             }
         }
 
         // Merge rare cross-session bigram bridges (exact two-pointer sorted slot intersection).
-        type ScoredBigram = (String, f64, Vec<usize>, String, HashSet<usize>);
+        type ScoredBigram<'a> = (String, f64, Vec<usize>, &'a str, Vec<usize>);
         let mut scored_bigrams: Vec<ScoredBigram> = Vec::new();
-        for ((a, b), (seed_key, seed_convs)) in bigram_meta {
-            let (Some(la), Some(lb)) = (self.words.get(a.as_str()), self.words.get(b.as_str()))
-            else {
+        for ((a, b), (seed_key, seed_convs)) in bigrams {
+            let (Some(la), Some(lb)) = (self.words.get(a), self.words.get(b)) else {
                 continue;
             };
             let shared = intersect_posting_slots(la, lb);
@@ -3561,14 +3638,14 @@ impl ConversationIndex {
                     weight * spk_mult * bm25(1, f64::from(self.slot_words[s]) / msg_word_mean);
                 let entry = cross_acc
                     .entry(s)
-                    .or_insert_with(|| (0.0, Vec::new(), 0.0, seed_key.clone()));
+                    .or_insert_with(|| (0.0, Vec::new(), 0.0, seed_key));
                 entry.0 += contrib;
                 if !entry.1.contains(&label) {
                     entry.1.push(label.clone());
                 }
                 if contrib > entry.2 {
                     entry.2 = contrib;
-                    entry.3 = seed_key.clone();
+                    entry.3 = seed_key;
                 }
             }
         }
@@ -3580,7 +3657,7 @@ impl ConversationIndex {
             let max_idf = idf(n as f64, 1).max(0.5);
             let scale = (max_idf * 1.6).max(0.5);
             let min_conf = if n >= 40 { 0.20 } else { 0.05 };
-            let mut ranked: Vec<(usize, f64, Vec<String>, String)> = cross_acc
+            let mut ranked: Vec<(usize, f64, Vec<String>, &str)> = cross_acc
                 .into_iter()
                 .map(|(s, (sc, terms, _, seed))| {
                     let conf = (sc / (sc + scale)).clamp(0.0, 1.0);
@@ -3622,7 +3699,7 @@ impl ConversationIndex {
                                     key: next_slot.key.to_string(),
                                     score: score * mult,
                                     bridge_terms: terms.clone(),
-                                    seed_key: seed_key.clone(),
+                                    seed_key: seed_key.to_owned(),
                                     via_key: Some(self.slots[s].key.to_string()),
                                     kind: AcrBridgeKind::CrossSessionBridge,
                                 });
@@ -3634,7 +3711,7 @@ impl ConversationIndex {
                     key: self.slots[s].key.to_string(),
                     score,
                     bridge_terms: terms,
-                    seed_key,
+                    seed_key: seed_key.to_owned(),
                     via_key: None,
                     kind: AcrBridgeKind::CrossSessionBridge,
                 });
@@ -3647,14 +3724,15 @@ impl ConversationIndex {
         //    relative to their background rate in THIS visible brain (zero external model).
         let n_seeds = seed_slots.len();
         if n_seeds >= 3 && max_cross_results > 0 {
-            let mut pmi_terms: Vec<(String, f64, String)> = pmi_meta
+            let mut pmi_terms: Vec<_> = terms
                 .into_iter()
-                .filter_map(|(term, (seed_df, seed_key, seed_convs))| {
-                    if seed_df < 2 || (n >= 40 && seed_convs.len() < 2) {
+                .filter_map(|(term, meta)| {
+                    let seed_df = meta.count;
+                    if seed_df < 2 || (n >= 40 && !meta.multiple) {
                         return None;
                     }
-                    let df = self.words.get(term.as_str())?.len();
-                    if df <= seed_df || df > pmi_df_cap {
+                    let df = meta.list.len();
+                    if df <= seed_df {
                         return None;
                     }
                     let p_cond = seed_df as f64 / n_seeds as f64;
@@ -3665,18 +3743,16 @@ impl ConversationIndex {
                         return None;
                     }
                     let score = pmi * (seed_df as f64).ln_1p();
-                    Some((term, score, seed_key))
+                    Some((term, score, meta.first, meta.list))
                 })
                 .collect();
-            pmi_terms.sort_unstable_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+            pmi_terms.sort_unstable_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(b.0)));
             pmi_terms.truncate(5);
 
             if !pmi_terms.is_empty() {
-                let mut pmi_acc: HashMap<usize, (f64, Vec<String>, f64, String)> = HashMap::new();
-                for (term, weight, seed_key) in &pmi_terms {
-                    let Some(list) = self.words.get(term.as_str()) else {
-                        continue;
-                    };
+                let mut pmi_acc: hashbrown::HashMap<usize, (f64, Vec<String>, f64, &str)> =
+                    hashbrown::HashMap::new();
+                for (term, weight, seed_key, list) in pmi_terms {
                     let tag = format!("pmi:{term}");
                     for p in list {
                         let s = p.slot as usize;
@@ -3704,14 +3780,14 @@ impl ConversationIndex {
                             );
                         let entry = pmi_acc
                             .entry(s)
-                            .or_insert_with(|| (0.0, Vec::new(), 0.0, seed_key.clone()));
+                            .or_insert_with(|| (0.0, Vec::new(), 0.0, seed_key));
                         entry.0 += contrib;
                         if !entry.1.contains(&tag) {
                             entry.1.push(tag.clone());
                         }
                         if contrib > entry.2 {
                             entry.2 = contrib;
-                            entry.3 = seed_key.clone();
+                            entry.3 = seed_key;
                         }
                     }
                 }
@@ -3719,7 +3795,7 @@ impl ConversationIndex {
                     let max_idf = idf(n as f64, 1).max(0.5);
                     let scale = (max_idf * 2.1).max(0.5);
                     let min_conf = if n >= 40 { 0.22 } else { 0.08 };
-                    let mut pmi_ranked: Vec<(usize, f64, Vec<String>, String)> = pmi_acc
+                    let mut pmi_ranked: Vec<(usize, f64, Vec<String>, &str)> = pmi_acc
                         .into_iter()
                         .filter_map(|(s, (sc, terms, _, seed))| {
                             let multi_mult = if terms.len() >= 2 { 1.22 } else { 1.0 };
@@ -3738,7 +3814,7 @@ impl ConversationIndex {
                             key: self.slots[s].key.to_string(),
                             score,
                             bridge_terms: terms,
-                            seed_key,
+                            seed_key: seed_key.to_owned(),
                             via_key: None,
                             kind: AcrBridgeKind::DistributionalPmi,
                         });
@@ -4912,6 +4988,111 @@ mod tests {
     fn part(index: &ConversationIndex, query: &str, key: &str) -> Option<ConversationMatch> {
         let found = index.search(query, usize::MAX, usize::MAX).unwrap();
         found.into_iter().find(|m| m.key == key)
+    }
+
+    #[test]
+    fn fusion_reads_the_same_slot_after_edits_and_episode_changes() -> anyhow::Result<()> {
+        use EvidenceSelection::{All, Distinct, ToolResults, UserMessages};
+        let mut index = build(vec![]);
+        for rows in [
+            vec![
+                row("a", "first", 1, "User: Montréal?"),
+                row("b", "first", 2, "Tool: I found the order."),
+                row("c", "second", 3, "unlabeled log"),
+            ],
+            vec![
+                row("b", "", 9, "User: The order changed."),
+                row("c", "first", 2, "Tool: No results."),
+            ],
+        ] {
+            index.update(rows)?;
+            for isolate in [true, false] {
+                index.set_isolate_notes(isolate);
+                for key in ["a", "b", "c", "missing"] {
+                    let Some(source) = index.indexed_message(key) else {
+                        assert!(index.indexed_key(key).is_none());
+                        continue;
+                    };
+                    assert_eq!(source.key(), key);
+                    assert_eq!(Some(source.cost), index.byte_cost(key));
+                    assert_eq!(Some(*source.profile()), index.slot_profile(key));
+                    assert_eq!(source.observed_at(), index.slot_observed_at(key));
+                    assert_eq!(source.speaker(), index.slot_speaker_id(key));
+                    assert_eq!(source.episode, index.slot_episode_group(key));
+                    for selection in [All, Distinct, ToolResults, UserMessages] {
+                        assert_eq!(
+                            source.evidence_digest(selection),
+                            index.evidence_digest(key, selection)
+                        );
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn acr_counts_each_seed_once_and_keeps_the_late_pmi_pool_separate() -> anyhow::Result<()> {
+        let filler: Vec<_> = (0..124).map(|i| format!("f{i}")).collect();
+        let early = "User: I saved quartz.";
+        let seed = "User: I saved zircon zircon zircon.";
+        let mut rows: Vec<_> = filler
+            .iter()
+            // Comparable lengths keep the target above the independent
+            // BM25 length floor. One-word filler suppresses it in both builds.
+            .map(|key| {
+                row(
+                    key,
+                    "noise",
+                    0,
+                    "Routine background chatter about a different project and schedule.",
+                )
+            })
+            .collect();
+        for key in ["a", "b", "c", "d", "e"] {
+            rows.push(row(key, "first", 1, early));
+        }
+        rows.extend([
+            row("f", "first", 2, seed),
+            row("g", "second", 3, seed),
+            row("target", "third", 4, "User: I stored zircon here."),
+        ]);
+        let index = build(rows);
+        let mut seeds = vec![
+            ("a", early),
+            ("b", early),
+            ("c", early),
+            ("d", early),
+            ("e", early),
+            ("f", seed),
+        ];
+        let probe = |seeds: &[(&str, &str)]| index.acr_bridge_probe("saved", seeds, 5, 16, 0);
+        assert!(probe(&seeds)?.is_empty());
+        seeds.push(("g", seed));
+        let hits = probe(&seeds)?;
+        let target = hits.iter().find(|h| h.key == "target").unwrap();
+        assert_eq!(target.kind, AcrBridgeKind::DistributionalPmi);
+        assert_eq!(target.seed_key, "f");
+        assert_eq!(target.bridge_terms, ["pmi:zircon"]);
+        // Reusing one episode can never satisfy the two-episode PMI rule.
+        seeds[6] = ("f", seed);
+        assert!(probe(&seeds)?.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn repeated_query_words_and_morphology_cannot_duplicate_a_landmark_pair() -> anyhow::Result<()>
+    {
+        let index = build(vec![
+            row("a", "story", 1, "User: I buy medicine."),
+            row("b", "story", 2, "User: I travel to Quito."),
+        ]);
+        let expected = index.constellation_probe("buy Quito", 1, 10)?;
+        assert_eq!(expected.len(), 2);
+        for query in ["buy buy quito Quito", "bought buy bought Quito"] {
+            assert_eq!(index.constellation_probe(query, 1, 10)?, expected);
+        }
+        Ok(())
     }
 
     #[test]

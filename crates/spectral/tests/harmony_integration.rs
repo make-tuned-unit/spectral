@@ -637,3 +637,87 @@ fn a_cross_session_reply_requires_an_undisputed_intermediate_record() -> anyhow:
         .any(|m| m.key == "reply" && m.acr_score > 0.0));
     Ok(())
 }
+
+#[test]
+fn combined_turn_preserves_the_observed_fingerprint_and_each_source() -> anyhow::Result<()> {
+    use spectral::{Verdict, Visibility::Private};
+    let dir = tempfile::tempdir()?;
+    let brain = Brain::open(dir.path())?;
+    let alert = "The export of ledger 88213 failed after 4471ms writing 219 rows to archive-west";
+    save(&brain, "alert", "live-log", alert, 0)?;
+    save(&brain, "decision", "incident", "Ana: We decided against Postgres because Harriet Lucilla found that pooling starved background workers under load.", 1)?;
+    save(
+        &brain,
+        "service",
+        "incident",
+        "Ben: We need a safer option for billing.",
+        2,
+    )?;
+    save(
+        &brain,
+        "report",
+        "investigation",
+        "Ben: Harriet Lucilla measured severe latency in the worker queue.",
+        3,
+    )?;
+    for i in 0..5 {
+        let key = format!("noise{i}");
+        save(&brain, &key, &key, "Ben: The desk was brown.", i)?;
+    }
+    let observed = brain.recognize_scoped(alert, Public)?;
+    assert!(matches!(observed.verdict, Verdict::Recognized { .. }));
+    let steps = [
+        alert,
+        "Orchids in the glasshouse require filtered afternoon sunlight and high humidity",
+    ];
+    let request = TurnRequest::query("Why did we decide against Postgres for billing?", Public)
+        .with_context(RecognitionContext::empty().with_session("resuming"))
+        .with_observations(&steps);
+    let read = || {
+        brain
+            .prepare_turn(&request)
+            .with_situated_harmony(None, HarmonyConfig::full(), 6, 6000)
+            .with_graph()
+            .with_ledger_outcomes()
+            .deliver()
+    };
+    let initial = read()?;
+    let decision = initial
+        .harmony
+        .iter()
+        .find(|m| m.key == "decision")
+        .unwrap();
+    assert!(decision.spectrogram_score > 0.0 && decision.constellation_score > 0.0);
+    assert_eq!(
+        decision.constellation_witness.as_ref().unwrap().partner_key,
+        "service"
+    );
+    let report = initial.harmony.iter().find(|m| m.key == "report").unwrap();
+    assert!(report.acr_score > 0.0);
+    assert_eq!(report.acr_witness.as_ref().unwrap().seed_key, "decision");
+
+    // A private twin must neither dilute the known signal nor make the
+    // second observation familiar. A conflicting hint must stay out of ranking.
+    brain.remember("hidden", steps[1], Private)?;
+    brain.remember("twin", alert, Private)?;
+    brain.remember(
+        "hint",
+        "Ana: Harriet Lucilla approved Postgres for billing.",
+        Private,
+    )?;
+    let after = read()?;
+    assert_eq!(initial.harmony, after.harmony);
+    for evidence in [initial, after] {
+        assert_eq!(evidence.turn.recognition.len(), 2);
+        assert_eq!(evidence.turn.recognition[1].verdict, Verdict::Novel);
+        assert_eq!(
+            serde_json::to_value(&evidence.turn.recognition[0])?,
+            serde_json::to_value(&observed)?
+        );
+        assert!(evidence.graph.is_some());
+        for m in &evidence.harmony {
+            assert!(evidence.turn.receipt.delivered_key(&m.key));
+        }
+    }
+    Ok(())
+}

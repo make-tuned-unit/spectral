@@ -18,7 +18,7 @@ pub use conversations::{
     AcrBridgeHit, AcrBridgeKind, ClarificationWitness, ConceptBridgeHit, ConstellationHit,
     ConversationChanges, ConversationIndex, ConversationMatch, ConversationQuery, ConversationRank,
     ConversationRow, Embedder, EvidenceSelection, ExchangeBm25, ExchangeBm25Cue, ExchangeCue,
-    ExchangeDetail, ExchangeHit, ExchangeSimilarity, FollowUpWitness, OperationCue,
+    ExchangeDetail, ExchangeHit, ExchangeSimilarity, FollowUpWitness, IndexedMessage, OperationCue,
     QueryFacetCoverage,
 };
 pub(crate) use conversations::{Body, KnownRow};

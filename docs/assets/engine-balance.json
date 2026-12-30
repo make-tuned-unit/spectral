@@ -1,0 +1,172 @@
+{
+  "answerable": 470,
+  "deliveries_sha256": "7b7942c71e9e19025c190e1c030befcdf5687bc721c45b7b505a00637434cabc",
+  "histories": 500,
+  "manifest_sha256": "95aa526aa056d25e28b7292646de90ea10e8f1992d55c5b4f205cbd27a15fd1a",
+  "matching_configurations": 3500,
+  "median_reduction_percent": {
+    "build_ns": -18.05,
+    "first_ns": -6.77,
+    "p95_ns": 13.12,
+    "warm_ns": 16.3
+  },
+  "methods": {
+    "full": {
+      "complete": 354,
+      "first": 297,
+      "full_losses": 0,
+      "full_wins": 0,
+      "only_control": 0,
+      "only_full": 0,
+      "recovered": 702
+    },
+    "lexical": {
+      "complete": 335,
+      "first": 277,
+      "full_losses": 6,
+      "full_wins": 40,
+      "only_control": 7,
+      "only_full": 42,
+      "recovered": 667
+    },
+    "no_acr": {
+      "complete": 349,
+      "first": 290,
+      "full_losses": 2,
+      "full_wins": 11,
+      "only_control": 2,
+      "only_full": 11,
+      "recovered": 693
+    },
+    "no_concept": {
+      "complete": 350,
+      "first": 293,
+      "full_losses": 3,
+      "full_wins": 8,
+      "only_control": 4,
+      "only_full": 9,
+      "recovered": 697
+    },
+    "no_diversity": {
+      "complete": 352,
+      "first": 294,
+      "full_losses": 1,
+      "full_wins": 3,
+      "only_control": 2,
+      "only_full": 4,
+      "recovered": 700
+    },
+    "no_pairs": {
+      "complete": 351,
+      "first": 293,
+      "full_losses": 8,
+      "full_wins": 11,
+      "only_control": 9,
+      "only_full": 13,
+      "recovered": 698
+    },
+    "no_profile": {
+      "complete": 345,
+      "first": 283,
+      "full_losses": 3,
+      "full_wins": 17,
+      "only_control": 3,
+      "only_full": 17,
+      "recovered": 688
+    }
+  },
+  "pairs": [
+    {
+      "new": {
+        "build_ns": 25755791.5,
+        "first_ns": 3065291.5,
+        "p95_ns": 1312750,
+        "warm_ns": 271229.0
+      },
+      "old": {
+        "build_ns": 21818500.0,
+        "first_ns": 2833604.0,
+        "p95_ns": 1119500,
+        "warm_ns": 317875.0
+      }
+    },
+    {
+      "new": {
+        "build_ns": 18216041.5,
+        "first_ns": 2988354.0,
+        "p95_ns": 1092583,
+        "warm_ns": 193083.5
+      },
+      "old": {
+        "build_ns": 20328604.0,
+        "first_ns": 2451896.0,
+        "p95_ns": 1091208,
+        "warm_ns": 242958.0
+      }
+    },
+    {
+      "new": {
+        "build_ns": 26983458.0,
+        "first_ns": 2692750.0,
+        "p95_ns": 1144917,
+        "warm_ns": 204000.5
+      },
+      "old": {
+        "build_ns": 20410479.0,
+        "first_ns": 2521938.0,
+        "p95_ns": 1503458,
+        "warm_ns": 243729.5
+      }
+    },
+    {
+      "new": {
+        "build_ns": 38918458.0,
+        "first_ns": 2411249.5,
+        "p95_ns": 1011542,
+        "warm_ns": 182729.5
+      },
+      "old": {
+        "build_ns": 22967541.5,
+        "first_ns": 3801604.5,
+        "p95_ns": 1164292,
+        "warm_ns": 223145.5
+      }
+    },
+    {
+      "new": {
+        "build_ns": 16973958.0,
+        "first_ns": 3573604.0,
+        "p95_ns": 769125,
+        "warm_ns": 190291.5
+      },
+      "old": {
+        "build_ns": 17583312.5,
+        "first_ns": 3387021.0,
+        "p95_ns": 983916,
+        "warm_ns": 217937.5
+      }
+    }
+  ],
+  "positive_scores": {
+    "acr": 1193,
+    "concept": 481,
+    "constellation": 849,
+    "spectrogram": 818
+  },
+  "records": 246750,
+  "rescues_lost_by_switch": {
+    "acr": 2,
+    "acr+concept": 1,
+    "acr+concept+diversity+pairs": 1,
+    "acr+concept+pairs": 1,
+    "acr+profile": 4,
+    "concept+diversity+pairs+profile": 1,
+    "concept+diversity+profile": 1,
+    "concept+pairs": 2,
+    "none": 14,
+    "pairs": 5,
+    "pairs+profile": 1,
+    "profile": 9
+  },
+  "targets": 886
+}
