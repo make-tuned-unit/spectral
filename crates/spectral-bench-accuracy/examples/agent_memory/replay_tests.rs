@@ -609,3 +609,31 @@ fn clarification_ablations_and_next_user_controls_verify_and_respect_budget() ->
     assert!(methods.contains_key("bm25_next_user_user_distinct"));
     Ok(())
 }
+
+#[test]
+fn workflow_cue_benchmark_distinguishes_absence_and_never_writes_the_terms() -> Result<()> {
+    let d = tempfile::tempdir()?;
+    let mut args = make(
+        d.path(),
+        Task::WorkflowCues,
+        &[vec![
+            ("observation", "User: a parcel"),
+            ("action", "inspect"),
+        ]],
+        json!({"key":"q","text":"User: a parcel","events":[["observation","User: a parcel"]]}),
+    )?;
+    args.run = Run::Engine;
+    run(&args)?;
+    let contents = fs::read_to_string(&args.output)?;
+    assert!(!contents.contains("parcel") && !contents.contains("inspect"));
+    let rows: Vec<Value> = read(&args.output)?;
+    assert_eq!(rows.len(), 3);
+    assert_eq!(rows[0]["queries"], 1);
+    assert_eq!(rows[1]["witness"], "0-1");
+    assert_eq!(rows[1]["proof"].as_str().unwrap().len(), 64);
+    assert_eq!(rows[2]["key"], "q");
+    assert!(rows[2]["witness"].is_null());
+    assert!(run(&args).is_err());
+    assert_eq!(fs::read_to_string(&args.output)?, contents);
+    Ok(())
+}

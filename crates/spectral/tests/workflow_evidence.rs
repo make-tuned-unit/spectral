@@ -1021,3 +1021,73 @@ fn a_close_runner_up_withholds_the_leader_and_keeps_the_alternatives() -> anyhow
     assert!(tie.decisive(1.0).is_none());
     Ok(())
 }
+
+#[test]
+fn indexed_cues_only_explain_completed_visible_cases_at_the_current_action() -> anyhow::Result<()> {
+    use spectral::WorkflowConfig;
+    let dir = TempDir::new()?;
+    let brain = Brain::open(dir.path())?;
+    // The start and LOOK each have more than 64 visible cases. Every Y
+    // here ends a workflow. None of those terminal offsets has a next key.
+    for i in (0..66).rev() {
+        let run = [
+            Observation(TEXT),
+            Action(LOOK),
+            Observation(OTHER),
+            Action(if i == 23 { X } else { Y }),
+        ];
+        record(
+            &brain,
+            &format!("r{i}"),
+            &run[..if i == 13 { 3 } else { 4 }],
+        )?;
+    }
+    record(
+        &brain,
+        "hidden",
+        &[
+            Observation(TEXT),
+            Action(LOOK),
+            Observation(OTHER),
+            Action(X),
+        ],
+    )?;
+    let index = brain.workflow_index_with(Public, &live(), NOTE, ACT, WorkflowConfig::labeled())?;
+    let mut cursor = index.cursor();
+    cursor.observe(Observation(TEXT))?;
+    let start = cursor.snapshot();
+    assert!(start.explain("r13-1").is_some());
+    assert!(start.explain("r0-3").is_none());
+    cursor.extend(&[Action(LOOK), Observation(OTHER)])?;
+    let after = cursor.snapshot();
+    let answer = after.compare().unwrap();
+    assert_eq!(answer.episodes, 66);
+    assert_eq!(answer.unfinished.len(), 1);
+    let branch = answer.leading().unwrap();
+    assert_eq!(branch.witnesses.len(), 64);
+    let rare = after.explain("r23-3").unwrap();
+    assert!(!rare.is_empty());
+    assert!(rare
+        .iter()
+        .all(|cue| cue.episodes == 66 && cue.following == 1));
+    for witness in &branch.witnesses {
+        let key = &witness.next.memory.key;
+        let cues = after.explain(key).unwrap();
+        assert_eq!(Some(&cues), cursor.explain(key).as_ref());
+        assert!(cues
+            .iter()
+            .all(|cue| cue.episodes == 66 && cue.following == 64));
+        assert!(
+            (cues.iter().map(|cue| cue.contribution).sum::<f64>() - witness.similarity).abs()
+                < 1e-9
+        );
+    }
+    for key in ["", "hidden-3", "r0-1", "r13-2", "r13-3", "r2-30", "zz"] {
+        assert!(after.explain(key).is_none(), "{key}");
+    }
+    cursor.observe(Action(Y))?;
+    assert!(cursor.explain("r0-3").is_none());
+    assert!(after.explain("r0-3").is_some());
+    assert!(start.explain("r0-1").is_some());
+    Ok(())
+}

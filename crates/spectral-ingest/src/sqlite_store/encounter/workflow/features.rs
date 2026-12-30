@@ -19,7 +19,16 @@ struct Column {
     idf: f64,
 }
 
+// Offsets increase with feature order. Keep counts only when at least 32
+// postings amortize each counter. A cue can have many possible continuations.
+const MIN_FREQUENT: usize = 64;
+struct Following {
+    end: u32,
+    counts: Box<[u32]>,
+}
+
 pub(super) struct Features {
+    frequent: Box<[Following]>,
     columns: Vec<Column>,
     cases: Vec<u32>,
     weights: Vec<f64>,
@@ -58,6 +67,7 @@ impl Builder {
         }
         self.0.sort_unstable_by_key(|e| (e.key, e.case));
         let mut columns = Vec::new();
+        let mut frequent = Vec::new();
         let mut cases = Vec::with_capacity(n);
         let mut weights = Vec::with_capacity(n);
         let mut norm = vec![0.0_f64; case_count];
@@ -75,6 +85,20 @@ impl Builder {
                 // observation, compared alongside many word features.
                 let boundary = if key.0 == Field::Immediate { 5.0 } else { 1.0 };
                 idf *= (factor * boundary).sqrt();
+            }
+            let groups = prefix.groups.len();
+            let len = end - start;
+            if len >= MIN_FREQUENT && groups > 0 && groups <= len / 32 {
+                let mut counts = vec![0u32; groups];
+                for entry in &self.0[start..end] {
+                    if let Some(branch) = prefix.cases[entry.case as usize].branch {
+                        counts[branch] += 1;
+                    }
+                }
+                frequent.push(Following {
+                    end: end as u32,
+                    counts: counts.into_boxed_slice(),
+                });
             }
             columns.push(Column {
                 key,
@@ -97,6 +121,7 @@ impl Builder {
         }
         columns.shrink_to_fit();
         Ok(Features {
+            frequent: frequent.into_boxed_slice(),
             columns,
             cases,
             weights,
@@ -196,6 +221,23 @@ impl Features {
         scores
     }
 
+    fn following(&self, prefix: &Prefix, end: usize, cases: &[u32], group: Option<usize>) -> usize {
+        if cases.len() >= MIN_FREQUENT {
+            if let Some(branch) = group {
+                if let Ok(i) = self
+                    .frequent
+                    .binary_search_by_key(&(end as u32), |row| row.end)
+                {
+                    return self.frequent[i].counts[branch] as usize;
+                }
+            }
+        }
+        cases
+            .iter()
+            .filter(|&&id| prefix.cases[id as usize].branch == group)
+            .count()
+    }
+
     pub(super) fn explain(
         &self,
         observed: &Observations,
@@ -210,10 +252,7 @@ impl Features {
             let Ok(slot) = cases.binary_search(&(case as u32)) else {
                 return;
             };
-            let following = cases
-                .iter()
-                .filter(|&&id| prefix.cases[id as usize].branch == group)
-                .count();
+            let following = self.following(prefix, range.end, cases, group);
             let terms = [a, b]
                 .into_iter()
                 .filter(|&id| id != 0)

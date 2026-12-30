@@ -1,0 +1,35 @@
+{
+  "combined_all_readers_sha256": "7dfae038a02bce1945759a01c7e8bacfe1d49cf34384556991c5b34e2f2d4b1a",
+  "combined_engine_sha256": "946f57689321b3edc61ebb187eb334b45b7d875fbd5be073d4831c24aeb3b6dc",
+  "combined_max_rss_bytes": [
+    {
+      "indexed": 307216384,
+      "original": 285343744
+    },
+    {
+      "indexed": 316162048,
+      "original": 404094976
+    },
+    {
+      "indexed": 386547712,
+      "original": 486227968
+    }
+  ],
+  "cpu": "Apple M4",
+  "dataset": "ABCD dev",
+  "engine_rankings": 29472,
+  "engine_unchanged_including_support": true,
+  "key_only_all_readers_sha256": "7dfae038a02bce1945759a01c7e8bacfe1d49cf34384556991c5b34e2f2d4b1a",
+  "parent": "7262c22c46823533b88bd9ba184721477861dd27",
+  "parent_engine_sha256": "946f57689321b3edc61ebb187eb334b45b7d875fbd5be073d4831c24aeb3b6dc",
+  "previous_replay_sha256": "816713d2a7d14a74a4e766ff1f0ffeafd97e76f1781232008ac0dc5110ecfd8a",
+  "python": "3.15.3",
+  "queries": 3684,
+  "release": {
+    "codegen_units": 16,
+    "lto": false,
+    "opt_level": 2
+  },
+  "rust": "rustc 1.97.1 (8bab26f4f 2026-07-14)",
+  "unchanged_ranked_lists": 110520
+}

@@ -1,0 +1,198 @@
+{
+  "counts": {
+    "after_repeat": {
+      "bm25_prefix_nearest": 25,
+      "last_action": 31,
+      "logistic": 58,
+      "multiple_votes": 21,
+      "n": 100,
+      "no_transition": 3,
+      "one_vote": 1,
+      "original": 55,
+      "reranked": 56,
+      "top3": 75
+    },
+    "all": {
+      "bm25_prefix_nearest": 2720,
+      "last_action": 1566,
+      "later_occurrence_only": 1,
+      "logistic": 3156,
+      "multiple_votes": 178,
+      "n": 3684,
+      "no_transition": 25,
+      "one_vote": 12,
+      "original": 3161,
+      "reranked": 3162,
+      "top3": 3468
+    },
+    "consecutive": {
+      "bm25_prefix_nearest": 406,
+      "last_action": 190,
+      "later_occurrence_only": 1,
+      "logistic": 516,
+      "multiple_votes": 50,
+      "n": 678,
+      "no_transition": 7,
+      "one_vote": 4,
+      "original": 526,
+      "reranked": 528,
+      "top3": 616
+    },
+    "new": {
+      "bm25_prefix_nearest": 2700,
+      "last_action": 1539,
+      "logistic": 3099,
+      "multiple_votes": 140,
+      "n": 3547,
+      "no_transition": 23,
+      "one_vote": 10,
+      "original": 3105,
+      "reranked": 3107,
+      "top3": 3374
+    },
+    "repeat": {
+      "bm25_prefix_nearest": 20,
+      "last_action": 27,
+      "later_occurrence_only": 1,
+      "logistic": 57,
+      "multiple_votes": 38,
+      "n": 137,
+      "no_transition": 2,
+      "one_vote": 2,
+      "original": 56,
+      "reranked": 55,
+      "top3": 94
+    },
+    "return": {
+      "bm25_prefix_nearest": 3,
+      "last_action": 8,
+      "later_occurrence_only": 1,
+      "logistic": 16,
+      "multiple_votes": 17,
+      "n": 45,
+      "no_transition": 2,
+      "one_vote": 2,
+      "original": 13,
+      "reranked": 10,
+      "top3": 23
+    },
+    "same": {
+      "bm25_prefix_nearest": 17,
+      "last_action": 19,
+      "logistic": 41,
+      "multiple_votes": 21,
+      "n": 92,
+      "original": 43,
+      "reranked": 45,
+      "top3": 71
+    },
+    "start": {
+      "bm25_prefix_nearest": 855,
+      "last_action": 670,
+      "logistic": 920,
+      "multiple_votes": 31,
+      "n": 1004,
+      "original": 922,
+      "reranked": 916,
+      "top3": 973
+    },
+    "unseen_prefix": {
+      "bm25_prefix_nearest": 0,
+      "last_action": 34,
+      "later_occurrence_only": 1,
+      "logistic": 68,
+      "multiple_votes": 35,
+      "n": 156,
+      "no_transition": 9,
+      "one_vote": 6,
+      "original": 74,
+      "reranked": 76,
+      "top3": 105
+    }
+  },
+  "coverage": {
+    "80": {
+      "accepted": 2947,
+      "avoided_per_decision": {
+        "delta": 0.005971769815418024,
+        "family_95": [
+          -5.1461186432102436e-05,
+          0.011995000817268151
+        ],
+        "losses": 11,
+        "paired_95": [
+          0.0021691826965199346,
+          0.010067342559693522
+        ],
+        "ties": 3640,
+        "wins": 33
+      },
+      "changed": 71,
+      "model_errors": 164,
+      "model_repeat_errors_flagged": 60,
+      "original_errors": 186,
+      "original_repeat_errors_flagged": 51
+    },
+    "90": {
+      "accepted": 3316,
+      "avoided_per_decision": {
+        "delta": 0.003528773072747014,
+        "family_95": [
+          -0.0024944579291031124,
+          0.00955200407459714
+        ],
+        "losses": 28,
+        "paired_95": [
+          -0.0010784578053383662,
+          0.008154611667988747
+        ],
+        "ties": 3615,
+        "wins": 41
+      },
+      "changed": 72,
+      "model_errors": 291,
+      "model_repeat_errors_flagged": 37,
+      "original_errors": 304,
+      "original_repeat_errors_flagged": 34
+    },
+    "95": {
+      "accepted": 3500,
+      "avoided_per_decision": {
+        "delta": 0.0019001085776330076,
+        "family_95": [
+          -0.004123122424217119,
+          0.007923339579483133
+        ],
+        "losses": 41,
+        "paired_95": [
+          -0.0035519368366345727,
+          0.007793708650834535
+        ],
+        "ties": 3595,
+        "wins": 48
+      },
+      "changed": 65,
+      "model_errors": 399,
+      "model_repeat_errors_flagged": 21,
+      "original_errors": 406,
+      "original_repeat_errors_flagged": 13
+    }
+  },
+  "episodes": 1004,
+  "manifest_sha256": "6ef1062f05ddd4ccde3124afecc23c151e8b9b83c45edcba73df1e42828c94dc",
+  "predictions_sha256": "7dfae038a02bce1945759a01c7e8bacfe1d49cf34384556991c5b34e2f2d4b1a",
+  "reranked_minus_original": {
+    "delta": 0.0002714440825190011,
+    "family_95": [
+      -0.00378690543520135,
+      0.004329793600239352
+    ],
+    "losses": 28,
+    "paired_95": [
+      -0.003780743868077236,
+      0.004337336457759011
+    ],
+    "ties": 3627,
+    "wins": 29
+  }
+}

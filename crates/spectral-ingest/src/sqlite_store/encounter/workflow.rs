@@ -392,6 +392,28 @@ struct State {
     prefix: Prefix,
     features: features::Features,
     projection: Option<projection::Projection>,
+    // Indices only. Original episode order still determines votes and all
+    // floating-point reductions. Small states use a direct scan.
+    by_next_key: Box<[u32]>,
+}
+
+const INDEX_CUES_AT: usize = 64;
+
+impl State {
+    fn case_for_key(&self, episodes: &[Vec<RoutineEpisodeStep>], key: &str) -> Option<usize> {
+        let cases = &self.prefix.cases;
+        let next = |case: &Case| episodes[case.episode][case.offset].memory.key.as_str();
+        if cases.len() < INDEX_CUES_AT {
+            return cases
+                .iter()
+                .position(|case| case.branch.is_some() && next(case) == key);
+        }
+        let pos = self
+            .by_next_key
+            .partition_point(|&i| next(&cases[i as usize]) < key);
+        let case = *self.by_next_key.get(pos)? as usize;
+        (next(&cases[case]) == key).then_some(case)
+    }
 }
 
 #[derive(Default)]
@@ -447,6 +469,7 @@ impl Building {
         order: &[u32],
         ranking: WorkflowRanking,
         book: Option<&Endings>,
+        episodes: &[Vec<RoutineEpisodeStep>],
     ) -> Result<State> {
         let features = self.features.finish(&self.prefix, order, ranking)?;
         let projection = if matches!(
@@ -457,7 +480,24 @@ impl Building {
         } else {
             None
         };
+        let cases = &self.prefix.cases;
+        let mut by_next_key = Vec::new();
+        if cases.len() >= INDEX_CUES_AT {
+            // One case per episode, and build checks that the episode count
+            // fits in u32. Unfinished offsets point past the final record.
+            by_next_key.extend(
+                cases
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, case)| case.branch.map(|_| i as u32)),
+            );
+            by_next_key.sort_unstable_by_key(|&i| {
+                let case = &cases[i as usize];
+                (&episodes[case.episode][case.offset].memory.key, i)
+            });
+        }
         Ok(State {
+            by_next_key: by_next_key.into_boxed_slice(),
             features,
             prefix: self.prefix,
             projection,
@@ -631,7 +671,7 @@ impl WorkflowIndex {
         }
         let states = states
             .into_iter()
-            .map(|s| s.finish(&order, config.ranking, endings.as_ref()))
+            .map(|s| s.finish(&order, config.ranking, endings.as_ref(), &episodes))
             .collect::<Result<Vec<_>>>()?;
         Ok(Self {
             episodes: episodes.into(),
@@ -828,9 +868,7 @@ impl WorkflowIndex {
         next_key: &str,
     ) -> Option<Vec<WorkflowCue>> {
         let state = &self.states[position];
-        let case = state.prefix.cases.iter().position(|case| {
-            case.branch.is_some() && self.episodes[case.episode][case.offset].memory.key == next_key
-        })?;
+        let case = state.case_for_key(&self.episodes, next_key)?;
         Some(
             state
                 .features

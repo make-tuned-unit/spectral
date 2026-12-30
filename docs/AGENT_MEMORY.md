@@ -12,6 +12,10 @@ layers contributed when only six messages could be delivered.
 The [tool argument and workflow replay](AGENT_MEMORY_REPLAY.md) measures when
 `HarmonyConfig::user_tool_arguments()` finds more sources, where the first
 result gets worse and which workflow decisions are hardest.
+The [workflow review study](WORKFLOW_REVIEW.md) checks repeated actions
+in five training folds. It measures the cost of explaining a decision,
+which alternatives have historical support and how many mistakes an agent
+can flag for a fixed amount of review.
 
 ## What is ready to use
 

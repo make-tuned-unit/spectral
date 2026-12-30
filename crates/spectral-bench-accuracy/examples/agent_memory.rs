@@ -27,6 +27,8 @@ enum Task {
     Operations,
     Transfer,
     Abcd,
+    /// Time explanations on ABCD prefixes using the labeled workflow index.
+    WorkflowCues,
     Reentry,
     /// Structural re-entry after consistently renumbering objects.
     Relabel,
@@ -267,6 +269,7 @@ fn run(args: &Args) -> Result<()> {
         Task::Locations => return traces::locations::run(args, &replay),
         Task::Mem2act | Task::Operations | Task::Transfer => documents::run(args, &mut replay)?,
         Task::Abcd => actions::run(args, &mut replay)?,
+        Task::WorkflowCues => return actions::cues::measure(args, &replay),
         Task::Reentry | Task::Relabel => traces::run(args, &mut replay)?,
     }
     replay.save(&args.output)?;

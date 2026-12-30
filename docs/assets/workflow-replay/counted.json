@@ -1,0 +1,111 @@
+{
+  "changes": {
+    "absent_median_ns": {
+      "faster_pairs": 3,
+      "median_reduction_percent": 95.02835766863763,
+      "over_10_percent_slower": 0
+    },
+    "absent_p95_ns": {
+      "faster_pairs": 3,
+      "median_reduction_percent": 98.56811594202898,
+      "over_10_percent_slower": 0
+    },
+    "found_median_ns": {
+      "faster_pairs": 3,
+      "median_reduction_percent": 78.06757524689023,
+      "over_10_percent_slower": 0
+    },
+    "found_p95_ns": {
+      "faster_pairs": 3,
+      "median_reduction_percent": 82.96042932473942,
+      "over_10_percent_slower": 0
+    }
+  },
+  "pairs": [
+    {
+      "indexed": {
+        "absent": {
+          "median_ns": 3708.0,
+          "n": 3684,
+          "p95_ns": 10500
+        },
+        "build_ns": 14244980167,
+        "found": {
+          "median_ns": 78541.0,
+          "n": 11052,
+          "p95_ns": 365125
+        }
+      },
+      "original": {
+        "absent": {
+          "median_ns": 74583.0,
+          "n": 3684,
+          "p95_ns": 722250
+        },
+        "build_ns": 18007098167,
+        "found": {
+          "median_ns": 358104.5,
+          "n": 11052,
+          "p95_ns": 3886834
+        }
+      }
+    },
+    {
+      "indexed": {
+        "absent": {
+          "median_ns": 3375.0,
+          "n": 3684,
+          "p95_ns": 7875
+        },
+        "build_ns": 10595104292,
+        "found": {
+          "median_ns": 75042.0,
+          "n": 11052,
+          "p95_ns": 343042
+        }
+      },
+      "original": {
+        "absent": {
+          "median_ns": 74750.0,
+          "n": 3684,
+          "p95_ns": 606292
+        },
+        "build_ns": 14454345459,
+        "found": {
+          "median_ns": 366312.5,
+          "n": 11052,
+          "p95_ns": 2013208
+        }
+      }
+    },
+    {
+      "indexed": {
+        "absent": {
+          "median_ns": 3000.0,
+          "n": 3684,
+          "p95_ns": 6916
+        },
+        "build_ns": 10573700458,
+        "found": {
+          "median_ns": 68875.0,
+          "n": 11052,
+          "p95_ns": 308625
+        }
+      },
+      "original": {
+        "absent": {
+          "median_ns": 45875.0,
+          "n": 3684,
+          "p95_ns": 483000
+        },
+        "build_ns": 8395101958,
+        "found": {
+          "median_ns": 237125.0,
+          "n": 11052,
+          "p95_ns": 1476667
+        }
+      }
+    }
+  ],
+  "proof_sha256": "c64a9704f1781f1a0c42d8bedcede11b0bf7354f03715c68ee43889fd64431cc"
+}

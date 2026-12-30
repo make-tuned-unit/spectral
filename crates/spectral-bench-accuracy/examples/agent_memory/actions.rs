@@ -15,6 +15,8 @@ use spectral::{
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::time::Instant;
 
+#[path = "actions/cues.rs"]
+pub(super) mod cues;
 #[path = "actions/linear.rs"]
 mod linear;
 
