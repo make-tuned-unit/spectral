@@ -21,8 +21,8 @@ mod workflow;
 pub use workflow::{
     WorkflowBasis, WorkflowBranch, WorkflowComparison, WorkflowConfig, WorkflowCue, WorkflowCursor,
     WorkflowEvent, WorkflowEvidence, WorkflowField, WorkflowIndex, WorkflowInfluence,
-    WorkflowMajority, WorkflowRanking, WorkflowReplay, WorkflowReplayBranch, WorkflowWindow,
-    WorkflowWitness,
+    WorkflowMajority, WorkflowRanking, WorkflowReplay, WorkflowReplayBranch, WorkflowReturn,
+    WorkflowReturnWitness, WorkflowWindow, WorkflowWitness,
 };
 mod pattern_postings;
 pub use continuations::{

@@ -1,0 +1,572 @@
+{
+  "dev": {
+    "counts": {
+      "candidates": 2922,
+      "decisions": 3684,
+      "immediate_repeats": 92,
+      "invalid": 0,
+      "latest_correct": 42,
+      "latest_inspections": 1532,
+      "latest_recovered": 12,
+      "latest_without_path_return": 1702,
+      "latest_wrong": 2676,
+      "long_returns": 14,
+      "long_with_evidence": 3,
+      "only_unfinished": 1,
+      "pair_returns": 31,
+      "pair_with_evidence": 22,
+      "path_correct": 25,
+      "path_inspections": 832,
+      "path_recovered": 8,
+      "path_return_without_latest": 0,
+      "path_wrong": 991,
+      "queries_with_candidates": 1688,
+      "returns": 45,
+      "returns_outside_three": 22,
+      "returns_with_path_outside_three": 9,
+      "seen_without_return": 11,
+      "shared_both_correct": 7,
+      "shared_inspections": 832,
+      "shared_latest_only": 0,
+      "shared_path_only": 1,
+      "tenth_correct": 15,
+      "tenth_wrong": 54,
+      "two_correct": 15,
+      "two_wrong": 585,
+      "unseen_return_path": 9,
+      "witnesses": 1187202
+    },
+    "review": {
+      "1%": {
+        "context": {
+          "attempted": 37,
+          "budget": 37,
+          "correct": 8,
+          "displaced_correct": 13,
+          "gained_vs_context": 0,
+          "lost_vs_context": 0,
+          "outside_three": 1
+        },
+        "latest": {
+          "attempted": 37,
+          "budget": 37,
+          "correct": 2,
+          "displaced_correct": 28,
+          "gained_vs_context": 0,
+          "lost_vs_context": 6,
+          "outside_three": 0
+        },
+        "path": {
+          "attempted": 37,
+          "budget": 37,
+          "correct": 3,
+          "displaced_correct": 25,
+          "gained_vs_context": 0,
+          "lost_vs_context": 5,
+          "outside_three": 0
+        },
+        "product": {
+          "attempted": 37,
+          "budget": 37,
+          "correct": 4,
+          "displaced_correct": 18,
+          "gained_vs_context": 0,
+          "lost_vs_context": 4,
+          "outside_three": 1
+        },
+        "witnessed": {
+          "attempted": 37,
+          "budget": 37,
+          "correct": 4,
+          "displaced_correct": 17,
+          "gained_vs_context": 0,
+          "lost_vs_context": 4,
+          "outside_three": 1
+        }
+      },
+      "5%": {
+        "context": {
+          "attempted": 184,
+          "budget": 184,
+          "correct": 14,
+          "displaced_correct": 93,
+          "gained_vs_context": 0,
+          "lost_vs_context": 0,
+          "outside_three": 6
+        },
+        "latest": {
+          "attempted": 184,
+          "budget": 184,
+          "correct": 11,
+          "displaced_correct": 132,
+          "gained_vs_context": 2,
+          "lost_vs_context": 5,
+          "outside_three": 5
+        },
+        "path": {
+          "attempted": 184,
+          "budget": 184,
+          "correct": 8,
+          "displaced_correct": 137,
+          "gained_vs_context": 3,
+          "lost_vs_context": 9,
+          "outside_three": 3
+        },
+        "product": {
+          "attempted": 184,
+          "budget": 184,
+          "correct": 9,
+          "displaced_correct": 112,
+          "gained_vs_context": 3,
+          "lost_vs_context": 8,
+          "outside_three": 3
+        },
+        "witnessed": {
+          "attempted": 184,
+          "budget": 184,
+          "correct": 9,
+          "displaced_correct": 101,
+          "gained_vs_context": 3,
+          "lost_vs_context": 8,
+          "outside_three": 4
+        }
+      }
+    },
+    "runs": [
+      {
+        "adviser_sha256": "737a7c8d26daa176542835933a0c37fb4e4acb7f26e5d57e378a25e90e07af1c",
+        "build_ns": 1465664583,
+        "cold_ns": 2647000,
+        "control_build_ns": 3397291,
+        "counts_sha256": "de6c743762e419b610d86fb456fbd6a363da06545617451eb690f5e0cdbaa0b9",
+        "episodes": 1004,
+        "manifest_sha256": "6ef1062f05ddd4ccde3124afecc23c151e8b9b83c45edcba73df1e42828c94dc",
+        "predictions_sha256": "7dfae038a02bce1945759a01c7e8bacfe1d49cf34384556991c5b34e2f2d4b1a",
+        "queries": 3684
+      }
+    ],
+    "warm_ns": {
+      "control_ns": {
+        "median": 14145.5,
+        "n": 2922,
+        "p95": 96500,
+        "total": 104421086
+      },
+      "long_control_ns": {
+        "median": 8417,
+        "n": 1287,
+        "p95": 53542,
+        "total": 26280626
+      },
+      "long_materialized_ns": {
+        "median": 4875,
+        "n": 1287,
+        "p95": 43833,
+        "total": 25809405
+      },
+      "long_ns": {
+        "median": 4459,
+        "n": 1287,
+        "p95": 40042,
+        "total": 24803180
+      },
+      "materialized_ns": {
+        "median": 3625.0,
+        "n": 2922,
+        "p95": 27209,
+        "total": 37110087
+      },
+      "ns": {
+        "median": 500.0,
+        "n": 2922,
+        "p95": 22250,
+        "total": 25386036
+      },
+      "pair_control_ns": {
+        "median": 20542,
+        "n": 1635,
+        "p95": 108417,
+        "total": 78140460
+      },
+      "pair_materialized_ns": {
+        "median": 3375,
+        "n": 1635,
+        "p95": 17750,
+        "total": 11300682
+      },
+      "pair_ns": {
+        "median": 291,
+        "n": 1635,
+        "p95": 916,
+        "total": 582856
+      }
+    }
+  },
+  "repeats": [
+    {
+      "cold_ns": 2429209,
+      "warm_ns": {
+        "control_ns": {
+          "median": 16291.5,
+          "n": 2922,
+          "p95": 100875,
+          "total": 89234871
+        },
+        "long_control_ns": {
+          "median": 8916,
+          "n": 1287,
+          "p95": 56333,
+          "total": 21582663
+        },
+        "long_materialized_ns": {
+          "median": 5458,
+          "n": 1287,
+          "p95": 49542,
+          "total": 17722157
+        },
+        "long_ns": {
+          "median": 4875,
+          "n": 1287,
+          "p95": 45208,
+          "total": 16464638
+        },
+        "materialized_ns": {
+          "median": 4125.0,
+          "n": 2922,
+          "p95": 34667,
+          "total": 28470119
+        },
+        "ns": {
+          "median": 583.0,
+          "n": 2922,
+          "p95": 30166,
+          "total": 17101950
+        },
+        "pair_control_ns": {
+          "median": 23666,
+          "n": 1635,
+          "p95": 113041,
+          "total": 67652208
+        },
+        "pair_materialized_ns": {
+          "median": 3833,
+          "n": 1635,
+          "p95": 20000,
+          "total": 10747962
+        },
+        "pair_ns": {
+          "median": 333,
+          "n": 1635,
+          "p95": 875,
+          "total": 637312
+        }
+      }
+    },
+    {
+      "cold_ns": 2406542,
+      "warm_ns": {
+        "control_ns": {
+          "median": 14271.0,
+          "n": 2922,
+          "p95": 91250,
+          "total": 75981331
+        },
+        "long_control_ns": {
+          "median": 8500,
+          "n": 1287,
+          "p95": 50000,
+          "total": 19021268
+        },
+        "long_materialized_ns": {
+          "median": 4833,
+          "n": 1287,
+          "p95": 47000,
+          "total": 15067760
+        },
+        "long_ns": {
+          "median": 4416,
+          "n": 1287,
+          "p95": 43333,
+          "total": 13974947
+        },
+        "materialized_ns": {
+          "median": 3625.0,
+          "n": 2922,
+          "p95": 27292,
+          "total": 23198423
+        },
+        "ns": {
+          "median": 500.0,
+          "n": 2922,
+          "p95": 23667,
+          "total": 14518402
+        },
+        "pair_control_ns": {
+          "median": 20542,
+          "n": 1635,
+          "p95": 103000,
+          "total": 56960063
+        },
+        "pair_materialized_ns": {
+          "median": 3334,
+          "n": 1635,
+          "p95": 17584,
+          "total": 8130663
+        },
+        "pair_ns": {
+          "median": 250,
+          "n": 1635,
+          "p95": 792,
+          "total": 543455
+        }
+      }
+    }
+  ],
+  "train": {
+    "counts": {
+      "candidates": 22668,
+      "decisions": 29190,
+      "immediate_repeats": 890,
+      "invalid": 0,
+      "latest_correct": 341,
+      "latest_inspections": 11826,
+      "latest_recovered": 99,
+      "latest_without_path_return": 13368,
+      "latest_wrong": 19933,
+      "long_returns": 149,
+      "long_with_evidence": 8,
+      "only_unfinished": 8,
+      "pair_returns": 218,
+      "pair_with_evidence": 139,
+      "path_correct": 147,
+      "path_inspections": 5687,
+      "path_recovered": 62,
+      "path_return_without_latest": 1,
+      "path_wrong": 6760,
+      "queries_with_candidates": 13140,
+      "returns": 367,
+      "returns_outside_three": 177,
+      "returns_with_path_outside_three": 62,
+      "seen_without_return": 108,
+      "shared_both_correct": 49,
+      "shared_inspections": 5686,
+      "shared_latest_only": 3,
+      "shared_path_only": 13,
+      "tenth_correct": 86,
+      "tenth_wrong": 319,
+      "two_correct": 89,
+      "two_wrong": 3935,
+      "unseen_return_path": 112,
+      "witnesses": 7379883
+    },
+    "review": {
+      "1%": {
+        "context": {
+          "attempted": 292,
+          "budget": 292,
+          "correct": 27,
+          "displaced_correct": 112,
+          "gained_vs_context": 0,
+          "lost_vs_context": 0,
+          "outside_three": 5
+        },
+        "latest": {
+          "attempted": 292,
+          "budget": 292,
+          "correct": 7,
+          "displaced_correct": 217,
+          "gained_vs_context": 2,
+          "lost_vs_context": 22,
+          "outside_three": 1
+        },
+        "path": {
+          "attempted": 292,
+          "budget": 292,
+          "correct": 23,
+          "displaced_correct": 171,
+          "gained_vs_context": 16,
+          "lost_vs_context": 20,
+          "outside_three": 14
+        },
+        "product": {
+          "attempted": 292,
+          "budget": 292,
+          "correct": 29,
+          "displaced_correct": 135,
+          "gained_vs_context": 18,
+          "lost_vs_context": 16,
+          "outside_three": 16
+        },
+        "witnessed": {
+          "attempted": 292,
+          "budget": 292,
+          "correct": 22,
+          "displaced_correct": 137,
+          "gained_vs_context": 11,
+          "lost_vs_context": 16,
+          "outside_three": 11
+        }
+      },
+      "5%": {
+        "context": {
+          "attempted": 1460,
+          "budget": 1460,
+          "correct": 79,
+          "displaced_correct": 676,
+          "gained_vs_context": 0,
+          "lost_vs_context": 0,
+          "outside_three": 37
+        },
+        "latest": {
+          "attempted": 1460,
+          "budget": 1460,
+          "correct": 50,
+          "displaced_correct": 1048,
+          "gained_vs_context": 21,
+          "lost_vs_context": 50,
+          "outside_three": 22
+        },
+        "path": {
+          "attempted": 1460,
+          "budget": 1460,
+          "correct": 50,
+          "displaced_correct": 1105,
+          "gained_vs_context": 31,
+          "lost_vs_context": 60,
+          "outside_three": 34
+        },
+        "product": {
+          "attempted": 1460,
+          "budget": 1460,
+          "correct": 63,
+          "displaced_correct": 924,
+          "gained_vs_context": 37,
+          "lost_vs_context": 53,
+          "outside_three": 45
+        },
+        "witnessed": {
+          "attempted": 1460,
+          "budget": 1460,
+          "correct": 66,
+          "displaced_correct": 865,
+          "gained_vs_context": 39,
+          "lost_vs_context": 52,
+          "outside_three": 47
+        }
+      }
+    },
+    "runs": [
+      {
+        "adviser_sha256": "4213c2015a0fade700a2abb8d46aea26f52e5064dc5447a0cb13b76d777fce83",
+        "build_ns": 1730247500,
+        "cold_ns": 1888791,
+        "control_build_ns": 5251708,
+        "counts_sha256": "9ec5618eb4c9947ce10b6ba8bb67e40928df6c781b020a3b051d2dc329182e9a",
+        "episodes": 1581,
+        "manifest_sha256": "b9a887b43a73b2cc861a9c3c7dfc6096157abed298ad02e146abbb683e08bc7b",
+        "predictions_sha256": "174585cfdcf6b6e0e373387c0fe853f9d6cb9f6e79bcc5ea6852f1d36292fd63",
+        "queries": 5723
+      },
+      {
+        "adviser_sha256": "1dd01d7f65880e9050abf4fea0f8238a32b3e9aa522a480dd96fb41e12df13e4",
+        "build_ns": 2119585000,
+        "cold_ns": 10782292,
+        "control_build_ns": 5832625,
+        "counts_sha256": "1af2927df6cedda32579247bb48a7b8922a7651113f40bfc72f397cff099ffb4",
+        "episodes": 1674,
+        "manifest_sha256": "9e4200c3bebe3b6e166566fe3d4dff4f5cb0a30662405796a10d40b341b6e9a4",
+        "predictions_sha256": "856284dd5259c0fcdf7a3072fac5dbed966a054098484c440ec13b906c345d42",
+        "queries": 6112
+      },
+      {
+        "adviser_sha256": "c7cf269d7d84674eb4dbe93eb7ba1e646d25ba77b805295111e89911ce12a60b",
+        "build_ns": 1997139167,
+        "cold_ns": 2173791,
+        "control_build_ns": 6412666,
+        "counts_sha256": "cfbde4ebb0184d4f5ef278ba317891d6c38e68b68c8a3e3ed532950cb0d5532b",
+        "episodes": 1598,
+        "manifest_sha256": "f6c21a11c13303ac1c3233183d2857c8d8d2e1b2474be01e939d3c9d2e402de2",
+        "predictions_sha256": "89d64e12735b46a6cf19138f3e5e5c4577a099902670d0771be8270e03e49f82",
+        "queries": 5851
+      },
+      {
+        "adviser_sha256": "cd2836ef172e8ed4ae8c4b3124168420b7287e066c66040364a0dc19a587ce6c",
+        "build_ns": 1839573834,
+        "cold_ns": 2852542,
+        "control_build_ns": 2665042,
+        "counts_sha256": "d4fc7bb5bce74799e3b25b3e7bcd333068775caeda80ad9ec21c28e8e112439c",
+        "episodes": 1579,
+        "manifest_sha256": "1f51d986257014777548c07bcb8b83d67b3f272a0744cad42808b805b141f89f",
+        "predictions_sha256": "81412fbc07bd0c048351171048e7291296f14db7a65f2033b5283377ec2f898a",
+        "queries": 5748
+      },
+      {
+        "adviser_sha256": "4ca1f0e46e4eca1331a1ca249bc5da81cf8551d63668e0b6c30fcbe59d305b61",
+        "build_ns": 1540248417,
+        "cold_ns": 5003250,
+        "control_build_ns": 3431916,
+        "counts_sha256": "7ce17074cb813662476d154f314bb20b26c606da2468ac2c1ab206c4dcf472b0",
+        "episodes": 1602,
+        "manifest_sha256": "bac887353fd183a119839eb3143debc2780394bab892cbde86fc7a9fb3b3e6af",
+        "predictions_sha256": "1f81f720b69d0b5c4b42cb95f831c7bb10ef7b5e2aa2d3adc08646d47d9b7617",
+        "queries": 5756
+      }
+    ],
+    "warm_ns": {
+      "control_ns": {
+        "median": 11875.0,
+        "n": 22668,
+        "p95": 82667,
+        "total": 899768564
+      },
+      "long_control_ns": {
+        "median": 6417.0,
+        "n": 10034,
+        "p95": 46083,
+        "total": 186633594
+      },
+      "long_materialized_ns": {
+        "median": 3417.0,
+        "n": 10034,
+        "p95": 41292,
+        "total": 205427091
+      },
+      "long_ns": {
+        "median": 3000.0,
+        "n": 10034,
+        "p95": 37708,
+        "total": 195789884
+      },
+      "materialized_ns": {
+        "median": 3084.0,
+        "n": 22668,
+        "p95": 27125,
+        "total": 300989400
+      },
+      "ns": {
+        "median": 459.0,
+        "n": 22668,
+        "p95": 22416,
+        "total": 205278667
+      },
+      "pair_control_ns": {
+        "median": 17167.0,
+        "n": 12634,
+        "p95": 92291,
+        "total": 713134970
+      },
+      "pair_materialized_ns": {
+        "median": 3000.0,
+        "n": 12634,
+        "p95": 16458,
+        "total": 95562309
+      },
+      "pair_ns": {
+        "median": 292.0,
+        "n": 12634,
+        "p95": 916,
+        "total": 9488783
+      }
+    }
+  }
+}

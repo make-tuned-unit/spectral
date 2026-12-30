@@ -274,6 +274,13 @@ impl EvidenceTurn {
         self.verified_workflow.as_deref()?.compare()
     }
 
+    /// Check whether earlier runs returned to a previous action after the
+    /// same intervening actions. Uses the verified workflow snapshot only.
+    /// See [crate::WorkflowCursor::return_path] for matching and scope.
+    pub fn workflow_return(&self, action: &str) -> Option<crate::WorkflowReturn<'_>> {
+        self.verified_workflow.as_deref()?.return_path(action)
+    }
+
     /// Inspect earlier workflow decisions immediately preceded by this
     /// turn's entire observation window. Requires history and a matching
     /// workflow state. An empty subset is distinct from missing evidence.

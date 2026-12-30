@@ -29,6 +29,8 @@ enum Task {
     Abcd,
     /// Time explanations on ABCD prefixes using the labeled workflow index.
     WorkflowCues,
+    /// Compare action returns with an independent index of the last action.
+    WorkflowReturns,
     /// Estimate the next action at each first matching historical position.
     WorkflowContext,
     Reentry,
@@ -279,6 +281,7 @@ fn run(args: &Args) -> Result<()> {
         Task::Locations => return traces::locations::run(args, &replay),
         Task::Mem2act | Task::Operations | Task::Transfer => documents::run(args, &mut replay)?,
         Task::Abcd => actions::run(args, &mut replay)?,
+        Task::WorkflowReturns => return actions::returns::measure(args, &replay),
         Task::WorkflowCues => return actions::cues::measure(args, &replay),
         Task::WorkflowContext => return actions::context::run(args, &replay),
         Task::Reentry | Task::Relabel => traces::run(args, &mut replay)?,

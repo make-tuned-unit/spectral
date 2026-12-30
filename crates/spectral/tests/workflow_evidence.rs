@@ -1091,3 +1091,217 @@ fn indexed_cues_only_explain_completed_visible_cases_at_the_current_action() -> 
     assert!(start.explain("r0-1").is_some());
     Ok(())
 }
+
+#[test]
+fn return_evidence_uses_the_first_whole_path_and_preserves_dissent() -> anyhow::Result<()> {
+    use spectral::{TurnRequest, WorkflowConfig};
+    let dir = TempDir::new()?;
+    let brain = Brain::open(dir.path())?;
+    // The first Y has a different past. Only the later Y matches LOOK -> Y.
+    record(
+        &brain,
+        "later",
+        &[
+            Action(Y),
+            Action(X),
+            Action(LOOK),
+            Observation(TEXT),
+            Action(Y),
+            Observation(OTHER),
+            Action(LOOK),
+        ],
+    )?;
+    // Looking ahead for a favorable result would wrongly count a second return.
+    record(
+        &brain,
+        "loop",
+        &[
+            Action(LOOK),
+            Action(Y),
+            Action(X),
+            Action(LOOK),
+            Action(Y),
+            Action(LOOK),
+        ],
+    )?;
+    record(
+        &brain,
+        "open",
+        &[Action(LOOK), Action(Y), Observation(TEXT)],
+    )?;
+    for name in ["hidden", "boundary", "outside", "tie"] {
+        record(&brain, name, &[Action(LOOK), Action(Y), Action(LOOK)])?;
+    }
+    drop(brain);
+    let brain = Brain::open(dir.path())?;
+    let index = brain.workflow_index_with(Public, &live(), NOTE, ACT, WorkflowConfig::labeled())?;
+    let mut cursor = index.cursor();
+    assert!(cursor.return_path(LOOK).is_none());
+    cursor.extend(&[
+        Action(LOOK),
+        Action(X),
+        Action(LOOK),
+        Action(Y),
+        Observation("other"),
+    ])?;
+    let original = cursor.compare();
+    let frozen = cursor.snapshot();
+    let result = cursor.return_path(LOOK).unwrap();
+    assert_eq!(
+        (
+            result.span,
+            result.returning(),
+            result.unfinished(),
+            result.episodes()
+        ),
+        (2, 1, 1, 3)
+    );
+    let mut first = Vec::new();
+    for w in result.witnesses() {
+        let key = w.prior[0].memory.key.as_str();
+        first.push(key);
+        let next = w.next.map(|r| r.memory.key.as_str());
+        match key {
+            "later-2" => {
+                assert_eq!(next, Some("later-6"));
+                assert_eq!(w.prior.len(), 4);
+                assert_eq!(w.prior.last().unwrap().memory.content, OTHER);
+            }
+            "loop-0" => assert_eq!(next, Some("loop-2")),
+            "open-0" => {
+                assert_eq!(next, None);
+                assert_eq!(w.prior.last().unwrap().memory.content, TEXT);
+            }
+            _ => panic!("out of scope"),
+        }
+    }
+    first.sort_unstable();
+    assert_eq!(first, ["later-2", "loop-0", "open-0"]);
+    assert_eq!(cursor.compare(), original);
+    assert!(cursor.return_path(Y).is_none());
+    assert!(cursor.return_path("Read record").is_none());
+    let req = TurnRequest::query("quartz", Public).with_context(live());
+    let plan = brain.prepare_turn(&req).with_workflow(&cursor);
+    assert!(!cursor.observe(Action("unknown"))?);
+    assert!(cursor.return_path(LOOK).is_none());
+    assert!(cursor.snapshot().return_path(LOOK).is_none());
+    let turn = plan.deliver()?;
+    let delivered = turn.workflow_return(LOOK).unwrap();
+    assert!(delivered.witnesses().eq(result.witnesses()));
+    assert!(delivered
+        .witnesses()
+        .eq(frozen.return_path(LOOK).unwrap().witnesses()));
+    assert!(!turn.turn.receipt.delivered_key("later-6"));
+    let from_start = brain.workflow_index(Public, &live(), NOTE, ACT)?;
+    let mut cursor = from_start.cursor();
+    assert!(cursor.extend(&[Action(LOOK), Action(Y)])?);
+    let exact = cursor.snapshot();
+    assert!(exact.return_path(LOOK).is_none());
+    Ok(())
+}
+
+#[test]
+fn adjacent_pairs_alone_cannot_prove_a_return_or_bridge_an_edit() -> anyhow::Result<()> {
+    use spectral::{TurnRequest, WorkflowConfig};
+    let dir = TempDir::new()?;
+    let brain = Brain::open(dir.path())?;
+    record(&brain, "one", &[Action(LOOK), Action(X), Action(LOOK)])?;
+    record(&brain, "two", &[Action(X), Action(Y), Action(LOOK)])?;
+    record(
+        &brain,
+        "three",
+        &[Action(LOOK), Action(X), Action(Y), Action(LOOK)],
+    )?;
+    let build =
+        || brain.workflow_index_with(Public, &live(), NOTE, ACT, WorkflowConfig::latest_action());
+    let index = build()?;
+    let events = [Action(LOOK), Action(X), Action(Y)];
+    let mut cursor = index.cursor();
+    cursor.extend(&events)?;
+    let hit = cursor.return_path(LOOK).unwrap();
+    assert_eq!((hit.returning(), hit.span, hit.episodes()), (1, 3, 1));
+    let req = TurnRequest::query("quartz", Public).with_context(live());
+    let pending = brain.prepare_turn(&req).with_workflow(&cursor);
+    let db = rusqlite::Connection::open(dir.path().join("memory.db"))?;
+    db.execute(
+        "UPDATE memories SET episode_id='changed' WHERE key='three-1'",
+        [],
+    )?;
+    assert!(pending.deliver().is_err());
+    let fresh = build()?;
+    let mut cursor = fresh.cursor();
+    assert!(cursor.extend(&events)?);
+    assert_eq!(cursor.return_path(LOOK).unwrap().episodes(), 0);
+    assert_eq!(cursor.return_path(X).unwrap().returning(), 0);
+    assert!(!cursor.observe(Observation(" "))?);
+    assert!(cursor.return_path(LOOK).is_none());
+    Ok(())
+}
+
+#[test]
+fn indexed_return_witnesses_match_an_exhaustive_scan_of_short_loops() -> anyhow::Result<()> {
+    use spectral::WorkflowConfig;
+    let dir = TempDir::new()?;
+    let brain = Brain::open(dir.path())?;
+    let names = [LOOK, X, Y];
+    let runs: Vec<Vec<_>> = (0..81)
+        .map(|mut n| {
+            (0..4)
+                .map(|_| {
+                    let action = names[n % 3];
+                    n /= 3;
+                    action
+                })
+                .collect()
+        })
+        .collect();
+    let events = |run: &[&'static str]| run.iter().map(|&a| Action(a)).collect::<Vec<_>>();
+    for (i, run) in runs.iter().enumerate() {
+        record(&brain, &format!("r{i}"), &events(run))?;
+    }
+    let index =
+        brain.workflow_index_with(Public, &live(), NOTE, ACT, WorkflowConfig::latest_action())?;
+    for run in &runs {
+        let mut cursor = index.cursor();
+        assert!(cursor.extend(&events(run))?);
+        for name in names {
+            let hit = cursor.return_path(name);
+            let Some(i) = run
+                .iter()
+                .rposition(|&a| a == name && run.last() != Some(&name))
+            else {
+                assert!(hit.is_none());
+                continue;
+            };
+            let path = &run[i..];
+            let mut expected = Vec::new();
+            let mut returning = 0;
+            let mut unfinished = 0;
+            for (id, other) in runs.iter().enumerate() {
+                if let Some(pos) = other.windows(path.len()).position(|w| w == path) {
+                    let next = other.get(pos + path.len());
+                    returning += usize::from(next == Some(&name));
+                    unfinished += usize::from(next.is_none());
+                    expected.push((format!("r{id}-{pos}"), next.copied()));
+                }
+            }
+            let hit = hit.unwrap();
+            assert_eq!(hit.span, path.len());
+            assert_eq!(hit.episodes(), expected.len());
+            assert_eq!((hit.returning(), hit.unfinished()), (returning, unfinished));
+            let mut actual: Vec<_> = hit
+                .witnesses()
+                .map(|w| {
+                    (
+                        w.prior[0].memory.key.clone(),
+                        w.next.map(|r| r.memory.content.as_str()),
+                    )
+                })
+                .collect();
+            actual.sort();
+            expected.sort();
+            assert_eq!(actual, expected);
+        }
+    }
+    Ok(())
+}

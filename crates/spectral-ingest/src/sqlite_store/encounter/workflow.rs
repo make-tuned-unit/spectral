@@ -12,6 +12,8 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 mod replay;
+mod returns;
+pub use returns::{WorkflowReturn, WorkflowReturnWitness};
 mod scope;
 use super::revision::EpisodeScope;
 pub use replay::{WorkflowMajority, WorkflowReplay, WorkflowReplayBranch, WorkflowWindow};
@@ -522,6 +524,8 @@ pub struct WorkflowIndex {
 
 #[derive(Default)]
 struct Endings {
+    action_wing: String,
+    returns: std::sync::OnceLock<returns::Pairs>,
     ids: HashMap<String, usize>,
     paths: Vec<Vec<usize>>,
 }
@@ -593,7 +597,10 @@ impl WorkflowIndex {
     ) -> Result<Self> {
         u32::try_from(episodes.len()).map_err(|_| anyhow::anyhow!("too many workflow episodes"))?;
         let mut states = vec![Building::default()];
-        let mut endings = (config.basis == WorkflowBasis::LatestAction).then(Endings::default);
+        let mut endings = (config.basis == WorkflowBasis::LatestAction).then(|| Endings {
+            action_wing: action_wing.to_owned(),
+            ..Default::default()
+        });
         let mut dictionary = HashMap::<Arc<str>, u32>::new();
         // Batch tokenization, never concatenating across event boundaries.
         for (batch, chunk) in episodes.chunks(256).enumerate() {

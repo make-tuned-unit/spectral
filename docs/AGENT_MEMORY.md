@@ -19,6 +19,8 @@ can flag for a fixed amount of review.
 The [first-choice replay](WORKFLOW_FIRST.md) measures what happens when
 the same three sources are put in a different order. It reports both
 individual decisions and conversations where every action matched.
+The [return-path replay](WORKFLOW_RETURNS.md) measures how quickly an agent
+can verify a precedent and how often that precedent would mislead it.
 
 ## What is ready to use
 

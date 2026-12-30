@@ -761,3 +761,41 @@ fn identical_embedding_text_never_lets_a_query_change_training_features() -> Res
     assert!(!args.output.exists());
     Ok(())
 }
+
+#[test]
+fn return_benchmark_verifies_whole_windows_without_reading_answers() -> Result<()> {
+    let d = tempfile::tempdir()?;
+    let args = make(
+        d.path(),
+        Task::WorkflowReturns,
+        &[
+            vec![
+                ("action", "B"),
+                ("action", "A"),
+                ("observation", "private fixture text"),
+                ("action", "B"),
+                ("action", "A"),
+            ],
+            vec![
+                ("action", "A"),
+                ("action", "B"),
+                ("action", "C"),
+                ("action", "A"),
+                ("action", "B"),
+                ("action", "A"),
+            ],
+            vec![("action", "A"), ("action", "B"), ("observation", "open")],
+        ],
+        json!({"key":"q","text":"","events":[["action","A"],["action","B"]]}),
+    )?;
+    run(&args)?;
+    let rows: Vec<Value> = read(&args.output)?;
+    assert_eq!(rows.len(), 2);
+    let checks = rows[1]["checks"].as_array().unwrap();
+    assert_eq!(checks.len(), 1);
+    assert_eq!(checks[0]["episodes"], 3);
+    assert_eq!(checks[0]["returning"], 1);
+    assert_eq!(checks[0]["unfinished"], 1);
+    assert!(!fs::read_to_string(&args.output)?.contains("fixture text"));
+    Ok(())
+}

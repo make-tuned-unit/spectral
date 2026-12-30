@@ -233,6 +233,11 @@ actions strengthen the comparison. A loop can contribute one vote.
 `WorkflowConfig::projected()` uses the same anchor and adds a second score
 that accounts for overlap among prior cases.
 
+To check a proposed return to an earlier action, use
+[`turn.workflow_return(action)`](WORKFLOW_RETURNS.md). It checks the whole
+action sequence since the most recent visit and exposes the original
+records for every match, including differing outcomes and unfinished runs.
+
 For a stream of readings, choose `WorkflowConfig::labeled()`. It adds
 `WorkflowField::LastPerLabel` to the projected comparison. After
 `pump: hot`, `pump: cool`, an action and `fan: off`, this field still

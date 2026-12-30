@@ -21,6 +21,8 @@ pub(super) mod context;
 pub(super) mod cues;
 #[path = "actions/linear.rs"]
 mod linear;
+#[path = "actions/returns.rs"]
+pub(super) mod returns;
 
 #[derive(Serialize)]
 pub(super) struct Support {
