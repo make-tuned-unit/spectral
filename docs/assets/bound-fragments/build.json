@@ -1,0 +1,13 @@
+{
+  "parent": "f1ed1bc77fa68eb27ac7fd34f1b71a1276d1cc1f",
+  "system": "Apple M4, macOS 27.2.1 (26B131)",
+  "rustc": "1.97.1 (8bab26f4f 2026-07-14) aarch64-apple-darwin",
+  "python": "3.15.3",
+  "profile": "Isolated external Cargo workspace, local spectral default features, example as binary, release opt-level 2, no explicit LTO or target CPU, incremental off",
+  "binary_sha256": "23f6d47d17a224e7a8d837a98c3439999ea2133ec2c598979ac48375df22487e",
+  "external_lock_sha256": "c14192025a8009f20d5f201be8594a364e2c26b94dafa10a8881bcbf7fdbbff7",
+  "frozen_manifest_sha256": "fea105da8c52509dbda052e8588bc16039da8b856a27022c6a8788d533f7cf34",
+  "dataset": "google-research-datasets/dstc8-schema-guided-dialogue",
+  "ref": "e852981ae34990f4358979625854259302feaa78",
+  "files": "train/dialogues_100.json through train/dialogues_109.json"
+}
