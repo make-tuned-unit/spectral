@@ -7,9 +7,9 @@
 //! replaced the others (`lives_in` moved twice while nobody declared the
 //! predicate functional).
 //!
-//! Deciding that needs judgement, so the split mirrors
-//! [`spectral_archivist`]'s consolidation pass: **detection is deterministic
-//! and lives here; adjudication is a pluggable trait with a no-op default.**
+//! As in the `spectral_archivist` consolidation pass, detection is
+//! deterministic. Callers can supply an [`Adjudicator`] to judge candidates.
+//! The default leaves them unresolved.
 //! A consumer wires its own model — the reference implementation in the
 //! literature runs a 7B locally.
 //!
@@ -108,8 +108,7 @@ Answer with exactly one line:
 supersedes the others for this subject; do not infer new facts. Prefer UNKNOWN \
 over a guess.";
 
-/// Pluggable staleness judgement. Default is a no-op, matching
-/// [`spectral_archivist::traits::Consolidator`]'s shape.
+/// Judge a candidate for staleness. The default returns [`Adjudication::Unknown`].
 ///
 /// Implementations must be side-effect free — they are asked to *judge*, and
 /// the caller decides whether the verdict clears the confidence gate.

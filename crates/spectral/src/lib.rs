@@ -823,23 +823,26 @@ impl Brain {
     // experiments reach the deprecated graph-level equivalents through
     // `spectral::graph::brain::Brain` with the `spectrogram-legacy` feature.
 
-    /// Hard-delete a memory by key across every substrate and verify it is
-    /// gone (right-to-be-forgotten). Returns a [`ForgetReport`] with
-    /// per-substrate deletion counts and post-delete recall/recognize probes.
-    /// Unlike consolidation (soft hide), the content becomes unrecoverable.
+    /// Delete a memory by key and check fresh recall and recognition.
+    /// Inspect the [`ForgetReport`](spectral_graph::brain::ForgetReport)
+    /// for deletion counts and the results of both probes.
+    ///
+    /// Discard snapshots taken before deletion, including episode indexes
+    /// and routine trackers. Independently asserted graph facts have separate
+    /// provenance. SQLite files can retain deleted bytes until [`Self::vacuum`].
     pub fn forget(&self, key: &str) -> Result<spectral_graph::brain::ForgetReport, Error> {
         self.inner.forget(key)
     }
 
-    /// Complete physical erasure of already-`forget`-ed content: FTS
-    /// `'optimize'` + truncating WAL checkpoint + `VACUUM` + a second
-    /// checkpoint, across `memory.db`, `recognition.db`, and `graph.sqlite`.
+    /// Compact `memory.db`, `recognition.db` and `graph.sqlite` after
+    /// [`Self::forget`]. This operation does not touch external backups or
+    /// snapshots held by callers.
     ///
-    /// `forget` makes a memory logically unreachable immediately; SQLite
-    /// still retains the deleted bytes in FTS5 segment b-trees, WAL frames,
-    /// and free pages until this runs. See `docs/DELETION_GUARANTEES.md`.
+    /// The cleanup includes FTS optimization, WAL checkpoints and
+    /// [SQLite VACUUM](https://www.sqlite.org/lang_vacuum.html).
+    /// See `docs/DELETION_GUARANTEES.md` for the file-level tests.
     ///
-    /// Erasure is complete only when this returns `Ok`. It returns
+    /// Check for `Ok` before treating cleanup as complete. The method returns
     /// [`Error::VacuumBlocked`] if another connection is still reading after
     /// five seconds. Let that reader finish, then call this again.
     pub fn vacuum(&self) -> Result<(), Error> {
@@ -1162,9 +1165,8 @@ impl Brain {
 
     /// Run the integrated retrieval pipeline with ambient boost.
     ///
-    /// Unlike [`recall()`](Brain::recall), this path takes a
-    /// [`RecognitionContext`](spectral_graph::RecognitionContext) and applies
-    /// wing-match, recency, and ambient boost in the re-ranking pipeline.
+    /// The [`RecognitionContext`] supplies wing, time and ambient cues
+    /// for re-ranking. See also [`Self::recall`].
     pub fn recall_cascade(
         &self,
         query: &str,

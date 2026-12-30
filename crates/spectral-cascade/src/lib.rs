@@ -11,7 +11,7 @@
 //! All re-ranking stages always run on every query.
 //!
 //! This crate provides [`RecognitionContext`] (ambient state for
-//! context-conditional scoring) and [`CascadeResult`] (pipeline output).
+//! context-conditional scoring) and [`result::CascadeResult`] (pipeline output).
 
 pub mod context;
 pub mod result;

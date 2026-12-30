@@ -1190,7 +1190,7 @@ pub fn retrieve_harmony(
     Ok((formatted, hits))
 }
 
-/// Parse LongMemEval question_date format ("2023/05/30 (Tue) 23:40") into DateTime<Utc>.
+/// Parse a LongMemEval `question_date` such as `2023/05/30 (Tue) 23:40` into `DateTime<Utc>`.
 /// Public alias for use by inspect module.
 pub fn parse_question_date_pub(date_str: &str) -> Option<DateTime<Utc>> {
     parse_question_date(date_str)

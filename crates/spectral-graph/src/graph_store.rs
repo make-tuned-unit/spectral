@@ -609,9 +609,9 @@ impl GraphStore {
     /// the triples that connect them, plus documents mentioning any visited
     /// entity (terminal, capped).
     ///
-    /// Bounded by [`MAX_FRONTIER`](Self::MAX_FRONTIER) per hop and
-    /// [`MAX_TRIPLES`](Self::MAX_TRIPLES) overall; [`Neighborhood::truncated`]
-    /// reports whether a budget was hit.
+    /// The walk limits the frontier per hop and the total number of triples.
+    /// [`Neighborhood::truncated`] reports whether a limit was reached.
+    /// For a restricted reader use [`Self::neighborhood_scoped`].
     pub fn neighborhood(&self, start: &EntityId, max_hops: u32) -> Result<Neighborhood, Error> {
         self.neighborhood_scoped(start, max_hops, Visibility::Private, Utc::now())
     }

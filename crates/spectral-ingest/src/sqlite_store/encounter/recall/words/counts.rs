@@ -1,5 +1,5 @@
 //! A full-text function for the notes that hold a word, and how often.
-//! https://www.sqlite.org/fts5.html#custom_auxiliary_functions
+//! See [FTS5 auxiliary functions](https://www.sqlite.org/fts5.html#custom_auxiliary_functions).
 use crate::document::fts5_api;
 use anyhow::{Context as _, Result};
 use rusqlite::{ffi, CachedStatement, Connection};

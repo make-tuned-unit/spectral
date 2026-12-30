@@ -1883,9 +1883,8 @@ impl SqliteStore {
 
     /// Mark a memory no longer true in the world as of `valid_to`.
     ///
-    /// **Never deletes.** The row stays queryable through
-    /// [`as_of`](Self::as_of), which is what makes "what would we have answered
-    /// then" answerable. Returns false if the key does not exist.
+    /// The row stays in the store. [`Self::keys_as_of`] includes the key
+    /// for instants in its validity window. Returns false for an absent key.
     ///
     /// Idempotent in effect but not in value: re-invalidating overwrites the
     /// timestamp, so the caller owns the decision of which invalidation is

@@ -3859,8 +3859,8 @@ impl Brain {
         })
     }
 
-    /// Public view of [`Self::predicate_is_single_valued`], for the
-    /// supersession pass to skip slots a declared-functional predicate owns.
+    /// Check whether the ontology permits only one value for this predicate
+    /// and subject type. The supersession pass skips these slots.
     pub fn predicate_is_single_valued_pub(&self, predicate: &str, subject_type: &str) -> bool {
         self.predicate_is_single_valued(predicate, subject_type)
     }
@@ -4111,7 +4111,7 @@ impl Brain {
     /// Called automatically on every write, so a consumer normally never needs
     /// this. It is public for the case where you want to drain the backlog
     /// deliberately — after a known outage, or before a recognition-heavy
-    /// read — without the full cost of [`repair_derivations`].
+    /// read — without the full cost of [`Self::repair_derivations`].
     ///
     /// Original contract:
     ///
@@ -4546,10 +4546,8 @@ impl Brain {
     /// receive a shared score increase. Use [Self::commit_outcome_scoped]
     /// for an explicitly wider report.
     ///
-    /// This is the deferred counterpart to [`Self::write_back`]. `write_back`
-    /// fires at retrieval time and credits every returned hit — exposure, not
-    /// usefulness. This runs after the actor has finished and credits only what
-    /// mattered, so co-access mining and signal scores learn from outcomes.
+    /// Retrieval can record exposure to every returned hit. Call this method
+    /// after the actor finishes to credit only the sources it used.
     ///
     /// Synchronous and error-returning (unlike the best-effort write-back): an
     /// outcome commit is the caller's durable record, so a failure must surface.

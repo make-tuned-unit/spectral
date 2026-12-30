@@ -32,10 +32,11 @@
 //! - `<dir>/r{1,2,3}_enroll.jsonl` — a single `{"regime","enroll":[...]}`
 //!   record listing every enrolled text in enrollment order.
 //!
-//! Usage:
-//!   public_bench [--longmemeval <longmemeval_s.json>] [--mrpc <mrpc.jsonl>]
-//!                [--paws <paws.jsonl>] [--r1-limit N] [--json <out.json>]
-//!                [--export-splits <dir>]
+//! ```text
+//! public_bench [--longmemeval <longmemeval_s.json>] [--mrpc <mrpc.jsonl>]
+//!              [--paws <paws.jsonl>] [--r1-limit N] [--json <out.json>]
+//!              [--export-splits <dir>]
+//! ```
 
 use anyhow::{bail, Context, Result};
 use spectral_recognition::eval::{

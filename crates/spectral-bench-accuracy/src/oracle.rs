@@ -217,7 +217,8 @@ fn retrieved_keys_are_turn_shaped(retrieved_keys: &[String]) -> bool {
 
 /// Score the evidence set against a retrieval order.
 ///
-/// `None` = undefined, never 0 — see [`retrieved_keys_are_turn_shaped`].
+/// A nonempty result without a single turn key yields `None` because
+/// session IDs cannot be scored against turn IDs. An empty result scores zero hits.
 pub fn score_evidence(
     evidence: &BTreeSet<String>,
     retrieved_keys: &[String],

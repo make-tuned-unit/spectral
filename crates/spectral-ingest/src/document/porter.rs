@@ -1,7 +1,7 @@
 //! The same bundled SQLite tokenizer as the document index, without
 //! inserting temporary rows to read their terms back. The tokenizer stays
 //! on a private, thread-local connection that never opens a brain.
-//! https://www.sqlite.org/fts5.html#extending_fts5
+//! See [Extending FTS5](https://www.sqlite.org/fts5.html#extending_fts5).
 use rusqlite::{ffi, Connection};
 use std::cell::RefCell;
 use std::ffi::{c_char, c_int, c_void};

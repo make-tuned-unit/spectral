@@ -295,7 +295,7 @@ pub struct RerankingConfig {
     pub apply_proximity: bool,
     pub proximity_weight: f64,
     /// Use reciprocal rank fusion instead of additive boosts. Off by default
-    /// pending measurement. See [`rrf_fuse`].
+    /// pending measurement. The weights below control each channel.
     pub use_rrf: bool,
     /// Per-channel RRF weights. All 1.0 means every signal counts equally,
     /// which is the honest starting point — weighting them differently is a

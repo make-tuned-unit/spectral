@@ -4,7 +4,7 @@
 //! oracle's expansion-ON configuration replayable forever at $0 via
 //! `oracle --expansion-cache`.
 //!
-//! Usage: expansion_cache --dataset <path> [--output expansion-cache.json]
+//! `expansion_cache --dataset <path> [--output expansion-cache.json]`
 
 use anyhow::{Context, Result};
 use spectral_bench_accuracy::expansion::{expand_query, ExpansionConfig};
